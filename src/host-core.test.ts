@@ -426,6 +426,38 @@ describe('router', () => {
     expect(wakeContainer).toHaveBeenCalled();
   });
 
+  it('routes a trusted adapter event to its explicit agent inbox target', async () => {
+    const { routeInbound } = await import('./router.js');
+
+    await routeInbound({
+      channelType: 'transport',
+      instance: 'transport-primary',
+      target: { agentGroupId: 'ag-1', messagingGroupId: 'mg-1' },
+      platformId: 'remote-peer',
+      threadId: null,
+      message: {
+        id: 'msg-targeted',
+        kind: 'chat',
+        content: JSON.stringify({ sender: 'Peer', text: 'Direct work' }),
+        timestamp: now(),
+      },
+    });
+
+    const session = findSession('mg-1', null);
+    expect(session).toBeDefined();
+    const db = new Database(inboundDbPath('ag-1', session!.id));
+    const row = db.prepare('SELECT platform_id, channel_type, content FROM messages_in').get() as {
+      platform_id: string;
+      channel_type: string;
+      content: string;
+    };
+    db.close();
+
+    expect(row.platform_id).toBe('remote-peer');
+    expect(row.channel_type).toBe('transport');
+    expect(JSON.parse(row.content).text).toBe('Direct work');
+  });
+
   it('auto-creates messaging group only when the bot is addressed (mention/DM)', async () => {
     // The router's no-mg branch is escalation-gated: plain chatter on an
     // unknown channel stays silent (no DB writes) so a bot that sits in

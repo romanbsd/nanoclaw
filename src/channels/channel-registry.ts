@@ -6,6 +6,7 @@
  */
 import {
   type ChannelAdapter,
+  type ChannelContainerContribution,
   type ChannelDefaults,
   type ChannelRegistration,
   type ChannelSetup,
@@ -67,27 +68,6 @@ export function getChannelAdapter(key: string): ChannelAdapter | undefined {
     }
   }
   return undefined;
-}
-
-/** Thrown by the delivery bridge when the exact adapter for an outbound
- *  message is not registered (credentials missing so the factory returned
- *  null, setup failed, or a named instance is offline). Deliberately a throw
- *  rather than an `undefined` return: `undefined` is also what a successful
- *  adapter with no platform message id resolves to, and a normal return makes
- *  `drainSession` mark the row delivered even though nothing was sent (#2995).
- *  Throwing routes the message into the delivery retry path, where it ends as
- *  `status='failed'` if the adapter never comes back. */
-export class MissingChannelAdapterError extends Error {
-  constructor(
-    readonly channelType: string,
-    readonly instance?: string,
-  ) {
-    super(
-      `No adapter registered for '${instance ?? channelType}' — message enters the delivery retry path. ` +
-        `Check the startup log for why this channel's adapter did not start.`,
-    );
-    this.name = 'MissingChannelAdapterError';
-  }
 }
 
 /**
@@ -255,9 +235,24 @@ export function getRegisteredChannelNames(): string[] {
   return [...registry.keys()];
 }
 
-/** Get container config for a channel (used by container-runner for additional mounts/env). */
-export function getChannelContainerConfig(name: string): ChannelRegistration['containerConfig'] {
-  return registry.get(name)?.containerConfig;
+export function normalizeChannelPlatformId(channelType: string, platformId: string): string {
+  return registry.get(channelType)?.normalizePlatformId?.(platformId) ?? platformId;
+}
+
+export function sameChannelPlatformAddress(channelType: string, left: string, right: string): boolean {
+  return normalizeChannelPlatformId(channelType, left) === normalizeChannelPlatformId(channelType, right);
+}
+
+/** Resolve every installed channel's optional per-agent container contribution. */
+export function getChannelContainerContributions(agentGroupId: string): ChannelContainerContribution[] {
+  const contributions: ChannelContainerContribution[] = [];
+  for (const registration of registry.values()) {
+    const declaration = registration.containerConfig;
+    if (!declaration) continue;
+    const contribution = typeof declaration === 'function' ? declaration({ agentGroupId }) : declaration;
+    if (contribution) contributions.push(contribution);
+  }
+  return contributions;
 }
 
 /**

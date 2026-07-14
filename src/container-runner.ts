@@ -25,7 +25,7 @@ import {
 import { materializeContainerJson } from './container-config.js';
 import { getContainerConfig } from './db/container-configs.js';
 import { updateContainerConfigScalars } from './db/container-configs.js';
-import { getOrchestratorAgentByGroupId } from './db/orchestrator-agents.js';
+import { getChannelContainerContributions } from './channels/channel-registry.js';
 import { CONTAINER_RUNTIME_BIN, hostGatewayArgs, readonlyMountArgs, stopContainer } from './container-runtime.js';
 import { EGRESS_NETWORK, egressNetworkArgs, ensureEgressNetwork } from './egress-lockdown.js';
 import { composeGroupClaudeMd } from './claude-md-compose.js';
@@ -351,6 +351,10 @@ export function buildMounts(
     mounts.push(...validated);
   }
 
+  for (const contribution of getChannelContainerContributions(agentGroup.id)) {
+    if (contribution.mounts) mounts.push(...contribution.mounts);
+  }
+
   // Provider-contributed mounts (e.g. opencode-xdg)
   if (providerContribution.mounts) {
     mounts.push(...providerContribution.mounts);
@@ -432,28 +436,15 @@ function selectedSkillNames(containerConfig: import('./container-config.js').Con
     : [];
 }
 
-/** Inject orchestrator-provisioned container env after OneCLI so local LLM overrides win. */
-function applyOrchestratorSpawnEnv(args: string[], agentGroup: { id: string; xmpp_jid?: string | null }): void {
-  const orchAgent = getOrchestratorAgentByGroupId(agentGroup.id);
-  if (!orchAgent) {
-    if (agentGroup.xmpp_jid) {
-      args.push('-e', `XMPP_AGENT_JID=${agentGroup.xmpp_jid}`);
+/** Apply installed channel contributions after OneCLI so explicit channel env wins. */
+function applyChannelContainerContributions(args: string[], agentGroupId: string): void {
+  for (const contribution of getChannelContainerContributions(agentGroupId)) {
+    for (const host of contribution.blockedHosts ?? []) {
+      args.push('--add-host', `${host}:0.0.0.0`);
     }
-    return;
-  }
-
-  const spawnEnv = JSON.parse(orchAgent.spawn_env) as Record<string, string>;
-  const blockedHosts =
-    spawnEnv.BLOCKED_HOSTS?.split(',')
-      .map((h) => h.trim())
-      .filter(Boolean) ?? [];
-  for (const host of blockedHosts) {
-    args.push('--add-host', `${host}:0.0.0.0`);
-  }
-
-  for (const [key, value] of Object.entries(spawnEnv)) {
-    if (key === 'BLOCKED_HOSTS' || !value) continue;
-    args.push('-e', `${key}=${value}`);
+    for (const [key, value] of Object.entries(contribution.env ?? {})) {
+      if (value) args.push('-e', `${key}=${value}`);
+    }
   }
 }
 
@@ -530,9 +521,9 @@ async function buildContainerArgs(
   }
   log.info('OneCLI gateway applied', { containerName });
 
-  // Orchestrator spawn env is applied after OneCLI so local-model overrides
-  // (ANTHROPIC_BASE_URL, NO_PROXY) win over the credential proxy defaults.
-  applyOrchestratorSpawnEnv(args, agentGroup);
+  // Channel-contributed env is applied after OneCLI so explicit local-model
+  // overrides (ANTHROPIC_BASE_URL, NO_PROXY) win over proxy defaults.
+  applyChannelContainerContributions(args, agentGroup.id);
 
   // Override entrypoint: run v2 entry point directly via Bun (no tsc, no stdin).
   args.push('--entrypoint', 'bash');

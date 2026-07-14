@@ -35,6 +35,7 @@ import { clearOutbox, openInboundDb, openOutboundDb, readOutboxFiles } from './s
 import { setTypingAdapter, stopTypingRefresh } from './modules/typing/index.js';
 import type { OutboundFile } from './channels/adapter.js';
 import { ChannelUnavailableError } from './channels/errors.js';
+import { normalizeChannelPlatformId, sameChannelPlatformAddress } from './channels/channel-registry.js';
 import type { PendingApproval, Session } from './types.js';
 
 const ACTIVE_POLL_MS = 1000;
@@ -343,11 +344,11 @@ async function deliverMessage(
     // reply goes out through the instance the message came in on. Otherwise
     // fall back to the by-platform lookup (default-instance-first).
     const originMg = session.messaging_group_id ? getMessagingGroup(session.messaging_group_id) : undefined;
-    const lookupPlatformId = msg.channel_type === 'xmpp' ? bareXmppJid(msg.platform_id) : msg.platform_id;
+    const lookupPlatformId = normalizeChannelPlatformId(msg.channel_type, msg.platform_id);
     const mg =
       originMg &&
       originMg.channel_type === msg.channel_type &&
-      samePlatformAddress(msg.channel_type, originMg.platform_id, msg.platform_id)
+      sameChannelPlatformAddress(msg.channel_type, originMg.platform_id, msg.platform_id)
         ? originMg
         : getMessagingGroupByPlatform(msg.channel_type, lookupPlatformId);
     if (!mg) {
@@ -438,14 +439,6 @@ async function deliverMessage(
   clearOutbox(session.agent_group_id, session.id, msg.id);
 
   return platformMsgId;
-}
-
-function samePlatformAddress(channelType: string, left: string, right: string): boolean {
-  return left === right || (channelType === 'xmpp' && bareXmppJid(left) === bareXmppJid(right));
-}
-
-function bareXmppJid(jid: string): string {
-  return jid.split('/')[0] ?? jid;
 }
 
 /**

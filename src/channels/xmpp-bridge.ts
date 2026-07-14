@@ -1,7 +1,9 @@
 /** XMPP channel plugin backed directly by NanoClaw session mailboxes. */
 import { EmbeddedXmppGateway, loadConfig, type GatewayRuntimeMailbox } from '@agent-xmpp/gateway';
 import {
+  agentMessageFromNanoclawContent,
   isBridgeFormResponsePayload,
+  isXmppAgentEnvelope,
   nanoclawInboundFromBridge,
   type BridgeFormResponsePayload,
   type BridgeInboundPayload,
@@ -9,6 +11,7 @@ import {
 
 import { getAskQuestionRender } from '../db/sessions.js';
 import { getAgentGroup, getAgentGroupByXmppJid } from '../db/agent-groups.js';
+import { getMessagingGroupByPlatform } from '../db/messaging-groups.js';
 import { getOrchestratorAgentByGroupId } from '../db/orchestrator-agents.js';
 import { log } from '../log.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
@@ -38,13 +41,49 @@ function createAdapter(): ChannelAdapter | null {
     async deliverInbound(payload: BridgeInboundPayload) {
       if (!setup) throw new Error('XMPP adapter is not initialized');
       const inbound = nanoclawInboundFromBridge(payload);
+      const agentGroup = getAgentGroupByXmppJid(payload.agentJid);
+      if (!agentGroup) {
+        const content = JSON.stringify(inbound.content);
+        const agentMessage = agentMessageFromNanoclawContent(content);
+        const details = { recipientJid: payload.agentJid, from: payload.platformId };
+        if (agentMessage && isXmppAgentEnvelope(agentMessage)) {
+          log.warn('XMPP inbound for unknown agent JID', details);
+        } else {
+          log.debug('XMPP inbound for unknown agent JID from human sender', details);
+        }
+        return;
+      }
+
+      const inbox = getMessagingGroupByPlatform('xmpp', payload.agentJid, 'xmpp');
+      if (!inbox) {
+        log.warn('XMPP inbox messaging group missing for agent', {
+          recipientJid: payload.agentJid,
+          agentGroupId: agentGroup.id,
+        });
+        return;
+      }
+
+      const parsedContent = inbound.content as { text?: string; prompt?: string };
+      const bodyText = parsedContent.text ?? parsedContent.prompt ?? '';
+      if (!bodyText.trim()) {
+        log.debug('XMPP inbound empty body skipped', {
+          recipientJid: payload.agentJid,
+          from: payload.platformId,
+        });
+        return;
+      }
+
       await setup.onInboundEvent({
         channelType: 'xmpp',
-        instance: payload.agentJid,
+        instance: 'xmpp',
+        target: {
+          agentGroupId: agentGroup.id,
+          messagingGroupId: inbox.id,
+        },
         platformId: payload.platformId,
         threadId: payload.threadId,
         replyTo: payload.replyTo
-          ? { channelType: 'xmpp', instance: payload.agentJid, platformId: payload.replyTo, threadId: payload.threadId }
+          ? { channelType: 'xmpp', instance: 'xmpp', platformId: payload.replyTo, threadId: payload.threadId }
           : undefined,
         message: {
           id: inbound.id,
@@ -159,4 +198,29 @@ function createAdapter(): ChannelAdapter | null {
   };
 }
 
-registerChannelAdapter('xmpp', { factory: createAdapter });
+registerChannelAdapter('xmpp', {
+  factory: createAdapter,
+  normalizePlatformId: (platformId) => platformId.split('/')[0] ?? platformId,
+  containerConfig({ agentGroupId }) {
+    const agentGroup = getAgentGroup(agentGroupId);
+    const orchestratorAgent = getOrchestratorAgentByGroupId(agentGroupId);
+    if (!orchestratorAgent) {
+      return agentGroup?.xmpp_jid ? { env: { XMPP_AGENT_JID: agentGroup.xmpp_jid } } : undefined;
+    }
+
+    let spawnEnv: Record<string, string>;
+    try {
+      spawnEnv = JSON.parse(orchestratorAgent.spawn_env) as Record<string, string>;
+    } catch (err) {
+      log.warn('Ignoring malformed orchestrator spawn_env', { agentGroupId, err });
+      return agentGroup?.xmpp_jid ? { env: { XMPP_AGENT_JID: agentGroup.xmpp_jid } } : undefined;
+    }
+
+    const blockedHosts =
+      spawnEnv.BLOCKED_HOSTS?.split(',')
+        .map((host) => host.trim())
+        .filter(Boolean) ?? [];
+    const env = Object.fromEntries(Object.entries(spawnEnv).filter(([key, value]) => key !== 'BLOCKED_HOSTS' && value));
+    return { env, blockedHosts };
+  },
+});

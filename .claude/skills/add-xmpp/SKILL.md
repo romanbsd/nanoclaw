@@ -15,16 +15,14 @@ Skip to **Configure** when all are present:
 - `src/channels/xmpp-bridge.ts` self-registers the adapter;
 - `src/modules/xmpp-agent-gateway/` registers mailbox actions;
 - `container/agent-runner/src/mcp-tools/xmpp-agent-gateway.ts` registers agent/task tools;
-- the channel, module, and container-tool barrels import those registrations.
+- the channel, module, and container MCP entry points import those registrations.
 
 ## Install
 
-Copy the plugin-owned files from the XMPP channel registry branch, append the three self-registration imports, add the workspace dependencies, then run:
+Copy the plugin-owned files from the XMPP channel registry branch, append the channel, module, and container MCP self-registration imports, add the workspace dependencies, then run:
 
 ```bash
 pnpm install
-pnpm --filter @agent-xmpp/protocol build
-pnpm --filter @agent-xmpp/gateway build
 pnpm run build
 pnpm exec vitest run packages/agent-xmpp/gateway/src src/modules/xmpp-agent-gateway
 ```

@@ -1,12 +1,2 @@
-export type {
-  AgentInboundDeliveryOptions,
-  AgentInboundMessage,
-  AgentInboundTransport,
-  AgentInboundTransportFactory,
-} from './types.js';
-export { SessionDbAgentInboundTransport } from './session-db-transport.js';
-export {
-  getAgentInboundTransport,
-  registerAgentInboundTransport,
-  resetAgentInboundTransportForTests,
-} from './registry.js';
+export type { AgentInboundDeliveryOptions, AgentInboundMessage } from './types.js';
+export { deliverAgentInbound } from './session-db-transport.js';

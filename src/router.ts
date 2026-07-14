@@ -20,17 +20,16 @@
 import { getChannelAdapter, getChannelDefaults } from './channels/channel-registry.js';
 import { resolveThreadPolicy, resolveUnknownSenderPolicy } from './channels/channel-defaults.js';
 import { gateCommand } from './command-gate.js';
-import { getAgentGroup, getAgentGroupByXmppJid } from './db/agent-groups.js';
+import { getAgentGroup } from './db/agent-groups.js';
 import { recordDroppedMessage } from './db/dropped-messages.js';
 import {
   createMessagingGroup,
+  getMessagingGroup,
   getMessagingGroupAgents,
   getMessagingGroupWithAgentCount,
-  getMessagingGroupByPlatform,
 } from './db/messaging-groups.js';
 import { findSessionForAgent } from './db/sessions.js';
-import { agentMessageFromNanoclawContent, isXmppAgentEnvelope } from '@agent-xmpp/protocol';
-import { getAgentInboundTransport } from './agent-inbound/index.js';
+import { deliverAgentInbound } from './agent-inbound/index.js';
 import { log } from './log.js';
 import { resolveSession, writeOutboundDirect } from './session-manager.js';
 import type { AgentGroup, MessagingGroup, MessagingGroupAgent } from './types.js';
@@ -156,76 +155,61 @@ function safeParseContent(raw: string): { text?: string; sender?: string; sender
   }
 }
 
-/**
- * Route inbound XMPP to a provisioned agent by recipient JID (`event.instance`).
- * Returns true when the message was handled (including silent drops).
- */
-async function routeXmppInbound(event: InboundEvent): Promise<boolean> {
-  const recipientJid = event.instance!;
-  const agentGroup = getAgentGroupByXmppJid(recipientJid);
-  if (!agentGroup) {
-    const agentMsg = agentMessageFromNanoclawContent(event.message.content);
-    if (agentMsg && isXmppAgentEnvelope(agentMsg)) {
-      log.warn('XMPP inbound for unknown agent JID', {
-        recipientJid,
-        from: event.platformId,
-        hint: 'Recipient not in agent_groups; if this is agent-to-agent, check gateway C2S loopback and provisioning',
-      });
-    } else {
-      log.debug('XMPP inbound for unknown agent JID from human sender', {
-        recipientJid,
-        from: event.platformId,
-        hint: 'Expected for human peers; only registered logical agent JIDs route to session mailboxes',
-      });
-    }
+/** Route a trusted adapter event directly to one already-provisioned agent inbox. */
+async function routeTargetedInbound(event: InboundEvent): Promise<boolean> {
+  if (!event.target) return false;
+
+  const agentGroup = getAgentGroup(event.target.agentGroupId);
+  const messagingGroup = getMessagingGroup(event.target.messagingGroupId);
+  if (!agentGroup || !messagingGroup) {
+    log.warn('Targeted inbound references missing routing state', { target: event.target });
     return true;
   }
 
-  const inbox = getMessagingGroupByPlatform('xmpp', recipientJid, 'xmpp');
-  if (!inbox) {
-    log.warn('XMPP inbox messaging group missing for agent', { recipientJid, agentGroupId: agentGroup.id });
+  const wiring = getMessagingGroupAgents(messagingGroup.id).find(
+    (candidate) => candidate.agent_group_id === agentGroup.id,
+  );
+  if (!wiring) {
+    log.warn('Targeted inbound agent is not wired to messaging group', {
+      target: event.target,
+    });
     return true;
   }
 
-  const parsedContent = safeParseContent(event.message.content) as { text?: string; prompt?: string };
-  const bodyText = parsedContent.text ?? parsedContent.prompt ?? '';
-  if (!bodyText.trim()) {
-    log.debug('XMPP inbound empty body skipped', { recipientJid, from: event.platformId });
+  const userId = senderResolver ? senderResolver(event) : null;
+  const access = accessGate?.(event, userId, messagingGroup, agentGroup.id);
+  const scope = senderScopeGate?.(event, userId, messagingGroup, wiring);
+  const denialReason = access?.allowed === false ? access.reason : scope?.allowed === false ? scope.reason : undefined;
+  if (denialReason) {
+    recordDroppedMessage({
+      channel_type: event.channelType,
+      platform_id: event.platformId,
+      user_id: userId,
+      sender_name: safeParseContent(event.message.content).sender ?? null,
+      reason: denialReason,
+      messaging_group_id: messagingGroup.id,
+      agent_group_id: agentGroup.id,
+    });
     return true;
   }
 
-  const agents = getMessagingGroupAgents(inbox.id);
-  const mga = agents.find((a) => a.agent_group_id === agentGroup.id);
-  if (!mga) {
-    log.warn('XMPP agent not wired to inbox', { recipientJid, agentGroupId: agentGroup.id });
-    return true;
-  }
-
-  const adapter = getChannelAdapter('xmpp');
-  const userId: string | null = senderResolver ? senderResolver(event) : null;
-  const threadsEnabled = adapter?.supportsThreads === true;
+  const adapter = getChannelAdapter(event.instance ?? event.channelType);
+  const defaults = getChannelDefaults(
+    messagingGroup.instance ?? messagingGroup.channel_type,
+    messagingGroup.channel_type,
+  );
+  const threadsEnabled = resolveThreadPolicy(
+    wiring.threads ?? null,
+    defaults,
+    messagingGroup.is_group === 1,
+    adapter?.supportsThreads === true,
+  );
   const effectiveThreadId = threadsEnabled ? event.threadId : null;
 
-  if (accessGate) {
-    const access = accessGate(event, userId, inbox, agentGroup.id);
-    if (!access.allowed) {
-      recordDroppedMessage({
-        channel_type: event.channelType,
-        platform_id: event.platformId,
-        user_id: userId,
-        sender_name: safeParseContent(event.message.content).sender ?? null,
-        reason: access.reason,
-        messaging_group_id: inbox.id,
-        agent_group_id: agentGroup.id,
-      });
-      return true;
-    }
-  }
-
   await deliverToAgent(
-    mga,
+    wiring,
     agentGroup,
-    inbox,
+    messagingGroup,
     { ...event, message: { ...event.message, isMention: true } },
     userId,
     threadsEnabled,
@@ -248,11 +232,7 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
     if (await intercept(event)) return;
   }
 
-  // XMPP multi-agent: route by recipient JID in `instance`.
-  if (event.channelType === 'xmpp' && event.instance?.includes('@')) {
-    const routed = await routeXmppInbound(event);
-    if (routed) return;
-  }
+  if (await routeTargetedInbound(event)) return;
 
   // 0. Apply the adapter's thread policy. Non-threaded adapters (Telegram,
   //    WhatsApp, iMessage, email) collapse threads to the channel. Resolved
@@ -589,7 +569,7 @@ async function deliverToAgent(
     }
   }
 
-  await getAgentInboundTransport().deliver({
+  await deliverAgentInbound({
     session,
     message: {
       id: messageIdForAgent(event.message.id, agent.agent_group_id),

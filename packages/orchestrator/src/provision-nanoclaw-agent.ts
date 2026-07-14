@@ -82,7 +82,9 @@ function resolveFolder(agentId: string): string {
   return folder;
 }
 
-function buildMcpServers(specs: McpServerSpec[] | undefined): Record<string, { command: string; args?: string[]; env?: Record<string, string> }> {
+function buildMcpServers(
+  specs: McpServerSpec[] | undefined,
+): Record<string, { command: string; args?: string[]; env?: Record<string, string> }> {
   const servers: Record<string, { command: string; args?: string[]; env?: Record<string, string> }> = {};
   for (const spec of specs ?? []) {
     servers[spec.name] = {
@@ -183,19 +185,22 @@ export async function provisionNanoclawAgent(
 
     if (!getMessagingGroupAgentByPair(messagingGroupId, agentGroupId)) {
       const mgaId = generateId('mga');
-      createMessagingGroupAgent({
-        id: mgaId,
-        messaging_group_id: messagingGroupId,
-        agent_group_id: agentGroupId,
-        // pattern '.' + sender_scope 'all': every inbound XMPP stanza wakes this agent (A2A + external).
-        engage_mode: 'pattern',
-        engage_pattern: '.',
-        sender_scope: 'all',
-        ignored_message_policy: 'drop',
-        session_mode: 'shared',
-        priority: 0,
-        created_at: now,
-      });
+      createMessagingGroupAgent(
+        {
+          id: mgaId,
+          messaging_group_id: messagingGroupId,
+          agent_group_id: agentGroupId,
+          // pattern '.' + sender_scope 'all': every inbound XMPP stanza wakes this agent (A2A + external).
+          engage_mode: 'pattern',
+          engage_pattern: '.',
+          sender_scope: 'all',
+          ignored_message_policy: 'drop',
+          session_mode: 'shared',
+          priority: 0,
+          created_at: now,
+        },
+        { createDestination: false },
+      );
       rollback.push(() => deleteMessagingGroupAgent(mgaId));
     }
 
@@ -222,18 +227,30 @@ export async function provisionNanoclawAgent(
     const manifest: AgentApiManifest = {
       specVersion: 'urn:businessos:agent-api:1',
       capabilities: supplied?.capabilities ?? {
-        tools: { listChanged: true }, progress: true, cancellation: true, inputRequired: true, structuredOutput: true,
+        tools: { listChanged: true },
+        progress: true,
+        cancellation: true,
+        inputRequired: true,
+        structuredOutput: true,
       },
-      operations: supplied?.operations ?? [{
-        name: 'conversation.respond',
-        description: 'Ask this agent to handle a conversational request.',
-        inputSchema: {
-          type: 'object', properties: { message: { type: 'string' } }, required: ['message'], additionalProperties: false,
+      operations: supplied?.operations ?? [
+        {
+          name: 'conversation.respond',
+          description: 'Ask this agent to handle a conversational request.',
+          inputSchema: {
+            type: 'object',
+            properties: { message: { type: 'string' } },
+            required: ['message'],
+            additionalProperties: false,
+          },
+          outputSchema: {
+            type: 'object',
+            properties: { response: { type: 'string' } },
+            required: ['response'],
+            additionalProperties: false,
+          },
         },
-        outputSchema: {
-          type: 'object', properties: { response: { type: 'string' } }, required: ['response'], additionalProperties: false,
-        },
-      }],
+      ],
       agent: {
         jid: identity.jid,
         name: supplied?.agent?.name ?? request.agentId,

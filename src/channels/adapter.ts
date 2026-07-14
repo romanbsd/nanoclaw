@@ -49,6 +49,14 @@ export interface InboundEvent {
   /** Receiving adapter instance; stamped host-side (src/index.ts onInbound).
    *  Absent (e.g. CLI onInboundEvent) means the default instance (= channelType). */
   instance?: string;
+  /**
+   * Trusted adapter-side routing target. Used when a transport address maps
+   * directly to one provisioned agent inbox instead of a shared channel.
+   */
+  target?: {
+    agentGroupId: string;
+    messagingGroupId: string;
+  };
   platformId: string;
   threadId: string | null;
   message: {
@@ -252,9 +260,21 @@ export interface ChannelAdapter {
 /** Factory function that creates a channel adapter (returns null if credentials missing). */
 export type ChannelAdapterFactory = () => ChannelAdapter | Promise<ChannelAdapter> | null;
 
+export interface ChannelContainerContribution {
+  mounts?: Array<{ hostPath: string; containerPath: string; readonly: boolean }>;
+  env?: Record<string, string>;
+  blockedHosts?: string[];
+}
+
+export type ChannelContainerConfig =
+  | ChannelContainerContribution
+  | ((context: { agentGroupId: string }) => ChannelContainerContribution | undefined);
+
 /** Registration entry for a channel adapter. */
 export interface ChannelRegistration {
   factory: ChannelAdapterFactory;
+  /** Canonicalize platform addresses for DB lookup/equality (for example, strip a resource). */
+  normalizePlatformId?: (platformId: string) => string;
   /**
    * Same declaration as ChannelAdapter.defaults, resolvable WITHOUT
    * instantiating the adapter — offline creation paths (setup/register.ts,
@@ -263,8 +283,5 @@ export interface ChannelRegistration {
    * modules pass the same const here and to the adapter/bridge.
    */
   defaults?: ChannelDefaults;
-  containerConfig?: {
-    mounts?: Array<{ hostPath: string; containerPath: string; readonly: boolean }>;
-    env?: Record<string, string>;
-  };
+  containerConfig?: ChannelContainerConfig;
 }

@@ -5,12 +5,7 @@ import { initTestDb, closeDb, getDb, runMigrations, createAgentGroup } from '../
 import { createSession } from '../db/sessions.js';
 import type { Session } from '../types.js';
 import { initSessionFolder, openInboundDb } from '../session-manager.js';
-import {
-  getAgentInboundTransport,
-  registerAgentInboundTransport,
-  resetAgentInboundTransportForTests,
-  type AgentInboundTransport,
-} from './index.js';
+import { deliverAgentInbound } from './index.js';
 
 vi.mock('../container-runner.js', () => ({
   wakeContainer: vi.fn().mockResolvedValue(true),
@@ -26,25 +21,20 @@ vi.mock('../config.js', async () => {
 
 const TEST_DIR = '/tmp/nanoclaw-test-agent-inbound';
 
-describe('SessionDbAgentInboundTransport', () => {
+describe('deliverAgentInbound', () => {
   beforeEach(() => {
     if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
     fs.mkdirSync(TEST_DIR, { recursive: true });
     initTestDb();
     runMigrations(getDb());
-    resetAgentInboundTransportForTests();
   });
 
   afterEach(() => {
     closeDb();
-    resetAgentInboundTransportForTests();
     if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
   });
 
-  it('uses session_db by default and writes to inbound.db', async () => {
-    const transport = getAgentInboundTransport();
-    expect(transport.kind).toBe('session_db');
-
+  it('writes to inbound.db', async () => {
     createAgentGroup({
       id: 'ag-test',
       name: 'Test',
@@ -67,7 +57,7 @@ describe('SessionDbAgentInboundTransport', () => {
     createSession(session);
     initSessionFolder('ag-test', 'sess-test');
 
-    await transport.deliver({
+    await deliverAgentInbound({
       session,
       message: {
         id: 'msg-1',
@@ -94,8 +84,6 @@ describe('SessionDbAgentInboundTransport', () => {
   });
 
   it('updates session_routing for XMPP agent inbox sessions', async () => {
-    const transport = getAgentInboundTransport();
-
     createAgentGroup({
       id: 'ag-xmpp',
       name: 'Spark',
@@ -131,7 +119,7 @@ describe('SessionDbAgentInboundTransport', () => {
     createSession(session);
     initSessionFolder('ag-xmpp', 'sess-spark');
 
-    await transport.deliver({
+    await deliverAgentInbound({
       session,
       message: {
         id: 'msg-dm',
@@ -164,42 +152,5 @@ describe('SessionDbAgentInboundTransport', () => {
     } finally {
       db.close();
     }
-  });
-
-  it('can swap implementations via registerAgentInboundTransport', async () => {
-    const deliver = vi.fn(async () => undefined);
-    const mock: AgentInboundTransport = { kind: 'mock', deliver };
-    registerAgentInboundTransport('mock', () => mock);
-    process.env.AGENT_INBOUND_TRANSPORT = 'mock';
-
-    const transport = getAgentInboundTransport();
-    expect(transport.kind).toBe('mock');
-
-    await transport.deliver({
-      session: {
-        id: 'sess-mock',
-        agent_group_id: 'ag-mock',
-        messaging_group_id: null,
-        thread_id: null,
-        agent_provider: null,
-        status: 'active',
-        container_status: 'idle',
-        last_active: null,
-        created_at: new Date().toISOString(),
-      },
-      message: {
-        id: 'msg-mock',
-        kind: 'chat',
-        timestamp: new Date().toISOString(),
-        platformId: 'a@b',
-        channelType: 'xmpp',
-        threadId: null,
-        content: '{}',
-      },
-      wake: false,
-    });
-
-    expect(deliver).toHaveBeenCalledOnce();
-    delete process.env.AGENT_INBOUND_TRANSPORT;
   });
 });

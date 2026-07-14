@@ -1,5 +1,4 @@
 import type { MessagingGroup, MessagingGroupAgent } from '../types.js';
-import { getAgentGroup } from './agent-groups.js';
 // Transitional tier violation: core imports from optional agent-to-agent module.
 // `createMessagingGroupAgent` auto-creates a destination row on wiring — the
 // two concerns are currently bundled. When agent-to-agent isn't installed,
@@ -168,7 +167,10 @@ export function setMessagingGroupDeniedAt(id: string, deniedAt: string | null): 
  * a numeric suffix to break collisions within the agent's namespace. This
  * mirrors the backfill logic in migration 004.
  */
-export function createMessagingGroupAgent(mga: MessagingGroupAgent): void {
+export function createMessagingGroupAgent(
+  mga: MessagingGroupAgent,
+  options: { createDestination?: boolean } = {},
+): void {
   getDb()
     .prepare(
       `INSERT INTO messaging_group_agents (
@@ -184,7 +186,9 @@ export function createMessagingGroupAgent(mga: MessagingGroupAgent): void {
     )
     .run(mga);
 
-  ensureAgentDestinationForWiring(mga);
+  if (options.createDestination !== false) {
+    ensureAgentDestinationForWiring(mga);
+  }
 }
 
 /**
@@ -219,10 +223,6 @@ export function ensureAgentDestinationForWiring(mga: MessagingGroupAgent): void 
 
   const mg = getMessagingGroup(mga.messaging_group_id);
   if (!mg) return;
-
-  const ag = getAgentGroup(mga.agent_group_id);
-  const isAgentInbox = mg.channel_type === 'xmpp' && !!ag?.xmpp_jid && mg.platform_id === ag.xmpp_jid;
-  if (isAgentInbox) return;
 
   const existing = getDestinationByTarget(mga.agent_group_id, 'channel', mga.messaging_group_id);
   if (existing) return;

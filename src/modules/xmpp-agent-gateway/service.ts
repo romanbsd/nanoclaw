@@ -12,7 +12,7 @@ import {
 } from '@agent-xmpp/protocol';
 import type { ParsedTaskInvocation, TaskWireEvent } from '@agent-xmpp/gateway';
 
-import { getAgentInboundTransport } from '../../agent-inbound/index.js';
+import { deliverAgentInbound } from '../../agent-inbound/index.js';
 import { getDeliveryAdapter } from '../../delivery.js';
 import { getAgentGroup, getAgentGroupByXmppJid } from '../../db/agent-groups.js';
 import { getMessagingGroupAgents, getMessagingGroupByPlatform } from '../../db/messaging-groups.js';
@@ -410,7 +410,7 @@ export class XmppAgentGatewayService {
     const wiring = getMessagingGroupAgents(inbox.id).find((row) => row.agent_group_id === target.id);
     if (!wiring) throw new Error('target XMPP inbox is not wired');
     const { session } = resolveSession(target.id, inbox.id, null, wiring.session_mode);
-    await getAgentInboundTransport().deliver({
+    await deliverAgentInbound({
       session,
       wake: true,
       message: {
