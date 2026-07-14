@@ -6,7 +6,6 @@
  * own JID — agents reply with `<message to="spark">` and loop. Peers get a
  * per-JID messaging group + agent_destinations row instead.
  */
-import { getAgentGroup } from '../db/agent-groups.js';
 import { getDb, hasTable } from '../db/connection.js';
 import { createMessagingGroup, getMessagingGroup, getMessagingGroupByPlatform } from '../db/messaging-groups.js';
 import {
@@ -15,35 +14,24 @@ import {
   getDestinationByTarget,
   normalizeName,
 } from '../modules/agent-to-agent/db/agent-destinations.js';
+import { getXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
 
 function generateId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-/** Skip projecting the agent's own inbox JID as a send target. */
-export function isXmppAgentInboxMessagingGroup(agentGroupId: string, messagingGroupId: string): boolean {
-  const ag = getAgentGroup(agentGroupId);
-  const mg = getMessagingGroup(messagingGroupId);
-  if (!ag?.xmpp_jid || !mg) return false;
-  return mg.channel_type === 'xmpp' && mg.platform_id === ag.xmpp_jid;
 }
 
 /**
  * Register `peerJid` as a deliverable destination for this agent session.
  * Idempotent — safe on every inbound DM.
  */
-export async function ensureXmppPeerDestination(
-  agentGroupId: string,
-  sessionId: string,
-  peerJid: string,
-): Promise<void> {
+export async function ensureXmppPeerDestination(agentGroupId: string, peerJid: string): Promise<void> {
   if (!hasTable(getDb(), 'agent_destinations')) return;
 
-  const ag = getAgentGroup(agentGroupId);
-  if (!ag?.xmpp_jid) return;
+  const identity = getXmppAgentIdentity(agentGroupId);
+  if (!identity) return;
 
   const peerBare = peerJid.split('/')[0];
-  if (!peerBare.includes('@') || peerBare === ag.xmpp_jid) return;
+  if (!peerBare.includes('@') || peerBare === identity.jid) return;
 
   let mg = getMessagingGroupByPlatform('xmpp', peerBare, 'xmpp');
   if (!mg) {
@@ -79,7 +67,4 @@ export async function ensureXmppPeerDestination(
       created_at: new Date().toISOString(),
     });
   }
-
-  const { writeDestinations } = await import('../modules/agent-to-agent/write-destinations.js');
-  writeDestinations(agentGroupId, sessionId);
 }

@@ -348,15 +348,21 @@ describe('active-query follow-up routing', () => {
   it('routes each result to the follow-up message that prompted it', async () => {
     getInboundDb()
       .prepare(
-        `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, agent_group_id)
-         VALUES ('john', 'John', 'channel', 'xmpp', 'john@example.org', NULL)`,
+        `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, platform_key, agent_group_id)
+         VALUES ('john', 'John', 'channel', 'xmpp', 'john@example.org', 'john@example.org', NULL)`,
       )
       .run();
     const provider = new MockProvider({}, (prompt) => `<message to="john">${prompt.includes('second') ? 'second' : 'first'}</message>`);
     const query = provider.query({ prompt: 'first', cwd: '/tmp' });
     const processing = processQuery(
       query,
-      { platformId: 'john@example.org/smoke', channelType: 'xmpp', threadId: null, inReplyTo: 'first-message' },
+      {
+        platformId: 'john@example.org/smoke',
+        platformKey: 'john@example.org',
+        channelType: 'xmpp',
+        threadId: null,
+        inReplyTo: 'first-message',
+      },
       ['first-message'],
       'opencode',
       undefined,
@@ -368,8 +374,8 @@ describe('active-query follow-up routing', () => {
       getInboundDb()
         .prepare(
           `INSERT INTO messages_in
-             (id, kind, timestamp, status, trigger, on_wake, platform_id, channel_type, content)
-           VALUES ('second-message', 'chat', ?, 'pending', 1, 0, 'john@example.org/client-1', 'xmpp', ?)`,
+             (id, kind, timestamp, status, trigger, on_wake, platform_id, platform_key, channel_type, content)
+           VALUES ('second-message', 'chat', ?, 'pending', 1, 0, 'john@example.org/client-1', 'john@example.org', 'xmpp', ?)`,
         )
         .run(new Date().toISOString(), JSON.stringify({ text: 'second' }));
     }, 100);
@@ -520,17 +526,19 @@ describe('error result with no <message> envelope', () => {
   });
 });
 
-describe('XMPP named-destination correlation', () => {
-  it('keeps the current full-JID route instead of an older bare-JID message', async () => {
+describe('normalized named-destination correlation', () => {
+  it('keeps the current concrete route instead of an older canonical-address message', async () => {
     getInboundDb()
       .prepare(
-        `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, agent_group_id)
-         VALUES ('john', 'John', 'channel', 'xmpp', 'john@example.org', NULL)`,
+        `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, platform_key, agent_group_id)
+         VALUES ('john', 'John', 'channel', 'xmpp', 'john@example.org', 'john@example.org', NULL)`,
       )
       .run();
     insertMessage('old-message', 'chat', { text: 'old' });
     getInboundDb()
-      .prepare("UPDATE messages_in SET channel_type = 'xmpp', platform_id = 'john@example.org' WHERE id = 'old-message'")
+      .prepare(
+        "UPDATE messages_in SET channel_type = 'xmpp', platform_id = 'john@example.org', platform_key = 'john@example.org' WHERE id = 'old-message'",
+      )
       .run();
 
     const { query } = makeResultQuery({
@@ -541,6 +549,7 @@ describe('XMPP named-destination correlation', () => {
       query,
       {
         platformId: 'john@example.org/client-1',
+        platformKey: 'john@example.org',
         channelType: 'xmpp',
         threadId: null,
         inReplyTo: 'current-message',

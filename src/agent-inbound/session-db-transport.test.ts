@@ -83,13 +83,12 @@ describe('deliverAgentInbound', () => {
     }
   });
 
-  it('updates session_routing for XMPP agent inbox sessions', async () => {
+  it('updates session routing when dynamic reply routing is requested', async () => {
     createAgentGroup({
       id: 'ag-xmpp',
       name: 'Spark',
       folder: 'spark',
       agent_provider: null,
-      xmpp_jid: 'spark@example.org',
       created_at: new Date().toISOString(),
     });
 
@@ -102,6 +101,7 @@ describe('deliverAgentInbound', () => {
       name: 'Spark',
       is_group: 0,
       unknown_sender_policy: 'public',
+      reply_mode: 'latest-sender',
       created_at: new Date().toISOString(),
     });
 
@@ -132,6 +132,7 @@ describe('deliverAgentInbound', () => {
         trigger: 1,
       },
       wake: false,
+      updateReplyRouting: true,
     });
 
     const db = openInboundDb('ag-xmpp', 'sess-spark');
@@ -142,13 +143,6 @@ describe('deliverAgentInbound', () => {
       };
       expect(routing.channel_type).toBe('xmpp');
       expect(routing.platform_id).toBe('john@example.org');
-
-      const dest = db.prepare('SELECT name, platform_id FROM destinations').get() as {
-        name: string;
-        platform_id: string;
-      };
-      expect(dest.name).toBe('john');
-      expect(dest.platform_id).toBe('john@example.org');
     } finally {
       db.close();
     }

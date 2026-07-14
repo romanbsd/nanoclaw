@@ -10,16 +10,17 @@ import {
 } from '@agent-xmpp/protocol';
 
 import { getAskQuestionRender } from '../db/sessions.js';
-import { getAgentGroup, getAgentGroupByXmppJid } from '../db/agent-groups.js';
 import { getMessagingGroupByPlatform } from '../db/messaging-groups.js';
 import { getOrchestratorAgentByGroupId } from '../db/orchestrator-agents.js';
 import { log } from '../log.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 import { XmppAgentGatewayService } from '../modules/xmpp-agent-gateway/service.js';
+import { getAgentGroupByXmppJid, getXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
 import { resolveAskQuestionSelection } from './ask-question.js';
 import type { ChannelAdapter, ChannelSetup, OutboundMessage } from './adapter.js';
 import { registerChannelAdapter } from './channel-registry.js';
 import { createXmppAgentIqHandler } from './xmpp-agent-iq.js';
+import { ensureXmppPeerDestination } from '../agent-inbound/xmpp-peer-destination.js';
 
 function createAdapter(): ChannelAdapter | null {
   if (!process.env.XMPP_COMPONENT_JID || !process.env.XMPP_COMPONENT_SECRET) return null;
@@ -73,6 +74,7 @@ function createAdapter(): ChannelAdapter | null {
         return;
       }
 
+      await ensureXmppPeerDestination(agentGroup.id, payload.platformId);
       await setup.onInboundEvent({
         channelType: 'xmpp',
         instance: 'xmpp',
@@ -158,7 +160,7 @@ function createAdapter(): ChannelAdapter | null {
     },
 
     resolveSenderIdentity(agentGroupId) {
-      return getAgentGroup(agentGroupId)?.xmpp_jid ?? undefined;
+      return getXmppAgentIdentity(agentGroupId)?.jid;
     },
 
     async deliver(platformId, threadId, message: OutboundMessage, options) {
@@ -202,10 +204,10 @@ registerChannelAdapter('xmpp', {
   factory: createAdapter,
   normalizePlatformId: (platformId) => platformId.split('/')[0] ?? platformId,
   containerConfig({ agentGroupId }) {
-    const agentGroup = getAgentGroup(agentGroupId);
+    const identity = getXmppAgentIdentity(agentGroupId);
     const orchestratorAgent = getOrchestratorAgentByGroupId(agentGroupId);
     if (!orchestratorAgent) {
-      return agentGroup?.xmpp_jid ? { env: { XMPP_AGENT_JID: agentGroup.xmpp_jid } } : undefined;
+      return identity ? { env: { XMPP_AGENT_JID: identity.jid } } : undefined;
     }
 
     let spawnEnv: Record<string, string>;
@@ -213,7 +215,7 @@ registerChannelAdapter('xmpp', {
       spawnEnv = JSON.parse(orchestratorAgent.spawn_env) as Record<string, string>;
     } catch (err) {
       log.warn('Ignoring malformed orchestrator spawn_env', { agentGroupId, err });
-      return agentGroup?.xmpp_jid ? { env: { XMPP_AGENT_JID: agentGroup.xmpp_jid } } : undefined;
+      return identity ? { env: { XMPP_AGENT_JID: identity.jid } } : undefined;
     }
 
     const blockedHosts =

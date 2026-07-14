@@ -4,7 +4,6 @@ import {
   closeDb,
   getAgentGroup,
   getAgentGroupByFolder,
-  getAgentGroupByXmppJid,
   getContainerConfig,
   getDb,
   getMessagingGroupAgentByPair,
@@ -13,6 +12,7 @@ import {
   initTestDb,
   runMigrations,
 } from '../../../src/db/index.js';
+import { getAgentGroupByXmppJid, getXmppAgentIdentity } from '../../../src/modules/xmpp-agent-gateway/identity.js';
 import { OpenfireClient } from './openfire-client.js';
 import { provisionNanoclawAgent, removeAgentGroupFolder } from './provision-nanoclaw-agent.js';
 
@@ -73,7 +73,7 @@ describe('provisionNanoclawAgent', () => {
 
     const group = getAgentGroup(result.agentGroupId);
     expect(group?.name).toBe('Test Agent');
-    expect(group?.xmpp_jid).toBe('test-agent@example.org');
+    expect(getXmppAgentIdentity(group!.id)?.jid).toBe('test-agent@example.org');
     expect(getAgentGroupByXmppJid('test-agent@example.org')?.id).toBe(result.agentGroupId);
 
     const config = getContainerConfig(result.agentGroupId);

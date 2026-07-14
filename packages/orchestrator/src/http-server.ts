@@ -8,6 +8,7 @@ import {
   type ProvisionNanoclawAgentRequest,
 } from './provision-nanoclaw-agent.js';
 import type { OpenfireClient } from './openfire-client.js';
+import { getXmppAgentIdentity } from '../../../src/modules/xmpp-agent-gateway/identity.js';
 
 export interface OrchestratorServerOptions {
   port?: number;
@@ -58,7 +59,7 @@ export async function createOrchestratorServer(options: OrchestratorServerOption
           agentGroupId: row.agent_group_id,
           name: group?.name ?? null,
           folder: group?.folder ?? null,
-          jid: group?.xmpp_jid ?? null,
+          jid: getXmppAgentIdentity(row.agent_group_id)?.jid ?? null,
           tenantId: row.tenant_id,
           mockScenario: row.mock_scenario,
           createdAt: row.created_at,
@@ -76,7 +77,7 @@ export async function createOrchestratorServer(options: OrchestratorServerOption
       agentGroupId: row.agent_group_id,
       name: group?.name ?? null,
       folder: group?.folder ?? null,
-      jid: group?.xmpp_jid ?? null,
+      jid: getXmppAgentIdentity(row.agent_group_id)?.jid ?? null,
       tenantId: row.tenant_id,
       mockScenario: row.mock_scenario,
       spawnEnv: parseSpawnEnv(row.spawn_env),

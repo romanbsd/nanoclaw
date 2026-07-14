@@ -18,6 +18,7 @@ import { deleteAllDestinationsTouching } from '../../../src/modules/agent-to-age
 import { sessionDir } from '../../../src/session-manager.js';
 import { OpenfireClient, loadOpenfireConfigFromEnv, usernameFromJid } from './openfire-client.js';
 import { removeAgentGroupFolder } from './provision-nanoclaw-agent.js';
+import { getXmppAgentIdentity } from '../../../src/modules/xmpp-agent-gateway/identity.js';
 
 export interface DeleteNanoclawAgentOptions {
   openfireClient?: OpenfireClient;
@@ -39,7 +40,7 @@ export async function deleteNanoclawAgent(
   }
 
   const client = options.openfireClient ?? new OpenfireClient(loadOpenfireConfigFromEnv());
-  const jid = agentGroup.xmpp_jid;
+  const jid = getXmppAgentIdentity(agentGroup.id)?.jid;
   if (!jid) throw new Error(`Agent group has no XMPP identity: ${agentGroup.id}`);
   const username = usernameFromJid(jid);
   if (process.env.ORCHESTRATOR_SKIP_OPENFIRE !== '1') {

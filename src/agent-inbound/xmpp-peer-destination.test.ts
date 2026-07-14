@@ -6,6 +6,8 @@ import { createSession } from '../db/sessions.js';
 import { initSessionFolder, openInboundDb } from '../session-manager.js';
 import type { Session } from '../types.js';
 import { ensureXmppPeerDestination } from './xmpp-peer-destination.js';
+import { createXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
+import { writeDestinations } from '../modules/agent-to-agent/write-destinations.js';
 
 vi.mock('../config.js', async () => {
   const actual = await vi.importActual('../config.js');
@@ -33,7 +35,11 @@ describe('ensureXmppPeerDestination', () => {
       name: 'Spark',
       folder: 'spark',
       agent_provider: null,
-      xmpp_jid: 'spark@example.org',
+      created_at: new Date().toISOString(),
+    });
+    createXmppAgentIdentity({
+      agent_group_id: 'ag-spark',
+      jid: 'spark@example.org',
       created_at: new Date().toISOString(),
     });
 
@@ -45,6 +51,7 @@ describe('ensureXmppPeerDestination', () => {
       name: 'Spark',
       is_group: 0,
       unknown_sender_policy: 'public',
+      reply_mode: 'latest-sender',
       created_at: new Date().toISOString(),
     });
 
@@ -69,7 +76,8 @@ describe('ensureXmppPeerDestination', () => {
     createSession(session);
     initSessionFolder('ag-spark', 'sess-spark');
 
-    await ensureXmppPeerDestination('ag-spark', 'sess-spark', 'john@example.org');
+    await ensureXmppPeerDestination('ag-spark', 'john@example.org');
+    writeDestinations('ag-spark', 'sess-spark');
 
     const db = openInboundDb('ag-spark', 'sess-spark');
     try {

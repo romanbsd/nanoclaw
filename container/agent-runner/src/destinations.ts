@@ -18,6 +18,7 @@ export interface DestinationEntry {
   type: 'channel' | 'agent';
   channelType?: string;
   platformId?: string;
+  platformKey?: string;
   agentGroupId?: string;
 }
 
@@ -29,6 +30,7 @@ interface DestRow {
   type: 'channel' | 'agent';
   channel_type: string | null;
   platform_id: string | null;
+  platform_key: string | null;
   agent_group_id: string | null;
 }
 
@@ -39,6 +41,7 @@ function rowToEntry(row: DestRow): DestinationEntry {
     type: row.type,
     channelType: row.channel_type ?? undefined,
     platformId: row.platform_id ?? undefined,
+    platformKey: row.platform_key ?? undefined,
     agentGroupId: row.agent_group_id ?? undefined,
   };
 }
@@ -60,6 +63,7 @@ export function findByName(name: string): DestinationEntry | undefined {
 export function findByRouting(
   channelType: string | null | undefined,
   platformId: string | null | undefined,
+  platformKey?: string | null,
 ): DestinationEntry | undefined {
   if (!channelType || !platformId) return undefined;
   const db = getInboundDb();
@@ -69,8 +73,12 @@ export function findByRouting(
           .prepare("SELECT * FROM destinations WHERE type = 'agent' AND agent_group_id = ?")
           .get(platformId) as DestRow | undefined)
       : (db
-          .prepare("SELECT * FROM destinations WHERE type = 'channel' AND channel_type = ? AND platform_id = ?")
-          .get(channelType, platformId) as DestRow | undefined);
+          .prepare(
+            `SELECT * FROM destinations
+              WHERE type = 'channel' AND channel_type = ?
+                AND (platform_id = ? OR (? IS NOT NULL AND platform_key = ?))`,
+          )
+          .get(channelType, platformId, platformKey ?? null, platformKey ?? null) as DestRow | undefined);
   return row ? rowToEntry(row) : undefined;
 }
 

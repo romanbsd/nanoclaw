@@ -35,6 +35,7 @@ export interface MessageInRow {
   /** 1 = wake-eligible (default); 0 = accumulated context only */
   trigger: number;
   platform_id: string | null;
+  platform_key: string | null;
   channel_type: string | null;
   thread_id: string | null;
   content: string;

@@ -24,6 +24,7 @@ import { initGroupFilesystem } from '../../../src/group-init.js';
 import { normalizeName } from '../../../src/modules/agent-to-agent/db/agent-destinations.js';
 import type { AgentGroup, OrchestratorAgent } from '../../../src/types.js';
 import { XmppAgentGatewayStore } from '../../../src/modules/xmpp-agent-gateway/store.js';
+import { createXmppAgentIdentity } from '../../../src/modules/xmpp-agent-gateway/identity.js';
 import type { AgentApiManifest } from '@agent-xmpp/protocol';
 import { provisionAgentIdentity } from './provision-identity.js';
 import { OpenfireClient, loadOpenfireConfigFromEnv, usernameFromJid } from './openfire-client.js';
@@ -145,11 +146,11 @@ export async function provisionNanoclawAgent(
       name: request.name,
       folder,
       agent_provider: null,
-      xmpp_jid: identity.jid,
       created_at: now,
     };
     createAgentGroup(agentGroup);
     rollback.push(() => deleteAgentGroup(agentGroupId));
+    createXmppAgentIdentity({ agent_group_id: agentGroupId, jid: identity.jid, created_at: now });
 
     const instructions = request.personality?.instructions;
     initGroupFilesystem(agentGroup, { instructions, provider });
@@ -178,6 +179,7 @@ export async function provisionNanoclawAgent(
         name: request.displayName,
         is_group: 0,
         unknown_sender_policy: 'public',
+        reply_mode: 'latest-sender',
         created_at: now,
       });
       rollback.push(() => deleteMessagingGroup(mgId));

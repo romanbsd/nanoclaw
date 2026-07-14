@@ -788,15 +788,11 @@ function sendToDestination(dest: DestinationEntry, body: string, routing: Routin
   // that came from this same channel+platform. In agent-shared sessions,
   // different destinations have different thread contexts — using a single
   // routing.threadId would stamp one channel's thread onto another.
-  // A named XMPP destination is stored as a stable bare JID, while the current
-  // inbound route can be a full JID so the reply reaches the initiating client
-  // resource. Treat those as the same logical destination and retain the
-  // current message correlation instead of resolving an older bare-JID row.
   const currentDestination =
     channelType === routing.channelType &&
     routing.platformId !== null &&
     (configuredPlatformId === routing.platformId ||
-      (channelType === 'xmpp' && bareXmppJid(configuredPlatformId) === bareXmppJid(routing.platformId)));
+      (dest.platformKey !== undefined && dest.platformKey === routing.platformKey));
   const platformId = currentDestination ? routing.platformId : configuredPlatformId;
   const destRouting = currentDestination
     ? { threadId: routing.threadId, inReplyTo: routing.inReplyTo }
@@ -810,10 +806,6 @@ function sendToDestination(dest: DestinationEntry, body: string, routing: Routin
     thread_id: destRouting?.threadId ?? null,
     content: JSON.stringify({ text: body }),
   });
-}
-
-function bareXmppJid(jid: string): string {
-  return jid.split('/')[0] ?? jid;
 }
 
 /**

@@ -27,7 +27,7 @@ export function getOrchestratorAgentByXmppJid(jid: string): OrchestratorAgent | 
   return getDb()
     .prepare(
       `SELECT oa.* FROM orchestrator_agents oa
-     JOIN agent_groups ag ON ag.id = oa.agent_group_id WHERE ag.xmpp_jid = ?`,
+     JOIN xmpp_agent_identities xi ON xi.agent_group_id = oa.agent_group_id WHERE xi.jid = ?`,
     )
     .get(jid) as OrchestratorAgent | undefined;
 }

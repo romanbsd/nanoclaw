@@ -17,6 +17,7 @@ import path from 'path';
 import { deriveAttachmentName } from './attachment-naming.js';
 import { isSafeAttachmentName } from './attachment-safety.js';
 import type { OutboundFile } from './channels/adapter.js';
+import { normalizeChannelPlatformId } from './channels/channel-registry.js';
 import { DATA_DIR } from './config.js';
 import { ensureContainedInboxDir, isPathInside } from './inbox-safety.js';
 import { getAgentGroup } from './db/agent-groups.js';
@@ -182,12 +183,11 @@ export function writeSessionRouting(agentGroupId: string, sessionId: string): vo
   let platformId: string | null = null;
   if (session.messaging_group_id) {
     const mg = getMessagingGroup(session.messaging_group_id);
-    const ag = getAgentGroup(agentGroupId);
     if (mg) {
       channelType = mg.channel_type;
-      // XMPP agent inbox: messaging_group.platform_id is the agent JID, not the human peer.
-      const isAgentInbox = mg.channel_type === 'xmpp' && !!ag?.xmpp_jid && mg.platform_id === ag.xmpp_jid;
-      platformId = isAgentInbox ? null : mg.platform_id;
+      // Dynamic inboxes retain the sender route stamped by inbound delivery.
+      if (mg.reply_mode === 'latest-sender') return;
+      platformId = mg.platform_id;
     }
   }
 
@@ -204,16 +204,7 @@ export function writeSessionRouting(agentGroupId: string, sessionId: string): vo
   log.debug('Session routing written', { sessionId, channelType, platformId, threadId: session.thread_id });
 }
 
-/** Whether this session is an orchestrator-provisioned XMPP agent inbox (one mg per agent JID). */
-export function isXmppAgentInboxSession(agentGroupId: string, messagingGroupId: string | null): boolean {
-  if (!messagingGroupId) return false;
-  const ag = getAgentGroup(agentGroupId);
-  const mg = getMessagingGroup(messagingGroupId);
-  if (!ag?.xmpp_jid || !mg) return false;
-  return mg.channel_type === 'xmpp' && mg.platform_id === ag.xmpp_jid;
-}
-
-/** Stamp the reply peer for XMPP agent inbox sessions after each inbound DM. */
+/** Stamp the latest peer for sessions whose messaging group uses dynamic replies. */
 export function writeSessionReplyRouting(
   agentGroupId: string,
   sessionId: string,
@@ -300,6 +291,10 @@ export function writeSessionMessage(
       kind: message.kind,
       timestamp: message.timestamp,
       platformId: message.platformId ?? null,
+      platformKey:
+        message.platformId && message.channelType
+          ? normalizeChannelPlatformId(message.channelType, message.platformId)
+          : null,
       channelType: message.channelType ?? null,
       threadId: message.threadId ?? null,
       content,

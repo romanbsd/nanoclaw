@@ -13,6 +13,7 @@ import {
 import { createOrchestratorServer, startOrchestratorServer } from './http-server.js';
 import type { OpenfireClient } from './openfire-client.js';
 import { removeAgentGroupFolder } from './provision-nanoclaw-agent.js';
+import { createXmppAgentIdentity } from '../../../src/modules/xmpp-agent-gateway/identity.js';
 
 describe('orchestrator http server', () => {
   beforeEach(() => {
@@ -30,9 +31,9 @@ describe('orchestrator http server', () => {
       name: 'A',
       folder: 'a',
       agent_provider: null,
-      xmpp_jid: 'a@example.org',
       created_at: '2026-01-01',
     });
+    createXmppAgentIdentity({ agent_group_id: 'ag-1', jid: 'a@example.org', created_at: '2026-01-01' });
     createOrchestratorAgent({
       id: 'orch-1',
       agent_group_id: 'ag-1',

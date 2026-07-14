@@ -4,7 +4,6 @@ export {
   createAgentGroup,
   getAgentGroup,
   getAgentGroupByFolder,
-  getAgentGroupByXmppJid,
   getAllAgentGroups,
   updateAgentGroup,
   deleteAgentGroup,

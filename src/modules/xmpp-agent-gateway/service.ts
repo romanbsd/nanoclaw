@@ -14,7 +14,7 @@ import type { ParsedTaskInvocation, TaskWireEvent } from '@agent-xmpp/gateway';
 
 import { deliverAgentInbound } from '../../agent-inbound/index.js';
 import { getDeliveryAdapter } from '../../delivery.js';
-import { getAgentGroup, getAgentGroupByXmppJid } from '../../db/agent-groups.js';
+import { getAgentGroupByXmppJid, getXmppAgentIdentity } from './identity.js';
 import { getMessagingGroupAgents, getMessagingGroupByPlatform } from '../../db/messaging-groups.js';
 import { getOrchestratorAgentByGroupId } from '../../db/orchestrator-agents.js';
 import { resolveSession, writeSessionMessage } from '../../session-manager.js';
@@ -437,11 +437,11 @@ export class XmppAgentGatewayService {
   }
 
   private principal(session: Session): { jid: string; tenantId: string } {
-    const group = getAgentGroup(session.agent_group_id);
-    if (!group?.xmpp_jid) throw new Error('calling agent has no XMPP identity');
+    const identity = getXmppAgentIdentity(session.agent_group_id);
+    if (!identity) throw new Error('calling agent has no XMPP identity');
     return {
-      jid: group.xmpp_jid,
-      tenantId: getOrchestratorAgentByGroupId(group.id)?.tenant_id ?? 'default',
+      jid: identity.jid,
+      tenantId: getOrchestratorAgentByGroupId(identity.agent_group_id)?.tenant_id ?? 'default',
     };
   }
 

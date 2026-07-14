@@ -6,8 +6,6 @@ export interface AgentGroup {
   folder: string;
   /** @deprecated Use container_configs.provider instead. */
   agent_provider: string | null;
-  /** XMPP JID when provisioned by the orchestrator. */
-  xmpp_jid?: string | null;
   created_at: string;
 }
 
@@ -41,6 +39,7 @@ export interface ContainerConfigRow {
 }
 
 export type UnknownSenderPolicy = 'strict' | 'request_approval' | 'public';
+export type ReplyMode = 'fixed' | 'latest-sender';
 
 export interface MessagingGroup {
   id: string;
@@ -57,6 +56,8 @@ export interface MessagingGroup {
   name: string | null;
   is_group: number; // 0 | 1
   unknown_sender_policy: UnknownSenderPolicy;
+  /** Fixed channel address, or the most recent inbound sender for shared inboxes. */
+  reply_mode?: ReplyMode;
   /**
    * When set, the owner explicitly denied registering this channel — the
    * router drops silently and does not re-escalate. Cleared by any explicit

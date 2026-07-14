@@ -582,6 +582,8 @@ async function deliverToAgent(
       trigger: wake ? 1 : 0,
     },
     wake,
+    updateReplyRouting: mg.reply_mode === 'latest-sender',
+    refreshDestinations: mg.reply_mode === 'latest-sender',
     typing: {
       channelType: event.channelType,
       platformId: event.platformId,

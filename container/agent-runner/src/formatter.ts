@@ -95,6 +95,7 @@ function extractSenderId(msg: MessageInRow, content: any): string | null {
  */
 export interface RoutingContext {
   platformId: string | null;
+  platformKey: string | null;
   channelType: string | null;
   threadId: string | null;
   inReplyTo: string | null;
@@ -121,6 +122,7 @@ export function extractRouting(messages: MessageInRow[]): RoutingContext {
   const routed = [...messages].reverse().find((m) => m.platform_id && hasChatText(m)) ?? messages[0];
   return {
     platformId: routed?.platform_id ?? null,
+    platformKey: routed?.platform_key ?? routed?.platform_id ?? null,
     channelType: routed?.channel_type ?? null,
     threadId: routed?.thread_id ?? null,
     inReplyTo: routed?.id ?? null,
@@ -208,7 +210,7 @@ function formatSingleChat(msg: MessageInRow): string {
  * originated — critical for explicit addressing.
  */
 function originAttr(msg: MessageInRow): string {
-  const fromDest = findByRouting(msg.channel_type, msg.platform_id);
+  const fromDest = findByRouting(msg.channel_type, msg.platform_id, msg.platform_key);
   if (fromDest) return ` from="${escapeXml(fromDest.name)}"`;
   if (msg.channel_type || msg.platform_id) {
     return ` from="unknown:${escapeXml(msg.channel_type || '')}:${escapeXml(msg.platform_id || '')}"`;
