@@ -54,6 +54,7 @@ class E2eReporter {
   private readonly startedAt = performance.now();
   private current: { label: string; startedAt: number } | null = null;
   private passed = 0;
+  private terminal = false;
 
   constructor(private readonly title: string) {
     console.log(`\n${bold(cyan(`◆ ${title}`))}\n`);
@@ -63,6 +64,12 @@ class E2eReporter {
     assert.equal(this.current, null, 'the previous e2e check must finish before the next one starts');
     this.current = { label, startedAt: performance.now() };
     console.log(`${cyan('  ◇')} ${label}`);
+  }
+
+  startIfIdle(label: string): boolean {
+    if (this.current) return false;
+    this.start(label);
+    return true;
   }
 
   pass(): void {
@@ -75,21 +82,25 @@ class E2eReporter {
 
   finish(): void {
     assert.equal(this.current, null, 'all e2e checks must finish before the suite can pass');
+    this.terminal = true;
     const duration = formatDuration(performance.now() - this.startedAt);
     console.log(`\n${green(bold('  PASS'))} ${this.passed} checks passed ${dim(`in ${duration}`)}\n`);
   }
 
   fail(error: unknown): void {
+    if (this.terminal) return;
+    this.terminal = true;
     if (this.current) console.error(`${red('  ✗')} ${this.current.label}`);
     const duration = formatDuration(performance.now() - this.startedAt);
     console.error(`\n${red(bold('  FAIL'))} ${this.passed} checks passed ${dim(`in ${duration}`)}`);
     console.error(dim('  ────────────────────────────────────────────────'));
-    console.error(error instanceof Error ? error.stack ?? error.message : error);
+    console.error(error instanceof Error ? (error.stack ?? error.message) : error);
     console.error();
   }
 }
 
 const reporter = new E2eReporter('Embedded XMPP gateway · end-to-end');
+process.once('uncaughtExceptionMonitor', (error) => reporter.fail(error));
 
 class MailboxSpy implements GatewayRuntimeMailbox {
   readonly inbound: BridgeInboundPayload[] = [];
@@ -237,6 +248,7 @@ async function main(): Promise<void> {
     password: 'secret',
     autoReceipts: true,
   });
+  let userStarted = false;
   let peer: XmppSession | null = null;
   reporter.pass();
 
@@ -244,6 +256,7 @@ async function main(): Promise<void> {
     reporter.start('Connect the gateway and XMPP peers');
     await gateway.start();
     await user.start();
+    userStarted = true;
 
     process.env.XMPP_PINGER_USER = 'peer-agent';
     process.env.XMPP_PINGER_PASS = 'peer-secret';
@@ -545,6 +558,10 @@ async function main(): Promise<void> {
     // socket, then returns with the same persisted configuration. The gateway
     // must report offline, authenticate a fresh client, and complete an IQ.
     reporter.start('Reconnect after a real Openfire outage');
+    await user.stop();
+    userStarted = false;
+    await peer.stop();
+    peer = null;
     await stopOpenfireService();
     await waitForCondition('gateway to observe the Openfire outage', () => !gateway.isConnected());
     await startOpenfireService(config);
@@ -559,11 +576,13 @@ async function main(): Promise<void> {
     assert.equal(mailbox.inbound.length, 4, 'IQ ping and discovery must not wake agents');
     reporter.pass();
   } finally {
-    await user.stop().catch(() => undefined);
+    const reportCleanup = reporter.startIfIdle('Clean up the integration stack');
+    if (userStarted) await user.stop().catch(() => undefined);
     await peer?.stop().catch(() => undefined);
     await gateway.stop().catch(() => undefined);
     await stopOpenfireOnly();
     closeDb();
+    if (reportCleanup) reporter.pass();
   }
 
   reporter.finish();

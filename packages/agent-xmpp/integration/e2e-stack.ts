@@ -35,7 +35,7 @@ function run(command: string, args: string[], env?: NodeJS.ProcessEnv): Promise<
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: __dirname, env: { ...process.env, ...env }, stdio: 'inherit' });
     child.on('error', reject);
-    child.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`${command} exited ${code}`)));
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${command} exited ${code}`))));
   });
 }
 
@@ -49,7 +49,7 @@ async function waitForUrl(url: string, timeoutMs = 180_000): Promise<void> {
     const ready = await new Promise<boolean>((resolve) => {
       const child = spawn('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', url]);
       let status = '';
-      child.stdout.on('data', (data) => status += data);
+      child.stdout.on('data', (data) => (status += data));
       child.on('error', () => resolve(false));
       child.on('close', (code) => resolve(code === 0 && ['200', '302'].includes(status.trim())));
     });
@@ -61,7 +61,7 @@ async function waitForUrl(url: string, timeoutMs = 180_000): Promise<void> {
 
 export async function runOpenfireBootstrap(config: Pick<E2eStackConfig, 'openfireUrl' | 'xmppDomain'>): Promise<void> {
   console.log('[e2e] bootstrapping Openfire...');
-  await run(process.execPath, [path.join(REPO_ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(__dirname, 'bootstrap-openfire.ts')], {
+  await run('tsx', [path.join(__dirname, 'bootstrap-openfire.ts')], {
     OPENFIRE_URL: config.openfireUrl,
     XMPP_DOMAIN: config.xmppDomain,
     E2E_HTTP_BIND_PORT: process.env.E2E_HTTP_BIND_PORT || '17070',
