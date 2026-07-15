@@ -511,14 +511,14 @@ export async function processQuery(
         markCompleted(initialBatchIds);
         if (event.text) {
           const { sent, hasUnwrapped, taskBlocks } = dispatchResultText(event.text, resultRouting);
-          const willRetryTaskBlocks = shouldNudgeTaskBlocks(resultRouting.taskRun, taskBlocks, taskBlockNudged);
+          const willRetryTaskBlocks = shouldNudgeTaskBlocks(resultRouting.responsePolicy, taskBlocks, taskBlockNudged);
           // One-door task delivery: the final text becomes the run log entry
           // while explicit append-log calls remain optional additive notes.
           // Errors included: a failed run's text belongs in its log, not chat.
           // A corrective retry handles delivery only; its result is not a
           // second run summary.
-          if (resultRouting.taskRun && !resultRouting.taskFire && !taskBlockNudged) autoAppendTaskLog(event.text);
-          if (sent === 0 && event.isError === true && !resultRouting.taskRun) {
+          if (resultRouting.responsePolicy === 'task-log' && !taskBlockNudged) autoAppendTaskLog(event.text);
+          if (sent === 0 && event.isError === true && resultRouting.responsePolicy === 'channel') {
             // Non-retryable error turn (e.g. a 403 billing_error) with no
             // <message> envelope: deliver the notice instead of dropping it as
             // scratchpad, and skip the re-wrap nudge — it would just re-hammer
@@ -657,7 +657,7 @@ export function dispatchResultText(
   text: string,
   routing: RoutingContext,
 ): { sent: number; hasUnwrapped: boolean; taskBlocks: TaskMessageBlock[] } {
-  if (routing.taskFire) {
+  if (routing.responsePolicy === 'action') {
     // Remote tasks return through task.complete/task.fail system actions. A
     // provider may still emit final prose after the tool call; treating that
     // prose as channel output leaks the callee's response to the human route,
@@ -687,7 +687,7 @@ export function dispatchResultText(
     // A final-text <message to> block here is either an echo of a tool send the
     // agent already made (the double-delivery class) or a send down the wrong
     // path — never deliver it, keep it visible in the scratchpad/run log.
-    if (routing.taskRun) {
+    if (routing.responsePolicy === 'task-log') {
       log(`Task run: <message to="${toName}"> block not delivered — task sessions send only via explicit tools`);
       scratchpadParts.push(
         `[not delivered — task sessions send only via the send_message tool; to="${toName}"] ${body}`,
@@ -716,7 +716,7 @@ export function dispatchResultText(
 
   // In a task run, plain final text is the NORMAL ending (it becomes the run
   // log) — never treat it as an undelivered reply or nudge the agent to wrap it.
-  const hasUnwrapped = !routing.taskRun && sent === 0 && !!scratchpad;
+  const hasUnwrapped = routing.responsePolicy === 'channel' && sent === 0 && !!scratchpad;
   if (hasUnwrapped) {
     log(`WARNING: agent output had no <message to="..."> blocks — nothing was sent`);
   }
@@ -729,11 +729,11 @@ export function dispatchResultText(
  * (mirrors the unwrappedNudged flag for chat turns).
  */
 export function shouldNudgeTaskBlocks(
-  taskRun: boolean,
+  responsePolicy: RoutingContext['responsePolicy'],
   taskBlocks: TaskMessageBlock[],
   alreadyNudged: boolean,
 ): boolean {
-  return taskRun && taskBlocks.length > 0 && !alreadyNudged;
+  return responsePolicy === 'task-log' && taskBlocks.length > 0 && !alreadyNudged;
 }
 
 export function buildTaskBlockNudge(taskBlocks: TaskMessageBlock[], destinationNames: string): string {

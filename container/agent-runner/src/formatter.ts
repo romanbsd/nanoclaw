@@ -11,7 +11,15 @@ import { TIMEZONE, formatLocalTime } from './timezone.js';
  */
 export type CommandCategory = 'admin' | 'filtered' | 'passthrough' | 'none';
 
-const ADMIN_COMMANDS = new Set(['/remote-control', '/clear', '/compact', '/context', '/cost', '/files', '/upload-trace']);
+const ADMIN_COMMANDS = new Set([
+  '/remote-control',
+  '/clear',
+  '/compact',
+  '/context',
+  '/cost',
+  '/files',
+  '/upload-trace',
+]);
 const FILTERED_COMMANDS = new Set(['/help', '/login', '/logout', '/doctor', '/config', '/start']);
 
 export interface CommandInfo {
@@ -99,12 +107,8 @@ export interface RoutingContext {
   channelType: string | null;
   threadId: string | null;
   inReplyTo: string | null;
-  /** Batch is a task run. One-door delivery: only an explicitly addressed tool
-   *  delivers from a task session; final-text `<message to>` blocks are inert
-   *  and the final text auto-appends to the series run log. */
-  taskRun: boolean;
-  /** Batch is a remote-agent task whose return path is task.complete/task.fail. */
-  taskFire: boolean;
+  /** Defines who owns the provider result for this batch. */
+  responsePolicy: 'channel' | 'task-log' | 'action';
 }
 
 function hasChatText(row: MessageInRow): boolean {
@@ -126,14 +130,12 @@ export function extractRouting(messages: MessageInRow[]): RoutingContext {
     channelType: routed?.channel_type ?? null,
     threadId: routed?.thread_id ?? null,
     inReplyTo: routed?.id ?? null,
-    taskRun: messages.length > 0 && messages.every((m) => m.kind === 'task'),
-    taskFire:
-      messages.length > 0 &&
-      messages.every((m) => {
-        if (m.kind !== 'task') return false;
-        const content = parseContent(m.content);
-        return typeof content.event === 'string' && typeof content.task === 'object' && content.task !== null;
-      }),
+    responsePolicy:
+      messages.length > 0 && messages.every((m) => m.kind === 'agent-task')
+        ? 'action'
+        : messages.length > 0 && messages.every((m) => m.kind === 'task')
+          ? 'task-log'
+          : 'channel',
   };
 }
 
@@ -155,7 +157,7 @@ export function formatMessages(messages: MessageInRow[]): string {
 
   // Group by kind
   const chatMessages = messages.filter((m) => m.kind === 'chat' || m.kind === 'chat-sdk');
-  const taskMessages = messages.filter((m) => m.kind === 'task');
+  const taskMessages = messages.filter((m) => m.kind === 'task' || m.kind === 'agent-task');
   const webhookMessages = messages.filter((m) => m.kind === 'webhook');
   const systemMessages = messages.filter((m) => m.kind === 'system');
 

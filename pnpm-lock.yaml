@@ -140,6 +140,9 @@ importers:
 
   packages/orchestrator:
     dependencies:
+      '@agent-xmpp/protocol':
+        specifier: workspace:*
+        version: link:../agent-xmpp/protocol
       fastify:
         specifier: 5.8.2
         version: 5.8.2

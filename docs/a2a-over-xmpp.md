@@ -9,13 +9,13 @@ This document defines a custom [Agent2Agent (A2A) protocol binding](https://a2a-
 
 **Normative references:**
 
-| Document | Role |
-|---|---|
-| [a2a.md](../a2a.md) | A2A v1.0 specification (operations + data model) |
-| [RFC 6120](https://www.rfc-editor.org/rfc/rfc6120) | XMPP Core |
-| [RFC 6121](https://www.rfc-editor.org/rfc/rfc6121) | XMPP Instant Messaging and Presence |
+| Document                                                                      | Role                                             |
+| ----------------------------------------------------------------------------- | ------------------------------------------------ |
+| [A2A specification](https://a2a-protocol.org/latest/specification/)           | A2A operations and data model                    |
+| [RFC 6120](https://www.rfc-editor.org/rfc/rfc6120)                            | XMPP Core                                        |
+| [RFC 6121](https://www.rfc-editor.org/rfc/rfc6121)                            | XMPP Instant Messaging and Presence              |
 | [docs/agent-xmpp-adapter-api-surface.md](./agent-xmpp-adapter-api-surface.md) | Gateway ↔ agent-runner contract (non-A2A agents) |
-| [docs/xmpp_agent_gateway_v2.md](./xmpp_agent_gateway_v2.md) | Gateway architecture |
+| [docs/xmpp-agent-gateway-solution.md](./xmpp-agent-gateway-solution.md)       | Implemented gateway architecture                 |
 
 ---
 
@@ -42,11 +42,11 @@ A2A Client                    XMPP Server                 Agent Gateway         
 
 **Architectural split (same as XEP-0100 gateway model):**
 
-| Layer | Responsibility |
-|---|---|
-| XMPP server | Routing, MAM, PubSub service, MUC, SASL |
+| Layer                | Responsibility                                                             |
+| -------------------- | -------------------------------------------------------------------------- |
+| XMPP server          | Routing, MAM, PubSub service, MUC, SASL                                    |
 | `agent-xmpp-gateway` | XEP translation, mailbox, wake policy, A2A IQ handling, Agent Card hosting |
-| Agent runtime | A2A semantics only — never parses XMPP XML |
+| Agent runtime        | A2A semantics only — never parses XMPP XML                                 |
 
 Agents that speak A2A natively MAY run inside a container and receive normalized events via the existing Agent XMPP Adapter API Surface. The gateway performs A2A ↔ adapter translation when configured for A2A mode.
 
@@ -69,12 +69,12 @@ Per A2A §5.8, declare this binding in the Agent Card `supportedInterfaces`:
 }
 ```
 
-| Field | XMPP semantics |
-|---|---|
-| `url` | `xmpp:{bare-jid}` URI ([RFC 5122](https://www.rfc-editor.org/rfc/rfc5122)). The gateway component owns the agent domain; individual agent JIDs are virtual addresses routed by the gateway (XEP-0114). |
-| `protocolBinding` | `urn:xmpp:a2a:binding:1.0` |
-| `protocolVersion` | A2A major.minor (e.g. `1.0`) |
-| `tenant` | Opaque routing label; gateway maps to internal tenant scope. Transmitted as an A2A service parameter (§7). |
+| Field             | XMPP semantics                                                                                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `url`             | `xmpp:{bare-jid}` URI ([RFC 5122](https://www.rfc-editor.org/rfc/rfc5122)). The gateway component owns the agent domain; individual agent JIDs are virtual addresses routed by the gateway (XEP-0114). |
+| `protocolBinding` | `urn:xmpp:a2a:binding:1.0`                                                                                                                                                                             |
+| `protocolVersion` | A2A major.minor (e.g. `1.0`)                                                                                                                                                                           |
+| `tenant`          | Opaque routing label; gateway maps to internal tenant scope. Transmitted as an A2A service parameter (§7).                                                                                             |
 
 When an agent also exposes HTTP bindings, list both interfaces; clients choose per A2A §5.2.
 
@@ -82,24 +82,24 @@ When an agent also exposes HTTP bindings, list both interfaces; clients choose p
 
 ## 3. Core Concept Mapping
 
-| A2A concept | XMPP identity / carrier | Primary XEPs |
-|---|---|---|
-| A2A Server (remote agent) | Bare JID `agent@agents.example` | Core, XEP-0114 |
-| A2A Client | Any authenticated XMPP entity (human JID or agent JID) | Core |
-| Agent Card | PEP node + disco#info features | XEP-0163, XEP-0030 |
-| Message | `<message type="chat\|groupchat\|normal">` | Core, XEP-0432-inspired JSON, XEP-0481 |
-| Task | IQ-managed resource + PubSub event stream | Custom IQ (`urn:xmpp:a2a:0`), XEP-0060 |
-| Context | `<thread>` element | Core (RFC 6121) |
-| Part (text/file/data) | JSON payload + file refs | XEP-0432-inspired, XEP-0363, XEP-0447 |
-| Artifact | PubSub item or file reference in task reply | XEP-0060, XEP-0446 |
-| Streaming | PubSub subscription on task node | XEP-0060, XEP-0313 (history) |
-| Push notifications | HTTP webhook (A2A-native); gateway bridges from internal events | A2A §4.3 (HTTP POST unchanged) |
-| Discovery | Service Discovery + Agent Card fetch | XEP-0030, XEP-0115, XEP-0163 |
-| Idempotency key | Stanza `@id` + `<origin-id>` | XEP-0359 |
-| Reply graph | `<reply id="…">` | XEP-0461 |
-| Archive / history | MAM query filtered by JID + thread | XEP-0313, XEP-0059 |
-| Multi-agent room | MUC room JID | XEP-0045 |
-| Gateway | XEP-0114 component + XEP-0100 interaction model | XEP-0114, XEP-0100 |
+| A2A concept               | XMPP identity / carrier                                         | Primary XEPs                           |
+| ------------------------- | --------------------------------------------------------------- | -------------------------------------- |
+| A2A Server (remote agent) | Bare JID `agent@agents.example`                                 | Core, XEP-0114                         |
+| A2A Client                | Any authenticated XMPP entity (human JID or agent JID)          | Core                                   |
+| Agent Card                | PEP node + disco#info features                                  | XEP-0163, XEP-0030                     |
+| Message                   | `<message type="chat\|groupchat\|normal">`                      | Core, XEP-0432-inspired JSON, XEP-0481 |
+| Task                      | IQ-managed resource + PubSub event stream                       | Custom IQ (`urn:xmpp:a2a:0`), XEP-0060 |
+| Context                   | `<thread>` element                                              | Core (RFC 6121)                        |
+| Part (text/file/data)     | JSON payload + file refs                                        | XEP-0432-inspired, XEP-0363, XEP-0447  |
+| Artifact                  | PubSub item or file reference in task reply                     | XEP-0060, XEP-0446                     |
+| Streaming                 | PubSub subscription on task node                                | XEP-0060, XEP-0313 (history)           |
+| Push notifications        | HTTP webhook (A2A-native); gateway bridges from internal events | A2A §4.3 (HTTP POST unchanged)         |
+| Discovery                 | Service Discovery + Agent Card fetch                            | XEP-0030, XEP-0115, XEP-0163           |
+| Idempotency key           | Stanza `@id` + `<origin-id>`                                    | XEP-0359                               |
+| Reply graph               | `<reply id="…">`                                                | XEP-0461                               |
+| Archive / history         | MAM query filtered by JID + thread                              | XEP-0313, XEP-0059                     |
+| Multi-agent room          | MUC room JID                                                    | XEP-0045                               |
+| Gateway                   | XEP-0114 component + XEP-0100 interaction model                 | XEP-0114, XEP-0100                     |
 
 ---
 
@@ -107,26 +107,26 @@ When an agent also exposes HTTP bindings, list both interfaces; clients choose p
 
 ### 4.1 XMPP namespaces
 
-| Namespace | Purpose |
-|---|---|
-| `urn:xmpp:a2a:0` | A2A IQ payloads (GetTask, ListTasks, CancelTask, push config, extended card) |
-| `urn:xmpp:a2a:agentcard:0` | Agent Card JSON in PEP / PubSub items |
-| `urn:xmpp:a2a:task:0` | Task state snapshots and stream events in PubSub |
-| `urn:xmpp:json-msg:0` | Machine-readable message body (XEP-0432-inspired convention) |
-| `urn:xmpp:content-type:0` | Explicit MIME type on messages (XEP-0481-inspired) |
-| `urn:xmpp:reply:0` | Parent message reference (XEP-0461) |
-| `urn:xmpp:sid:0` | Stable stanza IDs (XEP-0359) |
-| `urn:xmpp:hints` | Store / no-store policy (XEP-0334) |
-| `urn:xmpp:agent-event:0` | Generic agent events on PubSub (existing gateway convention) |
+| Namespace                  | Purpose                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------- |
+| `urn:xmpp:a2a:0`           | A2A IQ payloads (GetTask, ListTasks, CancelTask, push config, extended card) |
+| `urn:xmpp:a2a:agentcard:0` | Agent Card JSON in PEP / PubSub items                                        |
+| `urn:xmpp:a2a:task:0`      | Task state snapshots and stream events in PubSub                             |
+| `urn:xmpp:json-msg:0`      | Machine-readable message body (XEP-0432-inspired convention)                 |
+| `urn:xmpp:content-type:0`  | Explicit MIME type on messages (XEP-0481-inspired)                           |
+| `urn:xmpp:reply:0`         | Parent message reference (XEP-0461)                                          |
+| `urn:xmpp:sid:0`           | Stable stanza IDs (XEP-0359)                                                 |
+| `urn:xmpp:hints`           | Store / no-store policy (XEP-0334)                                           |
+| `urn:xmpp:agent-event:0`   | Generic agent events on PubSub (existing gateway convention)                 |
 
 ### 4.2 Media types
 
-| Usage | Media type |
-|---|---|
-| A2A Message / Task JSON in `<payload>` | `application/vnd.a2a+json` |
-| A2A StreamResponse on PubSub | `application/vnd.a2a+json` |
-| Agent Card | `application/vnd.a2a.agentcard+json` |
-| Human-readable fallback in `<body>` | `text/plain` (required alongside structured payloads) |
+| Usage                                  | Media type                                            |
+| -------------------------------------- | ----------------------------------------------------- |
+| A2A Message / Task JSON in `<payload>` | `application/vnd.a2a+json`                            |
+| A2A StreamResponse on PubSub           | `application/vnd.a2a+json`                            |
+| Agent Card                             | `application/vnd.a2a.agentcard+json`                  |
+| Human-readable fallback in `<body>`    | `text/plain` (required alongside structured payloads) |
 
 JSON field naming follows A2A §5.5 (**camelCase**, ProtoJSON enum strings).
 
@@ -134,7 +134,7 @@ JSON field naming follows A2A §5.5 (**camelCase**, ProtoJSON enum strings).
 
 ## 5. Data Model Mapping
 
-All A2A objects from [a2a.md §4](../a2a.md) MUST round-trip through the representations below.
+All A2A objects from the [A2A data model](https://a2a-protocol.org/latest/specification/#4-data-model) MUST round-trip through the representations below.
 
 ### 5.1 Message → XMPP `<message>`
 
@@ -170,27 +170,27 @@ An A2A `Message` is encoded as an XMPP message stanza:
 </message>
 ```
 
-| A2A field | XMPP location |
-|---|---|
-| `messageId` | `@id` on `<message>`; SHOULD also appear in `<origin-id id="…">` (XEP-0359) |
-| `contextId` | `<thread>text</thread>` |
-| `taskId` | `a2a.taskId` in JSON payload; when continuing a task, MUST be present |
-| `role` | `a2a.role` in JSON payload |
-| `parts[]` | `a2a.parts` in JSON payload |
-| `metadata` | `a2a.metadata` in JSON payload |
-| `extensions` | `a2a.extensions` (URI strings) + optional `<headers xmlns="urn:xmpp:eme:0">` for transport metadata (XEP-0131) |
-| `referenceTaskIds` | `a2a.referenceTaskIds` in JSON payload |
+| A2A field          | XMPP location                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `messageId`        | `@id` on `<message>`; SHOULD also appear in `<origin-id id="…">` (XEP-0359)                                    |
+| `contextId`        | `<thread>text</thread>`                                                                                        |
+| `taskId`           | `a2a.taskId` in JSON payload; when continuing a task, MUST be present                                          |
+| `role`             | `a2a.role` in JSON payload                                                                                     |
+| `parts[]`          | `a2a.parts` in JSON payload                                                                                    |
+| `metadata`         | `a2a.metadata` in JSON payload                                                                                 |
+| `extensions`       | `a2a.extensions` (URI strings) + optional `<headers xmlns="urn:xmpp:eme:0">` for transport metadata (XEP-0131) |
+| `referenceTaskIds` | `a2a.referenceTaskIds` in JSON payload                                                                         |
 
 **MUC:** When `contextId` spans a shared room, set `type="groupchat"`, `from="room@conference.example/nick"`, and include `roomId` in the JSON envelope (`a2a.roomId`).
 
 ### 5.2 Part → JSON + file XEPs
 
-| Part field | Representation |
-|---|---|
-| `text` | JSON `{ "text": "…", "mediaType": "text/plain" }` |
-| `data` | JSON `{ "data": {…}, "mediaType": "application/json" }` |
-| `url` | JSON `{ "url": "https://…", "mediaType": "…", "filename": "…" }` plus optional `<x xmlns="jabber:x:oob"><url>…</url></x>` (XEP-0066) |
-| `raw` | Base64 in JSON `{ "raw": "…", "mediaType": "…" }` for small payloads; large binaries MUST use XEP-0363 upload → `url` part |
+| Part field | Representation                                                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `text`     | JSON `{ "text": "…", "mediaType": "text/plain" }`                                                                                    |
+| `data`     | JSON `{ "data": {…}, "mediaType": "application/json" }`                                                                              |
+| `url`      | JSON `{ "url": "https://…", "mediaType": "…", "filename": "…" }` plus optional `<x xmlns="jabber:x:oob"><url>…</url></x>` (XEP-0066) |
+| `raw`      | Base64 in JSON `{ "raw": "…", "mediaType": "…" }` for small payloads; large binaries MUST use XEP-0363 upload → `url` part           |
 
 Uploaded files use XEP-0363 (HTTP upload slot) and XEP-0446 metadata / XEP-0447 stateless sharing, surfaced to A2A as `Part.url` with `mediaType`, `filename`, and optional `sha256` (XEP-0300).
 
@@ -223,11 +223,11 @@ A `Task` is a server-managed resource keyed by `taskId`.
 
 ### 5.4 Artifact → PubSub item or Message attachment
 
-| Delivery path | XMPP mechanism |
-|---|---|
-| Inline result | A2A `Message` / `Task` reply stanza (§5.1) with `artifacts[]` in JSON |
-| Streaming chunk | PubSub item on task node, typed as `TaskArtifactUpdateEvent` |
-| Large artifact | XEP-0363 URL in `Part.url`; gateway emits `TaskArtifactUpdateEvent` with URL part |
+| Delivery path   | XMPP mechanism                                                                    |
+| --------------- | --------------------------------------------------------------------------------- |
+| Inline result   | A2A `Message` / `Task` reply stanza (§5.1) with `artifacts[]` in JSON             |
+| Streaming chunk | PubSub item on task node, typed as `TaskArtifactUpdateEvent`                      |
+| Large artifact  | XEP-0363 URL in `Part.url`; gateway emits `TaskArtifactUpdateEvent` with URL part |
 
 ### 5.5 AgentCard → PEP + disco
 
@@ -253,7 +253,7 @@ Each streaming event is one PubSub item on the task node (or a dedicated stream 
 }
 ```
 
-or exactly one of: `message`, `statusUpdate`, `artifactUpdate` — matching A2A `StreamResponse` (a2a.md §3.2.3).
+or exactly one of: `message`, `statusUpdate`, `artifactUpdate` — matching the A2A `StreamResponse` model.
 
 Items MUST be delivered in generation order (A2A §3.5.2). Subscribers SHOULD use PubSub item IDs for deduplication.
 
@@ -263,25 +263,25 @@ Items MUST be delivered in generation order (A2A §3.5.2). Subscribers SHOULD us
 
 This table satisfies A2A §5.3 for the XMPP binding.
 
-| A2A operation | XMPP transport | Stanza / pattern |
-|---|---|---|
-| **SendMessage** | Message | `<message type="chat">` with A2A JSON payload (§5.1). Response is either a reply `<message>` containing a `Message` or an IQ result containing a `Task`. |
-| **SendStreamingMessage** | Message + PubSub | Initial reply `<message>` with `Task`; subsequent events on `urn:xmpp:a2a:task:{taskId}:stream`. Requires `capabilities.streaming: true`. |
-| **GetTask** | IQ-get | `<iq type="get"><query xmlns="urn:xmpp:a2a:0"><getTask id="…" historyLength="10"/></query></iq>` |
-| **ListTasks** | IQ-get | `<iq type="get"><query xmlns="urn:xmpp:a2a:0"><listTasks contextId="…" status="TASK_STATE_WORKING" pageSize="50" pageToken="…"/></query></iq>` |
-| **CancelTask** | IQ-set | `<iq type="set"><query xmlns="urn:xmpp:a2a:0"><cancelTask id="…"/></query></iq>` |
-| **SubscribeToTask** | IQ-set + PubSub | `<iq type="set"><query xmlns="urn:xmpp:a2a:0"><subscribeTask id="…"/></query></iq>` then PubSub subscription to task stream node (XEP-0060). |
-| **CreateTaskPushNotificationConfig** | IQ-set | `<pushNotificationConfig taskId="…">…</pushNotificationConfig>` child of `urn:xmpp:a2a:0` query. |
-| **GetTaskPushNotificationConfig** | IQ-get | `<getPushNotificationConfig taskId="…" configId="…"/>` |
-| **ListTaskPushNotificationConfigs** | IQ-get | `<listPushNotificationConfigs taskId="…" pageSize="…" pageToken="…"/>` |
-| **DeleteTaskPushNotificationConfig** | IQ-set | `<deletePushNotificationConfig taskId="…" configId="…"/>` |
-| **GetExtendedAgentCard** | IQ-get | `<iq type="get"><query xmlns="urn:xmpp:a2a:0"><getExtendedAgentCard/></query></iq>` (SASL required) |
+| A2A operation                        | XMPP transport   | Stanza / pattern                                                                                                                                         |
+| ------------------------------------ | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **SendMessage**                      | Message          | `<message type="chat">` with A2A JSON payload (§5.1). Response is either a reply `<message>` containing a `Message` or an IQ result containing a `Task`. |
+| **SendStreamingMessage**             | Message + PubSub | Initial reply `<message>` with `Task`; subsequent events on `urn:xmpp:a2a:task:{taskId}:stream`. Requires `capabilities.streaming: true`.                |
+| **GetTask**                          | IQ-get           | `<iq type="get"><query xmlns="urn:xmpp:a2a:0"><getTask id="…" historyLength="10"/></query></iq>`                                                         |
+| **ListTasks**                        | IQ-get           | `<iq type="get"><query xmlns="urn:xmpp:a2a:0"><listTasks contextId="…" status="TASK_STATE_WORKING" pageSize="50" pageToken="…"/></query></iq>`           |
+| **CancelTask**                       | IQ-set           | `<iq type="set"><query xmlns="urn:xmpp:a2a:0"><cancelTask id="…"/></query></iq>`                                                                         |
+| **SubscribeToTask**                  | IQ-set + PubSub  | `<iq type="set"><query xmlns="urn:xmpp:a2a:0"><subscribeTask id="…"/></query></iq>` then PubSub subscription to task stream node (XEP-0060).             |
+| **CreateTaskPushNotificationConfig** | IQ-set           | `<pushNotificationConfig taskId="…">…</pushNotificationConfig>` child of `urn:xmpp:a2a:0` query.                                                         |
+| **GetTaskPushNotificationConfig**    | IQ-get           | `<getPushNotificationConfig taskId="…" configId="…"/>`                                                                                                   |
+| **ListTaskPushNotificationConfigs**  | IQ-get           | `<listPushNotificationConfigs taskId="…" pageSize="…" pageToken="…"/>`                                                                                   |
+| **DeleteTaskPushNotificationConfig** | IQ-set           | `<deletePushNotificationConfig taskId="…" configId="…"/>`                                                                                                |
+| **GetExtendedAgentCard**             | IQ-get           | `<iq type="get"><query xmlns="urn:xmpp:a2a:0"><getExtendedAgentCard/></query></iq>` (SASL required)                                                      |
 
 ### 6.1 SendMessage flow
 
 1. Client sends `<message>` to agent bare JID with A2A payload (`role: ROLE_USER`).
 2. Gateway validates capabilities, extracts `messageId` for idempotency (§9).
-3. Gateway wakes agent runtime if needed (see [xmpp_agent_gateway_v2.md §9](./xmpp_agent_gateway_v2.md)).
+3. Gateway wakes the agent runtime if needed (see [implemented gateway architecture](./xmpp-agent-gateway-solution.md)).
 4. Agent processes request.
 5. Agent returns either:
    - **Direct Message:** gateway sends `<message type="chat">` reply with `role: ROLE_AGENT`, or
@@ -289,12 +289,12 @@ This table satisfies A2A §5.3 for the XMPP binding.
 
 `SendMessageConfiguration` fields map to service parameters and JSON metadata:
 
-| A2A field | XMPP mapping |
-|---|---|
-| `acceptedOutputModes` | `a2a-accepted-output-modes` service parameter (comma-separated MIME list) |
-| `historyLength` | `historyLength` attribute on embedded `<getTask>` in blocking mode, or IQ follow-up |
-| `returnImmediately` | `a2a-return-immediately` service parameter (`true` / `false`) |
-| `taskPushNotificationConfig` | Embedded in IQ-set before SendMessage, or included in message `a2a.metadata` |
+| A2A field                    | XMPP mapping                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `acceptedOutputModes`        | `a2a-accepted-output-modes` service parameter (comma-separated MIME list)           |
+| `historyLength`              | `historyLength` attribute on embedded `<getTask>` in blocking mode, or IQ follow-up |
+| `returnImmediately`          | `a2a-return-immediately` service parameter (`true` / `false`)                       |
+| `taskPushNotificationConfig` | Embedded in IQ-set before SendMessage, or included in message `a2a.metadata`        |
 
 ### 6.2 SendStreamingMessage flow
 
@@ -345,12 +345,12 @@ All task management operations use **IQ stanzas** to the agent bare JID (routed 
 
 ### 6.6 Agent Card discovery
 
-| Step | XMPP operation |
-|---|---|
-| Find agents on domain | disco#items to `agents.example` (gateway component) |
-| Fetch card | PEP get `urn:xmpp:a2a:agentcard:0` on `agent@agents.example`, or IQ-get `<getAgentCard/>` |
-| Verify capabilities | disco#info features + parse `AgentCard.capabilities` |
-| Authenticated card | IQ GetExtendedAgentCard (§6.11) |
+| Step                  | XMPP operation                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| Find agents on domain | disco#items to `agents.example` (gateway component)                                       |
+| Fetch card            | PEP get `urn:xmpp:a2a:agentcard:0` on `agent@agents.example`, or IQ-get `<getAgentCard/>` |
+| Verify capabilities   | disco#info features + parse `AgentCard.capabilities`                                      |
+| Authenticated card    | IQ GetExtendedAgentCard (§6.11)                                                           |
 
 Gateway MAY mirror Agent Cards from the orchestrator registry (`AgentRuntimeDescriptor`) into PEP on agent wake.
 
@@ -358,14 +358,14 @@ Gateway MAY mirror Agent Cards from the orchestrator registry (`AgentRuntimeDesc
 
 Non-A2A-aware agents use `AgentMessage` (`kind`, `contentType`, `body`) instead of full A2A objects. The gateway translates:
 
-| A2A | Agent XMPP Adapter |
-|---|---|
-| `Message` with `parts[].text` | `AgentMessage` `kind: "text"`, `contentType: "text/plain"` |
-| `Message` with structured task | `kind: "task"`, `contentType: "application/vnd.a2a+json"` |
-| `Task` status update | `kind: "result"` or `kind: "error"` |
-| `Artifact` with URL | `kind: "file"`, `attachments: [FileRef]` |
-| `contextId` | `threadId` |
-| `messageId` | `id` |
+| A2A                            | Agent XMPP Adapter                                         |
+| ------------------------------ | ---------------------------------------------------------- |
+| `Message` with `parts[].text`  | `AgentMessage` `kind: "text"`, `contentType: "text/plain"` |
+| `Message` with structured task | `kind: "task"`, `contentType: "application/vnd.a2a+json"`  |
+| `Task` status update           | `kind: "result"` or `kind: "error"`                        |
+| `Artifact` with URL            | `kind: "file"`, `attachments: [FileRef]`                   |
+| `contextId`                    | `threadId`                                                 |
+| `messageId`                    | `id`                                                       |
 
 A2A-aware agents SHOULD receive `contentType: application/vnd.a2a+json` bodies and handle native A2A objects internally.
 
@@ -379,13 +379,13 @@ Per A2A §3.2.6 and §12.3, service parameters MUST be documented for this bindi
 
 Service parameters are carried in `<headers xmlns="urn:xmpp:eme:0">` (XEP-0131) as `Header/name` + `Header/value` pairs:
 
-| Parameter | Example |
-|---|---|
-| `a2a-version` | `1.0` |
-| `a2a-extensions` | `https://example.com/extensions/geo/v1,…` |
-| `a2a-return-immediately` | `true` |
-| `a2a-accepted-output-modes` | `text/plain,application/json` |
-| `a2a-tenant` | `acme` |
+| Parameter                   | Example                                   |
+| --------------------------- | ----------------------------------------- |
+| `a2a-version`               | `1.0`                                     |
+| `a2a-extensions`            | `https://example.com/extensions/geo/v1,…` |
+| `a2a-return-immediately`    | `true`                                    |
+| `a2a-accepted-output-modes` | `text/plain,application/json`             |
+| `a2a-tenant`                | `acme`                                    |
 
 ### 7.2 On IQ stanzas
 
@@ -401,19 +401,19 @@ If `a2a-version` is unsupported, the gateway MUST return `VersionNotSupportedErr
 
 Per A2A §5.4, custom bindings MUST map A2A errors to native representations.
 
-| A2A error | XMPP representation |
-|---|---|
-| `TaskNotFoundError` | `<error type="cancel"><item-not-found xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error>` + A2A error body in `<text>` |
-| `TaskNotCancelableError` | `<error type="modify"><not-allowed xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error>` |
-| `PushNotificationNotSupportedError` | `<error type="cancel"><feature-not-implemented/></error>` |
-| `UnsupportedOperationError` | `<error type="cancel"><feature-not-implemented/></error>` |
-| `ContentTypeNotSupportedError` | `<error type="modify"><bad-request/></error>` |
-| `InvalidAgentResponseError` | `<error type="wait"><internal-server-error/></error>` |
-| `ExtendedAgentCardNotConfiguredError` | `<error type="cancel"><item-not-found/></error>` |
-| `ExtensionSupportRequiredError` | `<error type="modify"><bad-request/></error>` |
-| `VersionNotSupportedError` | `<error type="modify"><bad-request/></error>` |
-| Authentication errors | SASL failure (connection) or `<error type="auth"><not-authorized/></error>` |
-| Authorization errors | `<error type="auth"><forbidden/></error>` |
+| A2A error                             | XMPP representation                                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `TaskNotFoundError`                   | `<error type="cancel"><item-not-found xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error>` + A2A error body in `<text>` |
+| `TaskNotCancelableError`              | `<error type="modify"><not-allowed xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error>`                                 |
+| `PushNotificationNotSupportedError`   | `<error type="cancel"><feature-not-implemented/></error>`                                                                 |
+| `UnsupportedOperationError`           | `<error type="cancel"><feature-not-implemented/></error>`                                                                 |
+| `ContentTypeNotSupportedError`        | `<error type="modify"><bad-request/></error>`                                                                             |
+| `InvalidAgentResponseError`           | `<error type="wait"><internal-server-error/></error>`                                                                     |
+| `ExtendedAgentCardNotConfiguredError` | `<error type="cancel"><item-not-found/></error>`                                                                          |
+| `ExtensionSupportRequiredError`       | `<error type="modify"><bad-request/></error>`                                                                             |
+| `VersionNotSupportedError`            | `<error type="modify"><bad-request/></error>`                                                                             |
+| Authentication errors                 | SASL failure (connection) or `<error type="auth"><not-authorized/></error>`                                               |
+| Authorization errors                  | `<error type="auth"><forbidden/></error>`                                                                                 |
 
 **A2A error detail payload** (in `<text>` or application-specific condition):
 
@@ -444,22 +444,22 @@ Per A2A §5.4, custom bindings MUST map A2A errors to native representations.
 
 ### 9.3 Delivery acknowledgements
 
-| Layer | Mechanism | XEP |
-|---|---|---|
-| Transport | `<received xmlns="urn:xmpp:receipts">` | XEP-0184 |
-| Processing | `<markable xmlns="urn:xmpp:chat-markers:0">` + chat marker | XEP-0333 |
-| Semantic | A2A-equivalent `xmpp.ack` via adapter API (`received` → `completed`) | Gateway MCP |
+| Layer      | Mechanism                                                            | XEP         |
+| ---------- | -------------------------------------------------------------------- | ----------- |
+| Transport  | `<received xmlns="urn:xmpp:receipts">`                               | XEP-0184    |
+| Processing | `<markable xmlns="urn:xmpp:chat-markers:0">` + chat marker           | XEP-0333    |
+| Semantic   | A2A-equivalent `xmpp.ack` via adapter API (`received` → `completed`) | Gateway MCP |
 
 ### 9.4 Store / privacy policy
 
 `MessagePolicy` maps to XEP-0334 and XEP-0504 (when available):
 
-| Policy field | XMPP |
-|---|---|
-| `store: false` | `<no-store xmlns="urn:xmpp:hints"/>` |
-| `store: true` | `<store xmlns="urn:xmpp:hints"/>` |
-| `trainingAllowed: false` | Data policy extension (XEP-0504) in JSON metadata |
-| `sensitivity` | Security label (XEP-0258) in metadata for regulated deployments |
+| Policy field             | XMPP                                                            |
+| ------------------------ | --------------------------------------------------------------- |
+| `store: false`           | `<no-store xmlns="urn:xmpp:hints"/>`                            |
+| `store: true`            | `<store xmlns="urn:xmpp:hints"/>`                               |
+| `trainingAllowed: false` | Data policy extension (XEP-0504) in JSON metadata               |
+| `sensitivity`            | Security label (XEP-0258) in metadata for regulated deployments |
 
 ---
 
@@ -467,44 +467,44 @@ Per A2A §5.4, custom bindings MUST map A2A errors to native representations.
 
 ### 10.1 Required for A2A-over-XMPP
 
-| XEP | Name | A2A role |
-|---|---|---|
-| Core + IM | RFC 6120/6121 | Message transport, threads, JIDs |
-| XEP-0030 | Service Discovery | Agent + gateway capability discovery |
-| XEP-0060 | Pub-Sub | Task streaming, Agent Card PEP, events |
-| XEP-0114 | Jabber Component Protocol | Gateway owns agent domain |
-| XEP-0163 | Personal Eventing Protocol | Agent Card publication |
-| XEP-0198 | Stream Management | Reliable gateway ↔ server link |
-| XEP-0313 | MAM | Task/message history (GetTask history, ListTasks aid) |
-| XEP-0359 | Stable Stanza IDs | `messageId` / idempotency |
-| XEP-0432-inspired | JSON Messaging | A2A JSON in `<payload>` |
-| XEP-0461 | Message Replies | `replyTo` / threading |
-| XEP-0481-inspired | Content Types | `content-type` element |
+| XEP               | Name                       | A2A role                                              |
+| ----------------- | -------------------------- | ----------------------------------------------------- |
+| Core + IM         | RFC 6120/6121              | Message transport, threads, JIDs                      |
+| XEP-0030          | Service Discovery          | Agent + gateway capability discovery                  |
+| XEP-0060          | Pub-Sub                    | Task streaming, Agent Card PEP, events                |
+| XEP-0114          | Jabber Component Protocol  | Gateway owns agent domain                             |
+| XEP-0163          | Personal Eventing Protocol | Agent Card publication                                |
+| XEP-0198          | Stream Management          | Reliable gateway ↔ server link                        |
+| XEP-0313          | MAM                        | Task/message history (GetTask history, ListTasks aid) |
+| XEP-0359          | Stable Stanza IDs          | `messageId` / idempotency                             |
+| XEP-0432-inspired | JSON Messaging             | A2A JSON in `<payload>`                               |
+| XEP-0461          | Message Replies            | `replyTo` / threading                                 |
+| XEP-0481-inspired | Content Types              | `content-type` element                                |
 
 ### 10.2 Strongly recommended
 
-| XEP | A2A role |
-|---|---|
-| XEP-0059 | Result Set Management — ListTasks / MAM pagination |
-| XEP-0100 | Gateway interaction model |
-| XEP-0131 | Service parameter headers |
-| XEP-0184 | Delivery receipts |
-| XEP-0333 | Chat markers (seen / processed) |
-| XEP-0334 | Processing hints (store policy) |
-| XEP-0355 | Namespace delegation to gateway |
-| XEP-0363 | HTTP File Upload — artifacts |
-| XEP-0446 / XEP-0447 | File metadata + stateless sharing |
-| XEP-0045 | MUC — multi-party task contexts |
+| XEP                 | A2A role                                           |
+| ------------------- | -------------------------------------------------- |
+| XEP-0059            | Result Set Management — ListTasks / MAM pagination |
+| XEP-0100            | Gateway interaction model                          |
+| XEP-0131            | Service parameter headers                          |
+| XEP-0184            | Delivery receipts                                  |
+| XEP-0333            | Chat markers (seen / processed)                    |
+| XEP-0334            | Processing hints (store policy)                    |
+| XEP-0355            | Namespace delegation to gateway                    |
+| XEP-0363            | HTTP File Upload — artifacts                       |
+| XEP-0446 / XEP-0447 | File metadata + stateless sharing                  |
+| XEP-0045            | MUC — multi-party task contexts                    |
 
 ### 10.3 Optional / enterprise
 
-| XEP | A2A role |
-|---|---|
-| XEP-0258 | Security labels — `MessagePolicy.sensitivity` |
-| XEP-0384 / XEP-0420 | E2E encryption |
-| XEP-0475 / XEP-0477 | Signed / encrypted PubSub events |
-| XEP-0504 | Data policy / training flags |
-| XEP-0115 | Entity capabilities caching |
+| XEP                 | A2A role                                      |
+| ------------------- | --------------------------------------------- |
+| XEP-0258            | Security labels — `MessagePolicy.sensitivity` |
+| XEP-0384 / XEP-0420 | E2E encryption                                |
+| XEP-0475 / XEP-0477 | Signed / encrypted PubSub events              |
+| XEP-0504            | Data policy / training flags                  |
+| XEP-0115            | Entity capabilities caching                   |
 
 ---
 
@@ -512,15 +512,15 @@ Per A2A §5.4, custom bindings MUST map A2A errors to native representations.
 
 Per A2A §7 and §13:
 
-| Concern | XMPP approach |
-|---|---|
-| Transport encryption | TLS on c2s/s2s (required) |
-| Client authentication | SASL (PLAIN, SCRAM, external cert) |
-| Agent authentication | Mutual trust via server + gateway routing; agent JIDs are gateway-provisioned |
-| Agent Card signing | `AgentCard.signatures` (JWS) verified by client; gateway MAY sign cards it publishes |
-| Extended card | IQ GetExtendedAgentCard over authenticated session only |
-| Authorization | Gateway enforces JID-based ACLs + A2A tenant parameter; ListTasks / GetTask scoped per A2A §13.1 |
-| Push webhook SSRF | Gateway validates webhook URLs before CreatePushNotificationConfig (A2A §13.2) |
+| Concern               | XMPP approach                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------ |
+| Transport encryption  | TLS on c2s/s2s (required)                                                                        |
+| Client authentication | SASL (PLAIN, SCRAM, external cert)                                                               |
+| Agent authentication  | Mutual trust via server + gateway routing; agent JIDs are gateway-provisioned                    |
+| Agent Card signing    | `AgentCard.signatures` (JWS) verified by client; gateway MAY sign cards it publishes             |
+| Extended card         | IQ GetExtendedAgentCard over authenticated session only                                          |
+| Authorization         | Gateway enforces JID-based ACLs + A2A tenant parameter; ListTasks / GetTask scoped per A2A §13.1 |
+| Push webhook SSRF     | Gateway validates webhook URLs before CreatePushNotificationConfig (A2A §13.2)                   |
 
 OAuth/API-key schemes declared in `AgentCard.securitySchemes` apply to HTTP bindings. For pure XMPP clients, SASL and server-side ACLs are the primary control; OAuth MAY be used for HTTP fallback endpoints listed in the same Agent Card.
 
@@ -560,11 +560,24 @@ OAuth/API-key schemes declared in `AgentCard.securitySchemes` apply to HTTP bind
 After SendStreamingMessage, client subscribes to `urn:xmpp:a2a:task:t1:stream` on `pubsub.agents.example`. Items arrive as:
 
 ```json
-{"statusUpdate":{"taskId":"t1","contextId":"ctx-1","status":{"state":"TASK_STATE_WORKING","timestamp":"…"}}}
+{
+  "statusUpdate": {
+    "taskId": "t1",
+    "contextId": "ctx-1",
+    "status": { "state": "TASK_STATE_WORKING", "timestamp": "…" }
+  }
+}
 ```
 
 ```json
-{"artifactUpdate":{"taskId":"t1","contextId":"ctx-1","artifact":{"artifactId":"a1","parts":[{"url":"https://…/report.pdf","mediaType":"application/pdf"}]},"lastChunk":true}}
+{
+  "artifactUpdate": {
+    "taskId": "t1",
+    "contextId": "ctx-1",
+    "artifact": { "artifactId": "a1", "parts": [{ "url": "https://…/report.pdf", "mediaType": "application/pdf" }] },
+    "lastChunk": true
+  }
+}
 ```
 
 ### 12.3 GetTask (polling)
@@ -586,19 +599,19 @@ After SendStreamingMessage, client subscribes to `urn:xmpp:a2a:task:t1:stream` o
 
 Current gateway code aligns with this binding as follows:
 
-| Binding element | Implementation status |
-|---|---|
-| JSON message payload | `packages/agent-xmpp/gateway/src/xep-plugins/message.ts` |
-| Stable IDs (XEP-0359) | `extractStableId`, `<origin-id>` |
-| Replies (XEP-0461) | `<reply xmlns="urn:xmpp:reply:0">` |
-| Content type | `<content-type xmlns="urn:xmpp:content-type:0">` |
-| Store hints (XEP-0334) | `applyStoreHints` |
-| PubSub events | `xep-plugins/pubsub.ts` |
-| MAM archive | `xep-plugins/mam.ts` |
-| Discovery | `xep-plugins/discovery.ts` |
-| **Binding identification** | `protocol/a2a-binding.ts`, `xep-plugins/a2a-binding.ts` — Agent Card + `supportedInterfaces`, PEP/IQ fetch, gateway disco |
-| A2A IQ namespace (task CRUD) | **Planned** — push config, extended card |
-| StreamResponse PubSub stream | **Planned** — task lifecycle events |
+| Binding element              | Implementation status                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| JSON message payload         | `packages/agent-xmpp/gateway/src/xep-plugins/message.ts`                                                                  |
+| Stable IDs (XEP-0359)        | `extractStableId`, `<origin-id>`                                                                                          |
+| Replies (XEP-0461)           | `<reply xmlns="urn:xmpp:reply:0">`                                                                                        |
+| Content type                 | `<content-type xmlns="urn:xmpp:content-type:0">`                                                                          |
+| Store hints (XEP-0334)       | `applyStoreHints`                                                                                                         |
+| PubSub events                | `xep-plugins/pubsub.ts`                                                                                                   |
+| MAM archive                  | `xep-plugins/mam.ts`                                                                                                      |
+| Discovery                    | `xep-plugins/discovery.ts`                                                                                                |
+| **Binding identification**   | `protocol/a2a-binding.ts`, `xep-plugins/a2a-binding.ts` — Agent Card + `supportedInterfaces`, PEP/IQ fetch, gateway disco |
+| A2A IQ namespace (task CRUD) | **Planned** — push config, extended card                                                                                  |
+| StreamResponse PubSub stream | **Planned** — task lifecycle events                                                                                       |
 
 Agents behind the gateway continue to use MCP + inbound JSON (adapter API Surface); the gateway performs A2A ↔ adapter translation at the edge.
 
@@ -621,6 +634,6 @@ To claim `urn:xmpp:a2a:binding:1.0` support, an implementation MUST:
 
 ## 15. Version History
 
-| Version | Date | Changes |
-|---|---|---|
+| Version   | Date       | Changes                                    |
+| --------- | ---------- | ------------------------------------------ |
 | 1.0 draft | 2026-07-04 | Initial mapping from A2A v1.0 to XMPP/XEPs |

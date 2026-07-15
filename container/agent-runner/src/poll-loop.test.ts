@@ -239,7 +239,13 @@ describe('origin metadata (from= attribute)', () => {
       .run(name, name, channelType, platformId);
   }
 
-  function insertWithRouting(id: string, kind: string, content: object, channelType: string | null, platformId: string | null): void {
+  function insertWithRouting(
+    id: string,
+    kind: string,
+    content: object,
+    channelType: string | null,
+    platformId: string | null,
+  ): void {
     getInboundDb()
       .prepare(
         `INSERT INTO messages_in (id, kind, timestamp, status, platform_id, channel_type, content)
@@ -352,7 +358,10 @@ describe('active-query follow-up routing', () => {
          VALUES ('john', 'John', 'channel', 'xmpp', 'john@example.org', 'john@example.org', NULL)`,
       )
       .run();
-    const provider = new MockProvider({}, (prompt) => `<message to="john">${prompt.includes('second') ? 'second' : 'first'}</message>`);
+    const provider = new MockProvider(
+      {},
+      (prompt) => `<message to="john">${prompt.includes('second') ? 'second' : 'first'}</message>`,
+    );
     const query = provider.query({ prompt: 'first', cwd: '/tmp' });
     const processing = processQuery(
       query,
@@ -472,11 +481,11 @@ function makeResultQuery(result: ProviderEvent): { query: AgentQuery; pushes: st
 
 const ERR_ROUTING = {
   platformId: 'chan-1',
+  platformKey: 'chan-1',
   channelType: 'discord',
   threadId: null,
   inReplyTo: 'm1',
-  taskRun: false,
-  taskFire: false,
+  responsePolicy: 'channel' as const,
 };
 
 describe('error result with no <message> envelope', () => {
@@ -513,7 +522,7 @@ describe('error result with no <message> envelope', () => {
 
     await processQuery(
       query,
-      { ...ERR_ROUTING, platformId: 'jane@example.org', channelType: 'xmpp', taskRun: true, taskFire: true },
+      { ...ERR_ROUTING, platformId: 'jane@example.org', channelType: 'xmpp', responsePolicy: 'action' },
       ['task-1'],
       'opencode',
       undefined,
@@ -591,18 +600,18 @@ describe('isCorruptionError', () => {
 
 const TASK_ROUTING = {
   platformId: null,
+  platformKey: null,
   channelType: null,
   threadId: 'system:tasks:ser-1',
   inReplyTo: 't1',
-  taskRun: true,
-  taskFire: false,
+  responsePolicy: 'task-log' as const,
 };
 
 function taskLogRows(): Array<{ text: string }> {
   return (
-    getOutboundDb()
-      .prepare("SELECT content FROM messages_out WHERE kind = 'task_log' ORDER BY seq")
-      .all() as Array<{ content: string }>
+    getOutboundDb().prepare("SELECT content FROM messages_out WHERE kind = 'task_log' ORDER BY seq").all() as Array<{
+      content: string;
+    }>
   ).map((r) => JSON.parse(r.content) as { text: string });
 }
 

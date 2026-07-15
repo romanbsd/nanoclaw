@@ -64,8 +64,8 @@ The control plane provisions and removes agents. The data plane runs inside the 
                   |                              |                         |
                   +--------------+---------------+                         |
                                  |                                         |
-                     AgentInboundTransport                                 |
-                       (`session_db`)                                      |
+                     deliverAgentInbound                                  |
+                  (canonical session mailbox)                             |
                                  |                                         |
                                  v                                         |
         data/v2-sessions/<agent-group>/<session>/inbound.db                |
@@ -85,36 +85,36 @@ The control plane provisions and removes agents. The data plane runs inside the 
 
 There are three database scopes:
 
-| Scope | Database | Responsibility |
-|---|---|---|
-| Installation | `data/v2.db` | Agent identities, agent groups, inbox wiring, container config, manifests, tasks, task events, and task waiters |
-| Session inbound | `inbound.db` | Host-to-container messages, reply routing, and allowed destinations |
-| Session outbound | `outbound.db` | Container-to-host messages, gateway requests, processing acknowledgements, and runtime state |
+| Scope            | Database      | Responsibility                                                                                                  |
+| ---------------- | ------------- | --------------------------------------------------------------------------------------------------------------- |
+| Installation     | `data/v2.db`  | Agent identities, agent groups, inbox wiring, container config, manifests, tasks, task events, and task waiters |
+| Session inbound  | `inbound.db`  | Host-to-container messages, reply routing, and allowed destinations                                             |
+| Session outbound | `outbound.db` | Container-to-host messages, gateway requests, processing acknowledgements, and runtime state                    |
 
 ## 4. Repository layout
 
-| Area | Main files | Responsibility |
-|---|---|---|
-| Channel plugin | `src/channels/xmpp-bridge.ts`, `src/channels/xmpp-agent-iq.ts` | Registers XMPP as a NanoClaw channel, owns the component, bridges chat/tasks, handles IQ discovery and ping |
-| XMPP wire implementation | `packages/agent-xmpp/gateway/src/` | XEP-0114 connection, stanza routing, messages, receipts, chat states, ping, discovery, data forms, and task codecs |
-| Shared protocol | `packages/agent-xmpp/protocol/src/` | Agent manifests, tasks, gateway mailbox messages, and NanoClaw/XMPP conversion types |
-| Inbound transport seam | `src/agent-inbound/` | Defines the host-to-agent delivery interface and its `session_db` implementation |
-| Task service | `src/modules/xmpp-agent-gateway/` | Manifest store, discovery, schema validation, task state machine, idempotency, and waiter completion |
-| Agent MCP surface | `container/agent-runner/src/mcp-tools/xmpp-agent-gateway.ts` | Tools used by an agent to discover/call other agents and to operate inbound tasks |
-| Provisioning | `packages/orchestrator/src/` | HTTP API, Openfire identity management, NanoClaw entity creation/deletion, and rollback |
-| Schema | `src/db/migrations/099-agent-xmpp-orchestrator.ts`, `100-xmpp-agent-gateway.ts` | Multi-agent identity, provisioning metadata, manifests, durable tasks, events, and waiters |
-| Integration tests | `packages/agent-xmpp/integration/e2e-embedded-gateway.ts` | Live Openfire verification of ping, chat routing, discovery, schemas, and remote task stanzas |
+| Area                     | Main files                                                                      | Responsibility                                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Channel plugin           | `src/channels/xmpp-bridge.ts`, `src/channels/xmpp-agent-iq.ts`                  | Registers XMPP as a NanoClaw channel, owns the component, bridges chat/tasks, handles IQ discovery and ping        |
+| XMPP wire implementation | `packages/agent-xmpp/gateway/src/`                                              | XEP-0114 connection, stanza routing, messages, receipts, chat states, ping, discovery, data forms, and task codecs |
+| Shared protocol          | `packages/agent-xmpp/protocol/src/`                                             | Agent manifests, tasks, gateway mailbox messages, and NanoClaw/XMPP conversion types                               |
+| Inbound delivery         | `src/agent-inbound/`                                                            | Canonical host-to-agent session DB write and container wake path                                                   |
+| Task service             | `src/modules/xmpp-agent-gateway/`                                               | Manifest store, discovery, schema validation, task state machine, idempotency, and waiter completion               |
+| Agent MCP surface        | `container/agent-runner/src/mcp-tools/xmpp-agent-gateway.ts`                    | Tools used by an agent to discover/call other agents and to operate inbound tasks                                  |
+| Provisioning             | `packages/orchestrator/src/`                                                    | HTTP API, Openfire identity management, NanoClaw entity creation/deletion, and rollback                            |
+| Schema                   | `src/db/migrations/099-agent-xmpp-orchestrator.ts`, `100-xmpp-agent-gateway.ts` | Multi-agent identity, provisioning metadata, manifests, durable tasks, events, and waiters                         |
+| Integration tests        | `packages/agent-xmpp/integration/e2e-embedded-gateway.ts`                       | Live Openfire verification of ping, chat routing, discovery, schemas, and remote task stanzas                      |
 
 ## 5. Changes to NanoClaw for multiple agents
 
-### 5.1 Stable XMPP identity on the agent group
+### 5.1 Stable plugin-owned XMPP identity
 
-Migration 099 adds nullable `agent_groups.xmpp_jid` and a unique partial index. The agent group is the authoritative NanoClaw owner of the JID. The separate `orchestrator_agents` row records provisioning-only metadata such as tenant and spawn environment, but does not duplicate the identity.
+Migration 101 moves XMPP identity out of the core agent-group schema into the plugin-owned `xmpp_agent_identities` table. The row references its NanoClaw agent group while keeping channel-specific identity data out of the core entity.
 
 This provides a direct mapping:
 
 ```text
-bare XMPP JID -> agent_groups.xmpp_jid -> agent group -> sessions and container
+bare XMPP JID -> xmpp_agent_identities.agent_group_id -> agent group -> sessions and container
 ```
 
 The unique index prevents two local agents from claiming the same JID. All runtime lookups normalize to the bare JID, so XMPP resources do not create separate agents.
@@ -131,39 +131,30 @@ platform_id = <the agent's own bare JID>
 
 That row represents the agent's XMPP inbox, not a remote human conversation. A `messaging_group_agents` row wires the inbox to exactly that agent group with a shared session, all-sender scope, and a match-all engagement pattern. Consequently, an inbound stanza addressed to `alpha@agents.example` cannot accidentally wake `beta@agents.example`.
 
-The shared XMPP adapter places the recipient agent JID in the inbound event's `instance`. `routeXmppInbound()` then:
+The shared XMPP adapter resolves the recipient JID and places the trusted IDs in the inbound event's generic `target`. The normal router then:
 
-1. resolves `instance` through `agent_groups.xmpp_jid`;
-2. finds that JID's inbox messaging group;
-3. confirms that the inbox is wired to the resolved agent group;
-4. applies the normal NanoClaw access gate;
-5. resolves the agent's session; and
-6. hands the message to the configured inbound transport.
+1. resolves the target agent group and messaging group;
+2. confirms that the inbox is wired to the resolved agent group;
+3. applies the normal NanoClaw access gate;
+4. resolves the agent's session; and
+5. writes the message through the canonical inbound delivery path.
 
 Unknown logical-agent JIDs are dropped and logged. They are never routed to a default local agent.
 
-### 5.3 Switchable host-to-agent transport
+### 5.3 Canonical host-to-agent delivery
 
-`src/agent-inbound/types.ts` introduces the small `AgentInboundTransport` interface:
-
-```ts
-interface AgentInboundTransport {
-  readonly kind: string;
-  deliver(options: AgentInboundDeliveryOptions): Promise<void>;
-}
-```
-
-Both ordinary NanoClaw routing and remote-task delivery call this interface. The only registered implementation is currently `SessionDbAgentInboundTransport`, selected by `AGENT_INBOUND_TRANSPORT=session_db` or by the default when the variable is unset.
+Both ordinary channel routing and remote-task delivery call `deliverAgentInbound()`. There is one runtime path because NanoClaw's session databases are the transport boundary, not a configurable transport plugin.
 
 The implementation performs the existing NanoClaw behavior:
 
 - insert the message into the session's `inbound.db`;
-- update reply routing and the peer destination for an XMPP inbox;
+- update reply routing when requested by the caller;
+- let the XMPP plugin project discovered peers into the generic destination table;
 - start agent-specific typing refresh when applicable;
 - wake the session container; and
 - leave the inbound row pending if the container cannot be started, allowing the normal host sweep to retry.
 
-This interface is intentionally narrow. Replacing the delivery mechanism later does not require changing the router or task service, while the deployed system uses only the proven session mailbox.
+The input type remains narrow and reusable, but no unused registry or alternate transport abstraction is carried in core.
 
 ### 5.4 Correct reply routing for agent inbox sessions
 
@@ -215,12 +206,12 @@ The connection uses [XEP-0114: Jabber Component Protocol](https://xmpp.org/exten
 
 `GatewayRuntimeMailbox` is the XMPP package's only dependency on its embedding runtime. The NanoClaw adapter implements it with four operations:
 
-| Operation | NanoClaw behavior |
-|---|---|
-| `deliverInbound` | Convert the stanza payload to a NanoClaw inbound event and route it to the recipient agent's session |
-| `deliverFormResponse` | Resolve an XEP-0004 answer, deliver the selected value, and complete the pending NanoClaw action |
-| `deliverTaskInvocation` | Validate and persist a remote invocation, then write a task message to the target's `inbound.db` |
-| `deliverTaskEvent` | Validate the sender and update or forward the durable task |
+| Operation               | NanoClaw behavior                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------- |
+| `deliverInbound`        | Convert the stanza payload to a NanoClaw inbound event and route it to the recipient agent's session |
+| `deliverFormResponse`   | Resolve an XEP-0004 answer, deliver the selected value, and complete the pending NanoClaw action     |
+| `deliverTaskInvocation` | Validate and persist a remote invocation, then write a task message to the target's `inbound.db`     |
+| `deliverTaskEvent`      | Validate the sender and update or forward the durable task                                           |
 
 No XMPP package writes NanoClaw databases directly. The host adapter and task service own that integration.
 
@@ -273,13 +264,13 @@ Self-sent loopback stanzas are discarded by comparing bare sender and recipient 
 
 The orchestrator is a Fastify HTTP service in `packages/orchestrator`. It initializes the central NanoClaw database and applies the same migrations as the host.
 
-| Method | Path | Behavior |
-|---|---|---|
-| `GET` | `/health` | Unauthenticated liveness check |
-| `GET` | `/v1/agents` | List provisioned agents and their NanoClaw/JID summary |
-| `GET` | `/v1/agents/:id` | Return one provisioned agent, including its spawn environment |
-| `POST` | `/v1/agents` | Provision an XMPP identity and complete NanoClaw agent |
-| `DELETE` | `/v1/agents/:id` | Remove the XMPP identity and all owned NanoClaw state |
+| Method   | Path             | Behavior                                                      |
+| -------- | ---------------- | ------------------------------------------------------------- |
+| `GET`    | `/health`        | Unauthenticated liveness check                                |
+| `GET`    | `/v1/agents`     | List provisioned agents and their NanoClaw/JID summary        |
+| `GET`    | `/v1/agents/:id` | Return one provisioned agent, including its spawn environment |
+| `POST`   | `/v1/agents`     | Provision an XMPP identity and complete NanoClaw agent        |
+| `DELETE` | `/v1/agents/:id` | Remove the XMPP identity and all owned NanoClaw state         |
 
 If `ORCHESTRATOR_API_SECRET` is set, all `/v1` requests require `Authorization: Bearer <secret>`. Without a secret, the server refuses to bind a non-loopback host. The default bind is `127.0.0.1:19300`.
 
@@ -406,14 +397,14 @@ Remote XMPP peers discover the gateway and logical agents with [XEP-0030: Servic
 
 The implemented queries are:
 
-| Target and query | Result |
-|---|---|
-| Component `disco#info` | Gateway identity and supported discovery/task namespaces |
-| Component `disco#items`, node `urn:businessos:agent-directory:1` | Tenant-visible logical-agent JIDs |
-| Agent `disco#info`, node `urn:businessos:mcp-endpoint:1` | Canonical endpoint ID, title, version, manifest digest, availability, and cold-start support |
-| Agent `disco#items`, node `urn:businessos:agent-api:1` | Operation nodes |
-| Agent operation `disco#info` | Name, description, version, schema digests, and MCP annotations |
-| Agent `<schema/>` query | Input or output JSON Schema and its digest |
+| Target and query                                                 | Result                                                                                       |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Component `disco#info`                                           | Gateway identity and supported discovery/task namespaces                                     |
+| Component `disco#items`, node `urn:businessos:agent-directory:1` | Tenant-visible logical-agent JIDs                                                            |
+| Agent `disco#info`, node `urn:businessos:mcp-endpoint:1`         | Canonical endpoint ID, title, version, manifest digest, availability, and cold-start support |
+| Agent `disco#items`, node `urn:businessos:agent-api:1`           | Operation nodes                                                                              |
+| Agent operation `disco#info`                                     | Name, description, version, schema digests, and MCP annotations                              |
+| Agent `<schema/>` query                                          | Input or output JSON Schema and its digest                                                   |
 
 The canonical endpoint form is:
 
@@ -429,11 +420,11 @@ Discovery is tenant filtered. IQ discovery is handled entirely by the host and d
 
 Containers see the same registry through MCP tools:
 
-| Tool | Purpose |
-|---|---|
-| `agents.discover_endpoints` | Search authorized endpoints by query |
-| `agents.describe_endpoint` | Read one endpoint descriptor |
-| `agents.list_tools` | List the endpoint's operations and schemas |
+| Tool                        | Purpose                                    |
+| --------------------------- | ------------------------------------------ |
+| `agents.discover_endpoints` | Search authorized endpoints by query       |
+| `agents.describe_endpoint`  | Read one endpoint descriptor               |
+| `agents.list_tools`         | List the endpoint's operations and schemas |
 
 This gives local agents an ergonomic MCP interface while remote XMPP agents use service discovery. Both surfaces read the same durable manifest store.
 
@@ -468,14 +459,14 @@ Important task fields include:
 
 ### 9.2 Caller tools
 
-| Tool | Semantics |
-|---|---|
-| `agents.start_tool` | Validate and persist a task, deliver it, and immediately return a task handle |
-| `agents.call_tool` | Do the same but persist a waiter and wait for a terminal result or input request |
-| `agents.get_task` | Read current durable state and metadata |
-| `agents.get_result` | Read the structured result or error |
-| `agents.cancel_task` | Request cooperative cancellation |
-| `agents.answer_input` | Validate and deliver an answer to a pending input request |
+| Tool                  | Semantics                                                                        |
+| --------------------- | -------------------------------------------------------------------------------- |
+| `agents.start_tool`   | Validate and persist a task, deliver it, and immediately return a task handle    |
+| `agents.call_tool`    | Do the same but persist a waiter and wait for a terminal result or input request |
+| `agents.get_task`     | Read current durable state and metadata                                          |
+| `agents.get_result`   | Read the structured result or error                                              |
+| `agents.cancel_task`  | Request cooperative cancellation                                                 |
+| `agents.answer_input` | Validate and deliver an answer to a pending input request                        |
 
 `agents.call_tool` is only a synchronous convenience at the MCP boundary. The underlying call remains a durable task. The agent-runner writes the gateway request to `outbound.db`, then polls `inbound.db` for the correlated system response. The host persists a waiter so completion is not dependent on an in-memory callback.
 
@@ -483,13 +474,13 @@ Important task fields include:
 
 An agent handling a task uses:
 
-| Tool | Semantics |
-|---|---|
-| `task.report_progress` | Append a progress event |
-| `task.request_input` | Pause in `input_required` and return a structured question/schema to the caller |
-| `task.complete` | Validate the output against the pinned output schema and complete the task |
-| `task.fail` | Complete with a structured code, message, and retryability flag |
-| `task.cancelled` | Confirm cooperative cancellation |
+| Tool                   | Semantics                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------- |
+| `task.report_progress` | Append a progress event                                                         |
+| `task.request_input`   | Pause in `input_required` and return a structured question/schema to the caller |
+| `task.complete`        | Validate the output against the pinned output schema and complete the task      |
+| `task.fail`            | Complete with a structured code, message, and retryability flag                 |
+| `task.cancelled`       | Confirm cooperative cancellation                                                |
 
 The inbound task message contains the operation, arguments, caller, task ID, and an instruction to use these lifecycle tools. The target never needs direct access to the central database.
 
@@ -586,10 +577,10 @@ Migration 100 introduces:
 
 The session databases remain unchanged in ownership:
 
-| Flow | Writer | Reader |
-|---|---|---|
-| Gateway or host to agent | Host writes `inbound.db` | Container reads `inbound.db` |
-| Agent response or gateway action | Container writes `outbound.db` | Host reads `outbound.db` |
+| Flow                             | Writer                         | Reader                       |
+| -------------------------------- | ------------------------------ | ---------------------------- |
+| Gateway or host to agent         | Host writes `inbound.db`       | Container reads `inbound.db` |
+| Agent response or gateway action | Container writes `outbound.db` | Host reads `outbound.db`     |
 
 This preserves NanoClaw's one-writer-per-file rule and cross-mount visibility behavior.
 
@@ -638,17 +629,17 @@ The gateway validates structured arguments before delivery and structured result
 
 ## 14. Standards and extension namespaces
 
-| Protocol | Use in this solution |
-|---|---|
-| [XEP-0114](https://xmpp.org/extensions/xep-0114.html) | One external component connection serving the delegated logical-agent domain |
-| [RFC 6121](https://xmpp.org/rfcs/rfc6121.html) | Presence subscriptions/probes and full-resource routing for direct-chat replies |
-| [XEP-0030](https://xmpp.org/extensions/xep-0030.html) | Gateway, directory, endpoint, and operation discovery |
-| [XEP-0004](https://xmpp.org/extensions/xep-0004.html) | Structured discovery result forms and ask-question forms |
-| [XEP-0199](https://xmpp.org/extensions/xep-0199.html) | Host-side ping replies for the component and logical agents |
-| [XEP-0085](https://xmpp.org/extensions/xep-0085.html) | Agent-specific composing, paused, and terminal inactive chat states |
-| [XEP-0054](https://xmpp.org/extensions/xep-0054.html) | Manifest-backed vCards for virtual agent JIDs |
-| [XEP-0184](https://xmpp.org/extensions/xep-0184.html) | Message delivery receipts and receipt requests on task messages |
-| [XEP-0359](https://xmpp.org/extensions/xep-0359.html) | Stable origin identifiers for task stanzas |
+| Protocol                                              | Use in this solution                                                            |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [XEP-0114](https://xmpp.org/extensions/xep-0114.html) | One external component connection serving the delegated logical-agent domain    |
+| [RFC 6121](https://xmpp.org/rfcs/rfc6121.html)        | Presence subscriptions/probes and full-resource routing for direct-chat replies |
+| [XEP-0030](https://xmpp.org/extensions/xep-0030.html) | Gateway, directory, endpoint, and operation discovery                           |
+| [XEP-0004](https://xmpp.org/extensions/xep-0004.html) | Structured discovery result forms and ask-question forms                        |
+| [XEP-0199](https://xmpp.org/extensions/xep-0199.html) | Host-side ping replies for the component and logical agents                     |
+| [XEP-0085](https://xmpp.org/extensions/xep-0085.html) | Agent-specific composing, paused, and terminal inactive chat states             |
+| [XEP-0054](https://xmpp.org/extensions/xep-0054.html) | Manifest-backed vCards for virtual agent JIDs                                   |
+| [XEP-0184](https://xmpp.org/extensions/xep-0184.html) | Message delivery receipts and receipt requests on task messages                 |
+| [XEP-0359](https://xmpp.org/extensions/xep-0359.html) | Stable origin identifiers for task stanzas                                      |
 
 Project-specific semantics use these extension namespaces:
 
@@ -667,7 +658,7 @@ These namespaces define the agent directory, MCP projection, schemas, and durabl
 The following are deliberate current boundaries rather than hidden claims of completeness:
 
 1. **One component process, no gateway HA.** Multiple logical agents share one host connection. Active/active component failover and distributed task-store coordination are not implemented.
-2. **Session DB is the only runtime transport.** `AgentInboundTransport` makes replacement possible, but no alternate implementation is shipped or active.
+2. **Session DB is the only runtime transport.** Channel and task ingress share the same canonical delivery function; no alternate transport registry is shipped.
 3. **Custom task protocol.** Remote method calls use the `urn:businessos:agent-task:1` extension, not a standardized XMPP RPC XEP.
 4. **Small JSON Schema validator.** It covers the manifest shapes used here and does not implement the complete JSON Schema specification or external references.
 5. **Fail-closed authorization placeholders.** Tenant checks and sender roles are enforced, but interactive approvals and a remote permission-grant system are not connected.
@@ -677,7 +668,7 @@ The following are deliberate current boundaries rather than hidden claims of com
 9. **Provisioning is source-run.** The orchestrator has an API and safety checks but is not yet wired into NanoClaw's main `ncl` CLI or a production service installer.
 10. **Openfire-oriented provisioning.** The runtime speaks standard external-component XMPP, while automatic identity provisioning currently targets the Openfire REST API.
 
-The principal switch points are `AgentInboundTransport` for agent delivery, `GatewayRuntimeMailbox` for embedding the XMPP package, `ChannelAdapter.resolveSenderIdentity` for shared-identity channels, and the orchestrator's `OpenfireClient` for server-specific identity operations.
+The principal switch points are `GatewayRuntimeMailbox` for embedding the XMPP package, channel registry contributions for container configuration and address normalization, and the orchestrator's `OpenfireClient` for server-specific identity operations.
 
 ## 16. Configuration and operation
 

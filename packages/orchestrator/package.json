@@ -12,6 +12,7 @@
     "start": "node ../../node_modules/tsx/dist/cli.mjs src/server.ts"
   },
   "dependencies": {
+    "@agent-xmpp/protocol": "workspace:*",
     "fastify": "5.8.2"
   },
   "devDependencies": {

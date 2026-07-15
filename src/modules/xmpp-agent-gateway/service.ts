@@ -415,7 +415,7 @@ export class XmppAgentGatewayService {
       wake: true,
       message: {
         id: `${event}-${randomUUID()}`,
-        kind: 'task',
+        kind: 'agent-task',
         timestamp: new Date().toISOString(),
         platformId: task.callerJid,
         channelType: 'xmpp',
