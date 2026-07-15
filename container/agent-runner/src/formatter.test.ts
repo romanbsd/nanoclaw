@@ -176,6 +176,13 @@ describe('task timestamps', () => {
 
     expect(extractRouting(getPendingMessages()).responsePolicy).toBe('action');
   });
+
+  it('never routes a mixed batch containing an agent task to a channel', () => {
+    insertMessage('m1', 'chat', { sender: 'Alice', text: 'Hello' });
+    insertMessage('t1', 'agent-task', { prompt: 'Execute a remote request.' });
+
+    expect(extractRouting(getPendingMessages()).responsePolicy).toBe('action');
+  });
 });
 
 describe('reply_to + quoted_message rendering', () => {

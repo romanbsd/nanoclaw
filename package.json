@@ -23,7 +23,7 @@
     "chat": "tsx scripts/chat.ts",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",
-    "test": "vitest run",
+    "test": "vitest run && node \"$npm_execpath\" --filter './packages/**' -r --if-present run test",
     "test:watch": "vitest",
     "build:xmpp": "pnpm --filter @agent-xmpp/protocol build && pnpm --filter @agent-xmpp/gateway build",
     "test:xmpp-e2e": "pnpm run build:xmpp && pnpm --filter @agent-xmpp/integration e2e:embedded",

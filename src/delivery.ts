@@ -60,21 +60,23 @@ const deliveryAttempts = new Map<string, number>();
  */
 const inflightDeliveries = new Set<string>();
 
+export interface ChannelDeliveryRequest {
+  channelType: string;
+  platformId: string;
+  threadId: string | null;
+  kind: string;
+  content: string;
+  files?: OutboundFile[];
+  /** Delivering adapter instance (defaults to channelType downstream).
+   * Host-internal only — containers never see instance. */
+  instance?: string;
+  /** Optional channel-native identity for the sending agent. */
+  senderIdentity?: string;
+  agentGroupId?: string;
+}
+
 export interface ChannelDeliveryAdapter {
-  deliver(
-    channelType: string,
-    platformId: string,
-    threadId: string | null,
-    kind: string,
-    content: string,
-    files?: OutboundFile[],
-    /** Delivering adapter instance (defaults to channelType downstream).
-     *  Host-internal only — containers never see instance. */
-    instance?: string,
-    /** Optional channel-native identity for the sending agent. */
-    senderIdentity?: string,
-    agentGroupId?: string,
-  ): Promise<string | undefined>;
+  deliver(request: ChannelDeliveryRequest): Promise<string | undefined>;
   setTyping?(
     channelType: string,
     platformId: string,
@@ -417,17 +419,16 @@ async function deliverMessage(
       ? readOutboxFiles(session.agent_group_id, session.id, msg.id, content.files as string[])
       : undefined;
 
-  const platformMsgId = await deliveryAdapter.deliver(
-    msg.channel_type,
-    msg.platform_id,
-    msg.thread_id,
-    msg.kind,
-    msg.content,
+  const platformMsgId = await deliveryAdapter.deliver({
+    channelType: msg.channel_type,
+    platformId: msg.platform_id,
+    threadId: msg.thread_id,
+    kind: msg.kind,
+    content: msg.content,
     files,
-    deliverInstance,
-    undefined,
-    session.agent_group_id,
-  );
+    instance: deliverInstance,
+    agentGroupId: session.agent_group_id,
+  });
   log.info('Message delivered', {
     id: msg.id,
     channelType: msg.channel_type,

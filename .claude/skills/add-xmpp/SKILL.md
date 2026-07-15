@@ -19,7 +19,7 @@ Skip to **Configure** when all are present:
 
 ## Install
 
-Copy the plugin-owned files from the XMPP channel registry branch, append the channel, module, and container MCP self-registration imports, add the workspace dependencies, then run:
+Copy the plugin-owned files from the XMPP channel registry branch, append the channel and container MCP self-registration imports, add the workspace dependencies, then run. The channel entry point loads its host-side gateway actions, so no core module-barrel edit is required.
 
 ```bash
 pnpm install

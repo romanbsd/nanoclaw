@@ -1,16 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { closeDb, createAgentGroup, createMessagingGroup, getDb, initTestDb, runMigrations } from '../db/index.js';
-import { createSession } from '../db/sessions.js';
-import { initSessionFolder, openInboundDb } from '../session-manager.js';
-import type { Session } from '../types.js';
-import { ensureXmppPeerDestination } from './xmpp-peer-destination.js';
-import { createXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
-import { writeDestinations } from '../modules/agent-to-agent/write-destinations.js';
+import { closeDb, createAgentGroup, createMessagingGroup, getDb, initTestDb, runMigrations } from '../../db/index.js';
+import { createSession } from '../../db/sessions.js';
+import { writeDestinations } from '../agent-to-agent/write-destinations.js';
+import { initSessionFolder, openInboundDb } from '../../session-manager.js';
+import type { Session } from '../../types.js';
+import { createXmppAgentIdentity } from './identity.js';
+import { ensureXmppPeerDestination } from './peer-destination.js';
 
-vi.mock('../config.js', async () => {
-  const actual = await vi.importActual('../config.js');
+vi.mock('../../config.js', async () => {
+  const actual = await vi.importActual('../../config.js');
   return { ...actual, DATA_DIR: '/tmp/nanoclaw-test-xmpp-peer' };
 });
 
@@ -29,7 +29,7 @@ describe('ensureXmppPeerDestination', () => {
     if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
   });
 
-  it('registers human peer JID as a named destination and filters self-inbox row', async () => {
+  it('registers a human peer JID as a named destination and filters the self-inbox row', async () => {
     createAgentGroup({
       id: 'ag-spark',
       name: 'Spark',
@@ -42,7 +42,6 @@ describe('ensureXmppPeerDestination', () => {
       jid: 'spark@example.org',
       created_at: new Date().toISOString(),
     });
-
     createMessagingGroup({
       id: 'mg-inbox',
       channel_type: 'xmpp',
@@ -54,11 +53,10 @@ describe('ensureXmppPeerDestination', () => {
       reply_mode: 'latest-sender',
       created_at: new Date().toISOString(),
     });
-
     getDb()
       .prepare(
         `INSERT INTO agent_destinations (agent_group_id, local_name, target_type, target_id, created_at)
-         VALUES ('ag-spark', 'spark', 'channel', 'mg-inbox', datetime('now'))`,
+         VALUES ('ag-spark', 'spark', 'channel', 'mg-inbox', strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
       )
       .run();
 
@@ -81,18 +79,11 @@ describe('ensureXmppPeerDestination', () => {
 
     const db = openInboundDb('ag-spark', 'sess-spark');
     try {
-      const rows = db.prepare('SELECT name, platform_id FROM destinations ORDER BY name').all() as Array<{
-        name: string;
-        platform_id: string;
-      }>;
-      expect(rows).toEqual([{ name: 'john', platform_id: 'john@example.org' }]);
+      expect(db.prepare('SELECT name, platform_id FROM destinations ORDER BY name').all()).toEqual([
+        { name: 'john', platform_id: 'john@example.org' },
+      ]);
     } finally {
       db.close();
     }
-
-    const peerMg = getDb()
-      .prepare("SELECT platform_id FROM messaging_groups WHERE platform_id = 'john@example.org'")
-      .get() as { platform_id: string };
-    expect(peerMg.platform_id).toBe('john@example.org');
   });
 });

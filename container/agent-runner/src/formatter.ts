@@ -130,12 +130,14 @@ export function extractRouting(messages: MessageInRow[]): RoutingContext {
     channelType: routed?.channel_type ?? null,
     threadId: routed?.thread_id ?? null,
     inReplyTo: routed?.id ?? null,
-    responsePolicy:
-      messages.length > 0 && messages.every((m) => m.kind === 'agent-task')
-        ? 'action'
-        : messages.length > 0 && messages.every((m) => m.kind === 'task')
-          ? 'task-log'
-          : 'channel',
+    // Action-owned work must never fall back to a human channel if a malformed
+    // mixed batch reaches the runner. Task sessions normally prevent mixing;
+    // this precedence is the final protocol-truthfulness guard.
+    responsePolicy: messages.some((m) => m.kind === 'agent-task')
+      ? 'action'
+      : messages.some((m) => m.kind === 'task')
+        ? 'task-log'
+        : 'channel',
   };
 }
 

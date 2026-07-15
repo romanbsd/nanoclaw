@@ -61,9 +61,7 @@ export const GROUPS_DIR = process.env.NANOCLAW_GROUPS_DIR
   : path.resolve(PROJECT_ROOT, 'groups');
 export const DATA_DIR = process.env.NANOCLAW_DATA_DIR
   ? path.resolve(process.env.NANOCLAW_DATA_DIR)
-  : process.env.NANCLAW_DATA_DIR // legacy spelling used by the original XMPP demo
-    ? path.resolve(process.env.NANCLAW_DATA_DIR)
-    : path.resolve(PROJECT_ROOT, 'data');
+  : path.resolve(PROJECT_ROOT, 'data');
 // Local agent-template library. Committed but ships empty (+ README). Resolved
 // once at load. Override to another LOCAL path via NANOCLAW_TEMPLATES_DIR; never
 // a remote URL, never an ncl flag, never runtime-mutable.

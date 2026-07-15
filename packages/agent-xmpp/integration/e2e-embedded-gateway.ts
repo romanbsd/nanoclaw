@@ -37,6 +37,60 @@ import { XmppSession } from './xmpp-session.js';
 const RECEIPTS_NS = 'urn:xmpp:receipts';
 const STANZA_ERROR_NS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
 
+const USE_COLOR = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+const color = (code: number, value: string): string => (USE_COLOR ? `\u001b[${code}m${value}\u001b[0m` : value);
+const bold = (value: string): string => color(1, value);
+const dim = (value: string): string => color(2, value);
+const green = (value: string): string => color(32, value);
+const red = (value: string): string => color(31, value);
+const cyan = (value: string): string => color(36, value);
+
+function formatDuration(durationMs: number): string {
+  if (durationMs < 1_000) return `${Math.round(durationMs)}ms`;
+  return `${(durationMs / 1_000).toFixed(1)}s`;
+}
+
+class E2eReporter {
+  private readonly startedAt = performance.now();
+  private current: { label: string; startedAt: number } | null = null;
+  private passed = 0;
+
+  constructor(private readonly title: string) {
+    console.log(`\n${bold(cyan(`◆ ${title}`))}\n`);
+  }
+
+  start(label: string): void {
+    assert.equal(this.current, null, 'the previous e2e check must finish before the next one starts');
+    this.current = { label, startedAt: performance.now() };
+    console.log(`${cyan('  ◇')} ${label}`);
+  }
+
+  pass(): void {
+    assert.ok(this.current, 'an e2e check must be started before it can pass');
+    const duration = formatDuration(performance.now() - this.current.startedAt);
+    console.log(`${green('  ✓')} ${this.current.label} ${dim(`(${duration})`)}`);
+    this.current = null;
+    this.passed += 1;
+  }
+
+  finish(): void {
+    assert.equal(this.current, null, 'all e2e checks must finish before the suite can pass');
+    const duration = formatDuration(performance.now() - this.startedAt);
+    console.log(`\n${green(bold('  PASS'))} ${this.passed} checks passed ${dim(`in ${duration}`)}\n`);
+  }
+
+  fail(error: unknown): void {
+    if (this.current) console.error(`${red('  ✗')} ${this.current.label}`);
+    const duration = formatDuration(performance.now() - this.startedAt);
+    console.error(`\n${red(bold('  FAIL'))} ${this.passed} checks passed ${dim(`in ${duration}`)}`);
+    console.error(dim('  ────────────────────────────────────────────────'));
+    console.error(error instanceof Error ? error.stack ?? error.message : error);
+    console.error();
+  }
+}
+
+const reporter = new E2eReporter('Embedded XMPP gateway · end-to-end');
+
 class MailboxSpy implements GatewayRuntimeMailbox {
   readonly inbound: BridgeInboundPayload[] = [];
   readonly forms: BridgeFormResponsePayload[] = [];
@@ -133,6 +187,7 @@ async function waitForCondition(label: string, predicate: () => boolean, timeout
 }
 
 async function main(): Promise<void> {
+  reporter.start('Prepare the Openfire test stack');
   initTestDb();
   runMigrations(getDb());
   const config = await startOpenfireOnly();
@@ -183,8 +238,10 @@ async function main(): Promise<void> {
     autoReceipts: true,
   });
   let peer: XmppSession | null = null;
+  reporter.pass();
 
   try {
+    reporter.start('Connect the gateway and XMPP peers');
     await gateway.start();
     await user.start();
 
@@ -199,7 +256,9 @@ async function main(): Promise<void> {
       autoReceipts: true,
     });
     await peer.start();
+    reporter.pass();
 
+    reporter.start('Correlate outbound IQ results and errors');
     const peerJid = `peer-agent@${config.xmppDomain}`;
     const outboundPing = xml(
       'iq',
@@ -224,7 +283,9 @@ async function main(): Promise<void> {
       return true;
     });
     assert.equal(mailbox.inbound.length, 0, 'correlated outbound IQ errors must not enter the agent mailbox');
+    reporter.pass();
 
+    reporter.start('Answer gateway and agent ping requests');
     for (const to of [componentJid, agents[0].manifest.agent.jid, agents[1].manifest.agent.jid]) {
       const id = `ping-${to}-${Date.now()}`;
       const response = user.waitForStanza(
@@ -233,7 +294,9 @@ async function main(): Promise<void> {
       await user.send(xml('iq', { type: 'get', id, to }, xml('ping', { xmlns: PING_NS })));
       assert.equal((await response).attrs.from, to);
     }
+    reporter.pass();
 
+    reporter.start('Publish presence across client reconnects');
     const subscribed = user.waitForStanza(
       (stanza) =>
         stanza.is('presence') &&
@@ -259,7 +322,9 @@ async function main(): Promise<void> {
     await reconnectingUser.start();
     assert.equal((await presenceAfterReconnect).getChildText('show'), 'chat');
     await reconnectingUser.stop();
+    reporter.pass();
 
+    reporter.start('Serve agent vCards');
     const vcardId = `vcard-${Date.now()}`;
     const vcard = user.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === vcardId);
     await user.send(
@@ -268,7 +333,9 @@ async function main(): Promise<void> {
     const card = child(await vcard, 'vCard', VCARD_TEMP_NS);
     assert.equal(card?.getChildText('FN'), agents[0].manifest.agent.title);
     assert.equal(card?.getChildText('JABBERID'), agents[0].manifest.agent.jid);
+    reporter.pass();
 
+    reporter.start('Route human messages to the correct agent mailbox');
     await user.sendChat(agents[0].manifest.agent.jid, 'for alpha', 'alpha-message');
     await user.sendChat(agents[1].manifest.agent.jid, 'for beta', 'beta-message');
     await mailbox.waitForInbound(2);
@@ -280,7 +347,9 @@ async function main(): Promise<void> {
       ],
     );
     assert.match(mailbox.inbound[0].replyTo ?? '', /^john@example\.org\/.+/);
+    reporter.pass();
 
+    reporter.start('Handle delivery receipts and gateway restarts');
     const receiptRequestId = `receipt-request-${Date.now()}`;
     const inboundReceipt = user.waitForStanza(
       (stanza) => stanza.is('message') && stanza.getChild('received', RECEIPTS_NS)?.attrs.id === receiptRequestId,
@@ -327,7 +396,9 @@ async function main(): Promise<void> {
     await gateway.start();
     assert.equal((await restartDeliveries).length, 1, 'gateway restart must clear prior-session receipt state');
     user.setAutoReceipts(true);
+    reporter.pass();
 
+    reporter.start('Route messages between agents');
     await gateway.deliver({
       from: agents[0].manifest.agent.jid,
       to: agents[1].manifest.agent.jid,
@@ -337,7 +408,9 @@ async function main(): Promise<void> {
     assert.equal(mailbox.inbound[3].agentJid, agents[1].manifest.agent.jid);
     assert.equal(mailbox.inbound[3].platformId, agents[0].manifest.agent.jid);
     assert.equal(mailbox.inbound[3].message.content.text, 'alpha to beta');
+    reporter.pass();
 
+    reporter.start('Complete the remote task lifecycle');
     await peer.send(
       buildTaskInvocation({
         taskId: 'remote-task-1',
@@ -368,7 +441,9 @@ async function main(): Promise<void> {
       payload: { result: { echo: 'remote task' } },
     });
     assert.deepEqual(parseTaskEvent(await taskResult)?.payload, { result: { echo: 'remote task' } });
+    reporter.pass();
 
+    reporter.start('Deliver agent replies to human users');
     const reply = user.waitForBody('alpha reply');
     await gateway.deliver({
       from: agents[0].manifest.agent.jid,
@@ -376,7 +451,9 @@ async function main(): Promise<void> {
       content: 'alpha reply',
     });
     assert.equal((await reply).attrs.from, agents[0].manifest.agent.jid);
+    reporter.pass();
 
+    reporter.start('Discover agents, operations, and schemas');
     const directoryId = `directory-${Date.now()}`;
     const gatewayInfoId = `gateway-info-${Date.now()}`;
     const gatewayInfo = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === gatewayInfoId);
@@ -462,10 +539,12 @@ async function main(): Promise<void> {
       );
       assert.equal(JSON.parse(schema?.getText() ?? '{}').type, 'object');
     }
+    reporter.pass();
 
     // Exercise the real transport boundary: Openfire closes the component
     // socket, then returns with the same persisted configuration. The gateway
     // must report offline, authenticate a fresh client, and complete an IQ.
+    reporter.start('Reconnect after a real Openfire outage');
     await stopOpenfireService();
     await waitForCondition('gateway to observe the Openfire outage', () => !gateway.isConnected());
     await startOpenfireService(config);
@@ -478,9 +557,7 @@ async function main(): Promise<void> {
     assert.equal((await gateway.requestIq(reconnectPing, { timeoutMs: 5_000 })).attrs.type, 'result');
 
     assert.equal(mailbox.inbound.length, 4, 'IQ ping and discovery must not wake agents');
-    console.log(
-      '[e2e] embedded gateway: outbound IQ, ping, reconnect, presence, receipts/restart, vCard, human/agent, agent/agent, discovery, and remote task lifecycle passed',
-    );
+    reporter.pass();
   } finally {
     await user.stop().catch(() => undefined);
     await peer?.stop().catch(() => undefined);
@@ -488,9 +565,11 @@ async function main(): Promise<void> {
     await stopOpenfireOnly();
     closeDb();
   }
+
+  reporter.finish();
 }
 
 main().catch((error) => {
-  console.error('[e2e] embedded gateway failed:', error);
+  reporter.fail(error);
   process.exitCode = 1;
 });

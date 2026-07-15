@@ -233,15 +233,14 @@ describe('channel registry — instance keying', () => {
     // delivered through the sibling's identity.
     const bridge = reg.createChannelDeliveryAdapter();
     await expect(
-      bridge.deliver(
-        'slack',
-        'slack:C1',
-        null,
-        'chat',
-        JSON.stringify({ text: 'to the default bot' }),
-        undefined,
-        'slack',
-      ),
+      bridge.deliver({
+        channelType: 'slack',
+        platformId: 'slack:C1',
+        threadId: null,
+        kind: 'chat',
+        content: JSON.stringify({ text: 'to the default bot' }),
+        instance: 'slack',
+      }),
     ).rejects.toMatchObject({
       name: 'ChannelUnavailableError',
       channelType: 'slack',
@@ -250,15 +249,14 @@ describe('channel registry — instance keying', () => {
     expect(tester.delivered).toHaveLength(0);
 
     // Sanity: the same bridge DOES deliver when the exact instance is live.
-    await bridge.deliver(
-      'slack',
-      'slack:C1',
-      null,
-      'chat',
-      JSON.stringify({ text: 'to the tester bot' }),
-      undefined,
-      'slack-tester',
-    );
+    await bridge.deliver({
+      channelType: 'slack',
+      platformId: 'slack:C1',
+      threadId: null,
+      kind: 'chat',
+      content: JSON.stringify({ text: 'to the tester bot' }),
+      instance: 'slack-tester',
+    });
     expect(tester.delivered).toHaveLength(1);
   });
 });
@@ -362,7 +360,7 @@ describe('channel + router integration', () => {
 
     // Set up delivery adapter bridge (same pattern as index.ts)
     setDeliveryAdapter({
-      async deliver(channelType, platformId, threadId, kind, content) {
+      async deliver({ channelType, platformId, threadId, kind, content }) {
         const adapter = getChannelAdapter(channelType);
         if (!adapter) return undefined;
         return adapter.deliver(platformId, threadId, { kind, content: JSON.parse(content) });

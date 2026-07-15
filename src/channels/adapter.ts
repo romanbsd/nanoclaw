@@ -4,6 +4,7 @@
  * Channel adapters bridge NanoClaw with messaging platforms (Discord, Slack, etc.).
  * Two patterns: native adapters (implement directly) or Chat SDK bridge (wrap a Chat SDK adapter).
  */
+import type { ContainerContribution } from '../container-contribution.js';
 
 /** Passed to the adapter at setup time. */
 export interface ChannelSetup {
@@ -260,11 +261,7 @@ export interface ChannelAdapter {
 /** Factory function that creates a channel adapter (returns null if credentials missing). */
 export type ChannelAdapterFactory = () => ChannelAdapter | Promise<ChannelAdapter> | null;
 
-export interface ChannelContainerContribution {
-  mounts?: Array<{ hostPath: string; containerPath: string; readonly: boolean }>;
-  env?: Record<string, string>;
-  blockedHosts?: string[];
-}
+export type ChannelContainerContribution = ContainerContribution;
 
 export type ChannelContainerConfig =
   | ChannelContainerContribution

@@ -5,14 +5,6 @@ export const migration099: Migration = {
   version: 99,
   name: 'agent-xmpp-orchestrator',
   up: (db: Database.Database) => {
-    const cols = db.prepare("PRAGMA table_info('agent_groups')").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === 'xmpp_jid')) {
-      db.exec(`
-        ALTER TABLE agent_groups ADD COLUMN xmpp_jid TEXT;
-        CREATE UNIQUE INDEX idx_agent_groups_xmpp_jid ON agent_groups(xmpp_jid) WHERE xmpp_jid IS NOT NULL;
-      `);
-    }
-
     db.exec(`
       CREATE TABLE IF NOT EXISTS orchestrator_agents (
         id                  TEXT PRIMARY KEY,
@@ -23,6 +15,12 @@ export const migration099: Migration = {
         created_at          TEXT NOT NULL
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_orchestrator_agents_agent_group ON orchestrator_agents(agent_group_id);
+
+      CREATE TABLE IF NOT EXISTS xmpp_agent_identities (
+        agent_group_id TEXT PRIMARY KEY REFERENCES agent_groups(id) ON DELETE CASCADE,
+        jid            TEXT NOT NULL UNIQUE,
+        created_at     TEXT NOT NULL
+      );
     `);
   },
 };

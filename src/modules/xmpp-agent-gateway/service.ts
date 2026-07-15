@@ -15,9 +15,8 @@ import type { ParsedTaskInvocation, TaskWireEvent } from '@agent-xmpp/gateway';
 import { deliverAgentInbound } from '../../agent-inbound/index.js';
 import { getDeliveryAdapter } from '../../delivery.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from './identity.js';
-import { getMessagingGroupAgents, getMessagingGroupByPlatform } from '../../db/messaging-groups.js';
 import { getOrchestratorAgentByGroupId } from '../../db/orchestrator-agents.js';
-import { resolveSession, writeSessionMessage } from '../../session-manager.js';
+import { resolveTaskSession, writeSessionMessage } from '../../session-manager.js';
 import type { Session } from '../../types.js';
 import { validateJson } from './schema.js';
 import { endpointDescriptor, XmppAgentGatewayStore } from './store.js';
@@ -405,11 +404,10 @@ export class XmppAgentGatewayService {
       );
       return;
     }
-    const inbox = getMessagingGroupByPlatform('xmpp', task.targetJid, 'xmpp');
-    if (!inbox) throw new Error('target XMPP inbox is not configured');
-    const wiring = getMessagingGroupAgents(inbox.id).find((row) => row.agent_group_id === target.id);
-    if (!wiring) throw new Error('target XMPP inbox is not wired');
-    const { session } = resolveSession(target.id, inbox.id, null, wiring.session_mode);
+    // Agent tasks are action-owned work, not channel conversations. Reuse the
+    // generic task-session boundary so human chat and remote work can never be
+    // co-batched or share provider continuation state.
+    const { session } = resolveTaskSession(target.id, task.taskId);
     await deliverAgentInbound({
       session,
       wake: true,
@@ -537,7 +535,15 @@ export class XmppAgentGatewayService {
   ): Promise<void> {
     const adapter = getDeliveryAdapter();
     if (!adapter) throw new Error('XMPP delivery adapter is unavailable');
-    await adapter.deliver('xmpp', to, taskId, kind, JSON.stringify(body), undefined, 'xmpp', from);
+    await adapter.deliver({
+      channelType: 'xmpp',
+      platformId: to,
+      threadId: taskId,
+      kind,
+      content: JSON.stringify(body),
+      instance: 'xmpp',
+      senderIdentity: from,
+    });
   }
 }
 

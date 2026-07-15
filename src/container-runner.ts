@@ -26,6 +26,7 @@ import { materializeContainerJson } from './container-config.js';
 import { getContainerConfig } from './db/container-configs.js';
 import { updateContainerConfigScalars } from './db/container-configs.js';
 import { getChannelContainerContributions } from './channels/channel-registry.js';
+import type { ContainerContribution } from './container-contribution.js';
 import { CONTAINER_RUNTIME_BIN, hostGatewayArgs, readonlyMountArgs, stopContainer } from './container-runtime.js';
 import { EGRESS_NETWORK, egressNetworkArgs, ensureEgressNetwork } from './egress-lockdown.js';
 import { composeGroupClaudeMd } from './claude-md-compose.js';
@@ -143,8 +144,9 @@ async function spawnContainer(session: Session): Promise<void> {
   // (extra mounts, env passthrough). Computed once and threaded through both
   // buildMounts and buildContainerArgs so side effects (mkdir, etc.) fire once.
   const { provider, contribution } = resolveProviderContribution(session, agentGroup, containerConfig);
+  const channelContributions = getChannelContainerContributions(agentGroup.id);
 
-  const mounts = buildMounts(agentGroup, session, containerConfig, provider, contribution);
+  const mounts = buildMounts(agentGroup, session, containerConfig, provider, contribution, channelContributions);
   const containerName = `nanoclaw-v2-${agentGroup.folder}-${Date.now()}`;
   // OneCLI agent identifier is always the agent group id — stable across
   // sessions and reversible via getAgentGroup() for approval routing.
@@ -156,6 +158,7 @@ async function spawnContainer(session: Session): Promise<void> {
     containerConfig,
     provider,
     contribution,
+    channelContributions,
     agentIdentifier,
   );
 
@@ -271,6 +274,7 @@ export function buildMounts(
   containerConfig: import('./container-config.js').ContainerConfig,
   provider: string,
   providerContribution: ProviderContainerContribution,
+  channelContributions: ContainerContribution[] = [],
 ): VolumeMount[] {
   const projectRoot = process.cwd();
 
@@ -351,7 +355,7 @@ export function buildMounts(
     mounts.push(...validated);
   }
 
-  for (const contribution of getChannelContainerContributions(agentGroup.id)) {
+  for (const contribution of channelContributions) {
     if (contribution.mounts) mounts.push(...contribution.mounts);
   }
 
@@ -437,8 +441,8 @@ function selectedSkillNames(containerConfig: import('./container-config.js').Con
 }
 
 /** Apply installed channel contributions after OneCLI so explicit channel env wins. */
-function applyChannelContainerContributions(args: string[], agentGroupId: string): void {
-  for (const contribution of getChannelContainerContributions(agentGroupId)) {
+function applyChannelContainerContributions(args: string[], contributions: ContainerContribution[]): void {
+  for (const contribution of contributions) {
     for (const host of contribution.blockedHosts ?? []) {
       args.push('--add-host', `${host}:0.0.0.0`);
     }
@@ -455,6 +459,7 @@ async function buildContainerArgs(
   containerConfig: import('./container-config.js').ContainerConfig,
   _provider: string,
   providerContribution: ProviderContainerContribution,
+  channelContributions: ContainerContribution[],
   agentIdentifier?: string,
 ): Promise<string[]> {
   const args: string[] = ['run', '--rm', '--name', containerName, '--label', CONTAINER_INSTALL_LABEL];
@@ -523,7 +528,7 @@ async function buildContainerArgs(
 
   // Channel-contributed env is applied after OneCLI so explicit local-model
   // overrides (ANTHROPIC_BASE_URL, NO_PROXY) win over proxy defaults.
-  applyChannelContainerContributions(args, agentGroup.id);
+  applyChannelContainerContributions(args, channelContributions);
 
   // Override entrypoint: run v2 entry point directly via Bun (no tsc, no stdin).
   args.push('--entrypoint', 'bash');

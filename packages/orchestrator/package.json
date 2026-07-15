@@ -1,5 +1,5 @@
 {
-  "name": "orchestrator",
+  "name": "@agent-xmpp/orchestrator",
   "version": "1.0.0",
   "description": "XMPP agent identity provisioning via OpenFire REST API",
   "license": "ISC",

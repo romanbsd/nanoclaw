@@ -13,14 +13,15 @@ import { getAskQuestionRender } from '../db/sessions.js';
 import { getMessagingGroupByPlatform } from '../db/messaging-groups.js';
 import { getOrchestratorAgentByGroupId } from '../db/orchestrator-agents.js';
 import { log } from '../log.js';
+import '../modules/xmpp-agent-gateway/index.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 import { XmppAgentGatewayService } from '../modules/xmpp-agent-gateway/service.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
+import { ensureXmppPeerDestination } from '../modules/xmpp-agent-gateway/peer-destination.js';
 import { resolveAskQuestionSelection } from './ask-question.js';
 import type { ChannelAdapter, ChannelSetup, OutboundMessage } from './adapter.js';
 import { registerChannelAdapter } from './channel-registry.js';
 import { createXmppAgentIqHandler } from './xmpp-agent-iq.js';
-import { ensureXmppPeerDestination } from '../agent-inbound/xmpp-peer-destination.js';
 
 function createAdapter(): ChannelAdapter | null {
   if (!process.env.XMPP_COMPONENT_JID || !process.env.XMPP_COMPONENT_SECRET) return null;
