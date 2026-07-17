@@ -19,6 +19,8 @@ import { moduleApprovalsTitleOptions } from './module-approvals-title-options.js
 import { migration018 } from './018-approvals-approver-user-id.js';
 import { migration019 } from './019-wiring-threads.js';
 import { migration020 } from './020-container-config-timezone.js';
+import { migration099 } from './099-agent-xmpp-orchestrator.js';
+import { migration100 } from './100-xmpp-agent-gateway.js';
 
 export interface Migration {
   version: number;
@@ -54,6 +56,8 @@ export const migrations: Migration[] = [
   migration016,
   migration019,
   migration020,
+  migration099,
+  migration100,
 ];
 
 /** Row shape of PRAGMA foreign_key_check. Child rowids are stable across a
