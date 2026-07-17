@@ -410,7 +410,7 @@ async function main(): Promise<void> {
   orchestratorProcess = spawnLogged(
     'orchestrator',
     process.execPath,
-    [TSX, 'packages/orchestrator/src/server.ts'],
+    [TSX, 'src/modules/xmpp-agent-gateway/orchestrator-server.ts'],
     sharedEnv,
   );
   await waitForHealth(ORCHESTRATOR_URL);
