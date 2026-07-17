@@ -179,29 +179,41 @@ export function writeSessionRouting(agentGroupId: string, sessionId: string): vo
   const session = getSession(sessionId);
   if (!session) return;
 
-  let channelType: string | null = null;
-  let platformId: string | null = null;
-  if (session.messaging_group_id) {
-    const mg = getMessagingGroup(session.messaging_group_id);
-    if (mg) {
-      channelType = mg.channel_type;
-      // Dynamic inboxes retain the sender route stamped by inbound delivery.
-      if (mg.reply_mode === 'latest-sender') return;
-      platformId = mg.platform_id;
-    }
-  }
-
   const db = openInboundDb(agentGroupId, sessionId);
   try {
+    // Prefer the latest address actually delivered to this session. This is
+    // the authoritative reply route for shared sessions and for transports
+    // where the receiving conversation address differs from the sender.
+    const latest = db
+      .prepare(
+        `SELECT channel_type, platform_id, thread_id
+           FROM messages_in
+          WHERE channel_type IS NOT NULL AND platform_id IS NOT NULL
+       ORDER BY seq DESC
+          LIMIT 1`,
+      )
+      .get() as { channel_type: string; platform_id: string; thread_id: string | null } | undefined;
+
+    let channelType = latest?.channel_type ?? null;
+    let platformId = latest?.platform_id ?? null;
+    const threadId = latest?.thread_id ?? session.thread_id;
+    if (!latest && session.messaging_group_id) {
+      const mg = getMessagingGroup(session.messaging_group_id);
+      if (mg) {
+        channelType = mg.channel_type;
+        platformId = mg.platform_id;
+      }
+    }
+
     upsertSessionRouting(db, {
       channel_type: channelType,
       platform_id: platformId,
-      thread_id: session.thread_id,
+      thread_id: threadId,
     });
+    log.debug('Session routing written', { sessionId, channelType, platformId, threadId });
   } finally {
     db.close();
   }
-  log.debug('Session routing written', { sessionId, channelType, platformId, threadId: session.thread_id });
 }
 
 /** Stamp the latest peer for sessions whose messaging group uses dynamic replies. */

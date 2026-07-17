@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 
 import { findSystemResponse, markCompleted } from '../db/messages-in.js';
 import { writeMessageOut } from '../db/messages-out.js';
+import { requestThroughMailbox } from '../mailbox-request.js';
 import { registerTools } from './server.js';
 import type { McpToolDefinition } from './types.js';
 
@@ -16,32 +17,29 @@ interface GatewayMailboxResponse {
   error?: { code: string; message: string };
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 async function request(action: string, payload: Record<string, unknown>, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const requestId = `gateway-${randomUUID()}`;
-  writeMessageOut({
-    id: requestId,
-    kind: 'system',
-    platform_id: null,
-    channel_type: null,
-    thread_id: null,
-    content: JSON.stringify({ action, requestId, payload }),
+  return requestThroughMailbox({
+    send: () => {
+      writeMessageOut({
+        id: requestId,
+        kind: 'system',
+        platform_id: null,
+        channel_type: null,
+        thread_id: null,
+        content: JSON.stringify({ action, requestId, payload }),
+      });
+    },
+    findResponse: () => findSystemResponse(requestId),
+    complete: (responseId) => markCompleted([responseId]),
+    parse: (content) => {
+      const parsed = JSON.parse(content) as { response: GatewayMailboxResponse };
+      if (!parsed.response.ok) throw new Error(parsed.response.error?.message ?? 'Gateway request failed');
+      return parsed.response.result;
+    },
+    timeoutMs,
+    timeoutMessage: `${action} timed out after ${Math.round(timeoutMs / 1000)}s`,
   });
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const row = findSystemResponse(requestId);
-    if (row) {
-      markCompleted([row.id]);
-      const content = JSON.parse(row.content) as { response: GatewayMailboxResponse };
-      if (!content.response.ok) throw new Error(content.response.error?.message ?? 'Gateway request failed');
-      return content.response.result;
-    }
-    await sleep(250);
-  }
-  throw new Error(`${action} timed out after ${Math.round(timeoutMs / 1000)}s`);
 }
 
 function result(value: unknown) {

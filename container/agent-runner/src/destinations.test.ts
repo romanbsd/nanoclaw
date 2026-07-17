@@ -8,7 +8,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete process.env.XMPP_AGENT_JID;
+  delete process.env.NANOCLAW_SYSTEM_PROMPT_ADDENDUM;
   closeSessionDb();
 });
 
@@ -76,7 +76,8 @@ describe('buildSystemPromptAddendum — multi-destination routing guidance', () 
   });
 
   it('describes the current remote-agent API without retired XMPP tools', () => {
-    process.env.XMPP_AGENT_JID = 'mike@agents.test';
+    process.env.NANOCLAW_SYSTEM_PROMPT_ADDENDUM =
+      'Use agents.discover_endpoints, agents.call_tool, and conversation.respond.';
 
     const prompt = buildSystemPromptAddendum('Mike');
 

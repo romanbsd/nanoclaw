@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -10,34 +8,25 @@ import type {
   NanoclawAgentRecord,
 } from '@agent-xmpp/orchestrator';
 
-import { GROUPS_DIR } from '../../config.js';
+import { deleteAgentGroupCascade, provisionAgentGroup, removeAgentGroupFiles } from '../../agent-group-lifecycle.js';
 import { getDb, hasTable } from '../../db/connection.js';
 import {
-  createAgentGroup,
   createMessagingGroup,
   createMessagingGroupAgent,
   createOrchestratorAgent,
-  deleteAgentGroup,
-  deleteContainerConfig,
   deleteMessagingGroup,
   deleteMessagingGroupAgent,
-  deleteOrchestratorAgent,
-  deleteSession,
-  ensureContainerConfig,
   getAgentGroup,
   getAgentGroupByFolder,
   getMessagingGroupAgentByPair,
   getMessagingGroupByPlatform,
   getMessagingGroupsByAgentGroup,
   getOrchestratorAgent,
-  getSessionsByAgentGroup,
   listOrchestratorAgents,
   updateContainerConfigJson,
   updateContainerConfigScalars,
 } from '../../db/index.js';
-import { initGroupFilesystem } from '../../group-init.js';
-import { deleteAllDestinationsTouching, normalizeName } from '../agent-to-agent/db/agent-destinations.js';
-import { sessionDir } from '../../session-manager.js';
+import { normalizeName } from '../agent-to-agent/db/agent-destinations.js';
 import type { AgentGroup, OrchestratorAgent } from '../../types.js';
 import { createXmppAgentIdentity, getXmppAgentIdentity } from './identity.js';
 import { XmppAgentGatewayStore } from './store.js';
@@ -59,18 +48,6 @@ function parseSpawnEnv(raw: string | null | undefined): Record<string, string> {
     // eslint-disable-next-line no-catch-all/no-catch-all -- tolerate legacy malformed rows on reads
   } catch {
     return {};
-  }
-}
-
-function removeDirectory(directory: string, description: string): void {
-  try {
-    if (fs.existsSync(directory)) fs.rmSync(directory, { recursive: true, force: true });
-    // eslint-disable-next-line no-catch-all/no-catch-all -- filesystem cleanup is best-effort
-  } catch (err) {
-    console.warn(
-      `[orchestrator-host] ${description} cleanup failed for ${directory}:`,
-      err instanceof Error ? err.message : err,
-    );
   }
 }
 
@@ -116,18 +93,15 @@ export class NanoclawXmppAgentHost implements NanoclawAgentHost {
         agent_provider: null,
         created_at: now,
       };
-      createAgentGroup(agentGroup);
-      rollback.push(() => deleteAgentGroup(agentGroupId));
-      createXmppAgentIdentity({ agent_group_id: agentGroupId, jid: request.jid, created_at: now });
-
-      initGroupFilesystem(agentGroup, {
+      provisionAgentGroup(agentGroup, {
         instructions: request.personality?.instructions,
         provider,
       });
-      rollback.push(() => removeDirectory(path.join(GROUPS_DIR, folder), 'agent group folder'));
-
-      ensureContainerConfig(agentGroupId);
-      rollback.push(() => deleteContainerConfig(agentGroupId));
+      rollback.push(() => {
+        deleteAgentGroupCascade(agentGroupId);
+        removeAgentGroupFiles(agentGroup);
+      });
+      createXmppAgentIdentity({ agent_group_id: agentGroupId, jid: request.jid, created_at: now });
       updateContainerConfigScalars(agentGroupId, {
         provider,
         model,
@@ -147,7 +121,6 @@ export class NanoclawXmppAgentHost implements NanoclawAgentHost {
           name: request.displayName,
           is_group: 0,
           unknown_sender_policy: 'public',
-          reply_mode: 'latest-sender',
           created_at: now,
         });
         rollback.push(() => deleteMessagingGroup(messagingGroupId));
@@ -187,7 +160,6 @@ export class NanoclawXmppAgentHost implements NanoclawAgentHost {
         spawn_env: JSON.stringify(spawnEnv),
         created_at: now,
       });
-      rollback.push(() => deleteOrchestratorAgent(orchestratorId));
 
       rollback.push(() => this.deleteManifest(request.jid));
       new XmppAgentGatewayStore().registerManifest(request.agentApiManifest, request.tenantId);
@@ -215,28 +187,19 @@ export class NanoclawXmppAgentHost implements NanoclawAgentHost {
 
     const group = getAgentGroup(record.agent_group_id);
     if (!group) {
-      deleteOrchestratorAgent(orchestratorId);
+      getDb().prepare('DELETE FROM orchestrator_agents WHERE id = ?').run(orchestratorId);
       return;
     }
     const jid = getXmppAgentIdentity(group.id)?.jid;
-
-    for (const session of getSessionsByAgentGroup(group.id)) {
-      deleteSession(session.id);
-      removeDirectory(sessionDir(group.id, session.id), 'session directory');
-    }
-    for (const messagingGroup of getMessagingGroupsByAgentGroup(group.id)) {
+    const messagingGroups = getMessagingGroupsByAgentGroup(group.id);
+    for (const messagingGroup of messagingGroups) {
       const wiring = getMessagingGroupAgentByPair(messagingGroup.id, group.id);
       if (wiring) deleteMessagingGroupAgent(wiring.id);
-      deleteMessagingGroup(messagingGroup.id);
-    }
-    if (hasTable(getDb(), 'agent_destinations')) {
-      deleteAllDestinationsTouching(group.id);
     }
     if (jid) this.deleteManifest(jid);
-    deleteContainerConfig(group.id);
-    deleteAgentGroup(group.id);
-    deleteOrchestratorAgent(orchestratorId);
-    removeDirectory(path.join(GROUPS_DIR, group.folder), 'agent group folder');
+    deleteAgentGroupCascade(group.id);
+    for (const messagingGroup of messagingGroups) deleteMessagingGroup(messagingGroup.id);
+    removeAgentGroupFiles(group);
   }
 
   private resolveFolder(agentId: string): string {

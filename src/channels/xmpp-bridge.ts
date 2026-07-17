@@ -10,7 +10,6 @@ import {
 } from '@agent-xmpp/protocol';
 
 import { getAskQuestionRender } from '../db/sessions.js';
-import { getMessagingGroupByPlatform } from '../db/messaging-groups.js';
 import { getOrchestratorAgentByGroupId } from '../db/orchestrator-agents.js';
 import { log } from '../log.js';
 import '../modules/xmpp-agent-gateway/index.js';
@@ -22,6 +21,9 @@ import { resolveAskQuestionSelection } from './ask-question.js';
 import type { ChannelAdapter, ChannelSetup, OutboundMessage } from './adapter.js';
 import { registerChannelAdapter } from './channel-registry.js';
 import { createXmppAgentIqHandler } from './xmpp-agent-iq.js';
+
+const XMPP_AGENT_PROMPT_ADDENDUM =
+  "**Destinations name human chat peers only.** Other NanoClaw agents are remote MCP endpoints. Use `agents.discover_endpoints` with the agent name or JID, then `agents.call_tool` with the returned endpoint and its `conversation.respond` operation when you need that agent's answer in this turn. Return the remote result to the requesting human; do not stop after merely saying you will look it up.";
 
 function createAdapter(): ChannelAdapter | null {
   if (!process.env.XMPP_COMPONENT_JID || !process.env.XMPP_COMPONENT_SECRET) return null;
@@ -56,15 +58,6 @@ function createAdapter(): ChannelAdapter | null {
         return;
       }
 
-      const inbox = getMessagingGroupByPlatform('xmpp', payload.agentJid, 'xmpp');
-      if (!inbox) {
-        log.warn('XMPP inbox messaging group missing for agent', {
-          recipientJid: payload.agentJid,
-          agentGroupId: agentGroup.id,
-        });
-        return;
-      }
-
       const parsedContent = inbound.content as { text?: string; prompt?: string };
       const bodyText = parsedContent.text ?? parsedContent.prompt ?? '';
       if (!bodyText.trim()) {
@@ -79,10 +72,7 @@ function createAdapter(): ChannelAdapter | null {
       await setup.onInboundEvent({
         channelType: 'xmpp',
         instance: 'xmpp',
-        target: {
-          agentGroupId: agentGroup.id,
-          messagingGroupId: inbox.id,
-        },
+        conversationPlatformId: payload.agentJid,
         platformId: payload.platformId,
         threadId: payload.threadId,
         replyTo: payload.replyTo
@@ -208,7 +198,9 @@ registerChannelAdapter('xmpp', {
     const identity = getXmppAgentIdentity(agentGroupId);
     const orchestratorAgent = getOrchestratorAgentByGroupId(agentGroupId);
     if (!orchestratorAgent) {
-      return identity ? { env: { XMPP_AGENT_JID: identity.jid } } : undefined;
+      return identity
+        ? { env: { XMPP_AGENT_JID: identity.jid }, promptAddendum: XMPP_AGENT_PROMPT_ADDENDUM }
+        : undefined;
     }
 
     let spawnEnv: Record<string, string>;
@@ -216,7 +208,9 @@ registerChannelAdapter('xmpp', {
       spawnEnv = JSON.parse(orchestratorAgent.spawn_env) as Record<string, string>;
     } catch (err) {
       log.warn('Ignoring malformed orchestrator spawn_env', { agentGroupId, err });
-      return identity ? { env: { XMPP_AGENT_JID: identity.jid } } : undefined;
+      return identity
+        ? { env: { XMPP_AGENT_JID: identity.jid }, promptAddendum: XMPP_AGENT_PROMPT_ADDENDUM }
+        : undefined;
     }
 
     const blockedHosts =
@@ -224,6 +218,10 @@ registerChannelAdapter('xmpp', {
         .map((host) => host.trim())
         .filter(Boolean) ?? [];
     const env = Object.fromEntries(Object.entries(spawnEnv).filter(([key, value]) => key !== 'BLOCKED_HOSTS' && value));
-    return { env, blockedHosts };
+    return {
+      env,
+      blockedHosts,
+      ...(identity ? { promptAddendum: XMPP_AGENT_PROMPT_ADDENDUM } : {}),
+    };
   },
 });

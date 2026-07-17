@@ -22,10 +22,6 @@ export interface AgentInboundDeliveryOptions {
   message: AgentInboundMessage;
   /** Wake the container and run typing-indicator side effects when supported. */
   wake: boolean;
-  /** Persist this message's address as the session reply target. */
-  updateReplyRouting?: boolean;
-  /** Re-project central destinations after adapter-side discovery. */
-  refreshDestinations?: boolean;
   typing?: {
     channelType: string;
     platformId: string;

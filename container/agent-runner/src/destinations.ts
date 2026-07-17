@@ -69,9 +69,9 @@ export function findByRouting(
   const db = getInboundDb();
   const row =
     channelType === 'agent'
-      ? (db
-          .prepare("SELECT * FROM destinations WHERE type = 'agent' AND agent_group_id = ?")
-          .get(platformId) as DestRow | undefined)
+      ? (db.prepare("SELECT * FROM destinations WHERE type = 'agent' AND agent_group_id = ?").get(platformId) as
+          | DestRow
+          | undefined)
       : (db
           .prepare(
             `SELECT * FROM destinations
@@ -93,10 +93,19 @@ export function buildSystemPromptAddendum(assistantName?: string, mode: SessionM
   const sections: string[] = [];
 
   if (assistantName) {
-    sections.push(['# You are ' + assistantName, '', `Your name is **${assistantName}**. Use it when the channel asks who you are, when introducing yourself, and when signing any message that explicitly calls for a signature.`].join('\n'));
+    sections.push(
+      [
+        '# You are ' + assistantName,
+        '',
+        `Your name is **${assistantName}**. Use it when the channel asks who you are, when introducing yourself, and when signing any message that explicitly calls for a signature.`,
+      ].join('\n'),
+    );
   }
 
   sections.push(buildDestinationsSection(mode));
+
+  const contributed = process.env.NANOCLAW_SYSTEM_PROMPT_ADDENDUM?.trim();
+  if (contributed) sections.push(contributed);
 
   return sections.join('\n\n');
 }
@@ -131,12 +140,6 @@ function buildDestinationsSection(mode: SessionMode): string {
       'Wrap each delivered message in a `<message to="name">…</message>` block; include several blocks in one response to address several destinations. `<internal>…</internal>` marks thinking you don\'t want sent.',
     );
   }
-  if (process.env.XMPP_AGENT_JID) {
-    lines.push('');
-    lines.push(
-      '**Destinations name human chat peers only.** Other NanoClaw agents are remote MCP endpoints. Use `agents.discover_endpoints` with the agent name or JID, then `agents.call_tool` with the returned endpoint and its `conversation.respond` operation when you need that agent\'s answer in this turn. Return the remote result to the requesting human; do not stop after merely saying you will look it up.',
-    );
-  }
   if (all.length > 0) {
     lines.push('');
     lines.push(
@@ -158,7 +161,13 @@ function buildDestinationsSection(mode: SessionMode): string {
 
 function toolEnabled(name: string): boolean {
   const configured = process.env.NANOCLAW_MCP_TOOL_ALLOWLIST;
-  return !configured || configured.split(',').map((item) => item.trim()).includes(name);
+  return (
+    !configured ||
+    configured
+      .split(',')
+      .map((item) => item.trim())
+      .includes(name)
+  );
 }
 
 function destinationLabel(d: DestinationEntry): string {

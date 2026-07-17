@@ -83,7 +83,7 @@ describe('deliverAgentInbound', () => {
     }
   });
 
-  it('updates session routing when dynamic reply routing is requested', async () => {
+  it('updates session routing from every addressed inbound message', async () => {
     createAgentGroup({
       id: 'ag-xmpp',
       name: 'Spark',
@@ -101,7 +101,6 @@ describe('deliverAgentInbound', () => {
       name: 'Spark',
       is_group: 0,
       unknown_sender_policy: 'public',
-      reply_mode: 'latest-sender',
       created_at: new Date().toISOString(),
     });
 
@@ -132,7 +131,6 @@ describe('deliverAgentInbound', () => {
         trigger: 1,
       },
       wake: false,
-      updateReplyRouting: true,
     });
 
     const db = openInboundDb('ag-xmpp', 'sess-spark');

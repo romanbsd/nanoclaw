@@ -31,15 +31,16 @@ export interface DeliveryAddress {
   channelType: string;
   platformId: string;
   threadId: string | null;
-  /** XMPP recipient agent JID for multi-agent routing. */
+  /** Adapter instance used for delivery; defaults to channelType. */
   instance?: string;
 }
 
 /**
  * Full inbound event handed to the router.
  *
- * `channelType` + `platformId` + `threadId` identify which messaging group /
- * session receives the message. `replyTo`, when set, overrides where the
+ * `channelType` + (`conversationPlatformId` ?? `platformId`) + `threadId`
+ * identify which messaging group / session receives the message. `replyTo`,
+ * when set, overrides where the
  * agent's reply is delivered — used by the CLI admin transport when the
  * operator wants a message routed to one channel but replies echoed back to
  * their terminal. Agents cannot set `replyTo`; it is a router-layer concept
@@ -51,13 +52,11 @@ export interface InboundEvent {
    *  Absent (e.g. CLI onInboundEvent) means the default instance (= channelType). */
   instance?: string;
   /**
-   * Trusted adapter-side routing target. Used when a transport address maps
-   * directly to one provisioned agent inbox instead of a shared channel.
+   * Optional platform address used only to identify the conversation. This is
+   * useful when the inbound sender and receiving inbox are different
+   * addresses; replies still use `platformId` or the explicit `replyTo`.
    */
-  target?: {
-    agentGroupId: string;
-    messagingGroupId: string;
-  };
+  conversationPlatformId?: string;
   platformId: string;
   threadId: string | null;
   message: {

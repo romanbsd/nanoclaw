@@ -28,7 +28,6 @@ export function writeDestinations(agentGroupId: string, sessionId: string): void
     if (row.target_type === 'channel') {
       const mg = getMessagingGroup(row.target_id);
       if (!mg) continue;
-      if (mg.reply_mode === 'latest-sender') continue;
       resolved.push({
         name: row.local_name,
         display_name: mg.name ?? row.local_name,

@@ -29,7 +29,7 @@ describe('ensureXmppPeerDestination', () => {
     if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
   });
 
-  it('registers a human peer JID as a named destination and filters the self-inbox row', async () => {
+  it('registers a human peer JID as a named destination', async () => {
     createAgentGroup({
       id: 'ag-spark',
       name: 'Spark',
@@ -50,16 +50,8 @@ describe('ensureXmppPeerDestination', () => {
       name: 'Spark',
       is_group: 0,
       unknown_sender_policy: 'public',
-      reply_mode: 'latest-sender',
       created_at: new Date().toISOString(),
     });
-    getDb()
-      .prepare(
-        `INSERT INTO agent_destinations (agent_group_id, local_name, target_type, target_id, created_at)
-         VALUES ('ag-spark', 'spark', 'channel', 'mg-inbox', strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
-      )
-      .run();
-
     const session: Session = {
       id: 'sess-spark',
       agent_group_id: 'ag-spark',

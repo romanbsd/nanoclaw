@@ -24,7 +24,6 @@ import { getAgentGroup } from './db/agent-groups.js';
 import { recordDroppedMessage } from './db/dropped-messages.js';
 import {
   createMessagingGroup,
-  getMessagingGroup,
   getMessagingGroupAgents,
   getMessagingGroupWithAgentCount,
 } from './db/messaging-groups.js';
@@ -155,70 +154,6 @@ function safeParseContent(raw: string): { text?: string; sender?: string; sender
   }
 }
 
-/** Route a trusted adapter event directly to one already-provisioned agent inbox. */
-async function routeTargetedInbound(event: InboundEvent): Promise<boolean> {
-  if (!event.target) return false;
-
-  const agentGroup = getAgentGroup(event.target.agentGroupId);
-  const messagingGroup = getMessagingGroup(event.target.messagingGroupId);
-  if (!agentGroup || !messagingGroup) {
-    log.warn('Targeted inbound references missing routing state', { target: event.target });
-    return true;
-  }
-
-  const wiring = getMessagingGroupAgents(messagingGroup.id).find(
-    (candidate) => candidate.agent_group_id === agentGroup.id,
-  );
-  if (!wiring) {
-    log.warn('Targeted inbound agent is not wired to messaging group', {
-      target: event.target,
-    });
-    return true;
-  }
-
-  const userId = senderResolver ? senderResolver(event) : null;
-  const access = accessGate?.(event, userId, messagingGroup, agentGroup.id);
-  const scope = senderScopeGate?.(event, userId, messagingGroup, wiring);
-  const denialReason = access?.allowed === false ? access.reason : scope?.allowed === false ? scope.reason : undefined;
-  if (denialReason) {
-    recordDroppedMessage({
-      channel_type: event.channelType,
-      platform_id: event.platformId,
-      user_id: userId,
-      sender_name: safeParseContent(event.message.content).sender ?? null,
-      reason: denialReason,
-      messaging_group_id: messagingGroup.id,
-      agent_group_id: agentGroup.id,
-    });
-    return true;
-  }
-
-  const adapter = getChannelAdapter(event.instance ?? event.channelType);
-  const defaults = getChannelDefaults(
-    messagingGroup.instance ?? messagingGroup.channel_type,
-    messagingGroup.channel_type,
-  );
-  const threadsEnabled = resolveThreadPolicy(
-    wiring.threads ?? null,
-    defaults,
-    messagingGroup.is_group === 1,
-    adapter?.supportsThreads === true,
-  );
-  const effectiveThreadId = threadsEnabled ? event.threadId : null;
-
-  await deliverToAgent(
-    wiring,
-    agentGroup,
-    messagingGroup,
-    { ...event, message: { ...event.message, isMention: true } },
-    userId,
-    threadsEnabled,
-    effectiveThreadId,
-    true,
-  );
-  return true;
-}
-
 /**
  * Route an inbound message from a channel adapter to the correct session.
  * Creates messaging group + session if they don't exist yet.
@@ -231,8 +166,6 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
   for (const intercept of messageInterceptors) {
     if (await intercept(event)) return;
   }
-
-  if (await routeTargetedInbound(event)) return;
 
   // 0. Apply the adapter's thread policy. Non-threaded adapters (Telegram,
   //    WhatsApp, iMessage, email) collapse threads to the channel. Resolved
@@ -251,9 +184,10 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
   //    resolution, no log spam. Exact-on-instance: an unknown named
   //    instance falls through to auto-create rather than hijacking a
   //    sibling instance's row.
+  const conversationPlatformId = event.conversationPlatformId ?? event.platformId;
   const found = getMessagingGroupWithAgentCount(
     event.channelType,
-    event.platformId,
+    conversationPlatformId,
     event.instance ?? event.channelType,
   );
 
@@ -268,7 +202,7 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
     mg = {
       id: mgId,
       channel_type: event.channelType,
-      platform_id: event.platformId,
+      platform_id: conversationPlatformId,
       // Persist the receiving instance — without this, the first bot's row
       // would absorb every sibling instance's traffic.
       instance: event.instance ?? event.channelType,
@@ -290,7 +224,7 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
     log.info('Auto-created messaging group', {
       id: mgId,
       channelType: event.channelType,
-      platformId: event.platformId,
+      platformId: conversationPlatformId,
     });
     agentCount = 0;
   } else {
@@ -420,7 +354,7 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
         // Fire-and-forget — subscribe is platform-side bookkeeping and
         // shouldn't block message routing. Errors are logged inside the
         // adapter (or by the promise rejection handler below).
-        void adapter.subscribe(event.platformId, effectiveThreadId).catch((err) => {
+        void adapter.subscribe(conversationPlatformId, effectiveThreadId).catch((err) => {
           log.warn('adapter.subscribe failed', { channelType: event.channelType, threadId: effectiveThreadId, err });
         });
       }
@@ -582,12 +516,10 @@ async function deliverToAgent(
       trigger: wake ? 1 : 0,
     },
     wake,
-    updateReplyRouting: mg.reply_mode === 'latest-sender',
-    refreshDestinations: mg.reply_mode === 'latest-sender',
     typing: {
       channelType: event.channelType,
       platformId: event.platformId,
-      threadId: event.threadId,
+      threadId: effectiveThreadId,
       adapterInstance: mg.instance ?? event.channelType,
     },
   });

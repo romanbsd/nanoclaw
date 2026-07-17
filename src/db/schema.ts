@@ -34,8 +34,6 @@ CREATE TABLE messaging_groups (
   is_group              INTEGER DEFAULT 0,
   unknown_sender_policy TEXT NOT NULL DEFAULT 'strict',
                         -- 'strict' | 'request_approval' | 'public'
-  reply_mode            TEXT NOT NULL DEFAULT 'fixed',
-                        -- 'fixed' | 'latest-sender'
   created_at            TEXT NOT NULL,
   denied_at             TEXT,
   UNIQUE(channel_type, platform_id, instance)
@@ -131,7 +129,6 @@ CREATE TABLE pending_questions (
   session_id     TEXT NOT NULL REFERENCES sessions(id),
   message_out_id TEXT NOT NULL,
   platform_id    TEXT,
-  platform_key   TEXT,            -- adapter-normalized logical address
   channel_type   TEXT,
   thread_id      TEXT,
   title          TEXT NOT NULL,
@@ -179,6 +176,7 @@ CREATE TABLE IF NOT EXISTS messages_in (
   trigger        INTEGER NOT NULL DEFAULT 1,
                  -- 0 = accumulated context (don't wake), 1 = wake agent
   platform_id    TEXT,
+  platform_key   TEXT,            -- adapter-normalized logical address
   channel_type   TEXT,
   thread_id      TEXT,
   content        TEXT NOT NULL,
