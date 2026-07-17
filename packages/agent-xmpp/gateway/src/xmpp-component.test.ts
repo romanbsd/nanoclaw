@@ -253,4 +253,34 @@ describe('XmppComponentSession outbound IQ requests', () => {
     expect(states).toEqual(['connecting', 'online', 'offline', 'connecting', 'online']);
     await session.stop();
   });
+
+  it('handles a disconnect while opening without an unhandled rejection', async () => {
+    const first = createMockClient();
+    let resolveOpen!: () => void;
+    first.open.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    vi.mocked(component).mockReturnValue(first as unknown as ReturnType<typeof component>);
+    const unhandledRejection = vi.fn();
+    process.on('unhandledRejection', unhandledRejection);
+    const session = createComponentSession(config);
+
+    try {
+      const startPromise = session.start();
+      await vi.waitFor(() => expect(first.open).toHaveBeenCalledOnce());
+
+      first.handlers.disconnect?.();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(unhandledRejection).not.toHaveBeenCalled();
+      resolveOpen();
+      await startPromise;
+    } finally {
+      process.off('unhandledRejection', unhandledRejection);
+      await session.stop();
+    }
+  });
 });

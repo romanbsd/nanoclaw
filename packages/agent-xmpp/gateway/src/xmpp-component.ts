@@ -249,6 +249,10 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
       const onlinePromise = new Promise<void>((resolve, reject) => {
         onlineAttempt = { client, resolve, reject };
       });
+      // A disconnect can reject this while client.open() is still pending.
+      // Handle that timing window immediately; awaiting the original promise
+      // below still propagates the rejection.
+      void onlinePromise.catch(() => undefined);
       try {
         await client.open({ domain: config.componentJid });
         await onlinePromise;
