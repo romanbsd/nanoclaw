@@ -13,7 +13,6 @@ import { getDb, hasTable } from '../../db/connection.js';
 import {
   createMessagingGroup,
   createMessagingGroupAgent,
-  createOrchestratorAgent,
   deleteMessagingGroup,
   deleteMessagingGroupAgent,
   getAgentGroup,
@@ -21,15 +20,19 @@ import {
   getMessagingGroupAgentByPair,
   getMessagingGroupByPlatform,
   getMessagingGroupsByAgentGroup,
-  getOrchestratorAgent,
-  listOrchestratorAgents,
   updateContainerConfigJson,
   updateContainerConfigScalars,
 } from '../../db/index.js';
 import { normalizeName } from '../agent-to-agent/db/agent-destinations.js';
-import type { AgentGroup, OrchestratorAgent } from '../../types.js';
+import type { AgentGroup } from '../../types.js';
 import { createXmppAgentIdentity, getXmppAgentIdentity } from './identity.js';
 import { XmppAgentGatewayStore } from './store.js';
+import {
+  createOrchestratorAgent,
+  getOrchestratorAgent,
+  listOrchestratorAgents,
+  type OrchestratorAgent,
+} from './orchestrator-store.js';
 
 function generateId(prefix: string): string {
   return `${prefix}-${randomUUID()}`;

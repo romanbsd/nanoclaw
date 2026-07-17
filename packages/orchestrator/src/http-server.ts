@@ -1,12 +1,10 @@
 import Fastify from 'fastify';
 
 import { deleteNanoclawAgent } from './delete-agent.js';
-import {
-  provisionNanoclawAgent,
-  type ProvisionNanoclawAgentRequest,
-} from './provision-nanoclaw-agent.js';
+import { provisionNanoclawAgent, type ProvisionNanoclawAgentRequest } from './provision-nanoclaw-agent.js';
 import type { OpenfireClient } from './openfire-client.js';
 import type { NanoclawAgentHost } from './nanoclaw-host.js';
+import type { AgentXmppNamespaces } from '@agent-xmpp/protocol';
 
 export interface OrchestratorServerOptions {
   nanoclawHost: NanoclawAgentHost;
@@ -14,6 +12,7 @@ export interface OrchestratorServerOptions {
   host?: string;
   apiSecret?: string;
   openfireClient?: OpenfireClient;
+  protocolNamespaces?: AgentXmppNamespaces;
 }
 
 function checkAuth(authHeader: string | undefined, secret: string | undefined): boolean {
@@ -78,6 +77,7 @@ export async function createOrchestratorServer(options: OrchestratorServerOption
         host: options.nanoclawHost,
         openfireClient: options.openfireClient,
         baseDomain: req.body.tenantId,
+        protocolNamespaces: options.protocolNamespaces,
       });
       return reply.status(201).send({
         id: result.orchestratorId,

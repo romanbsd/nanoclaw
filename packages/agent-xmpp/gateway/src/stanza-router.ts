@@ -2,7 +2,7 @@
  * Central inbound stanza dispatch for the component. Routes by stanza kind and spec:
  *   presence            -> RFC 6121 §3 roster/probe handling (presence.ts)
  *   ask-question submit -> XEP-0004 Data Forms (data-form.ts)
- *   agent-task payloads -> gateway-private urn:businessos:agent-task:1 (task-stanza-codec.ts)
+ *   agent-task payloads -> configured gateway-private task namespace (task-stanza-codec.ts)
  *   XEP-0085/0184/0333  -> chat states & receipts are swallowed, not delivered (receipts.ts)
  *   message             -> normalized to AgentMessage (message.ts), then delivery-gated
  *
@@ -15,7 +15,7 @@
  */
 import type { Element } from '@xmpp/xml';
 
-import type { AgentMessage } from '@agent-xmpp/protocol';
+import { DEFAULT_PROTOCOL_NAMESPACES, type AgentMessage } from '@agent-xmpp/protocol';
 
 import { sendComposingForAgent } from './agent-send.js';
 import { bareJid } from './xep-plugins/jid.js';
@@ -28,13 +28,14 @@ import {
   type InboundDeliveryContext,
 } from './delivery.js';
 import type { GatewayRuntimeMailbox } from './runtime-mailbox.js';
-import {
-  isAgentJid,
-  resolveTargetAgentJid,
-  stanzaToAgentMessage,
-} from './xep-plugins/message.js';
+import { isAgentJid, resolveTargetAgentJid, stanzaToAgentMessage } from './xep-plugins/message.js';
 import { parseAskQuestionSubmit } from './xep-plugins/data-form.js';
-import { buildReceivedReceipt, isAckOrReceiptStanza, receivedReceiptId, requestsReceipt } from './xep-plugins/receipts.js';
+import {
+  buildReceivedReceipt,
+  isAckOrReceiptStanza,
+  receivedReceiptId,
+  requestsReceipt,
+} from './xep-plugins/receipts.js';
 import { parseTaskEvent, parseTaskInvocation } from './task-stanza-codec.js';
 import { presenceResponses, type VirtualAgentIdentity } from './xep-plugins/presence.js';
 
@@ -77,7 +78,8 @@ export class StanzaRouter {
     const agentBare = bareJid(agentJid);
     // C2S inbox receives agent self-sent stanzas (outbound loopback) — drop them.
     if (fromBare && agentBare && fromBare === agentBare) return;
-    const taskEvent = parseTaskEvent(stanza);
+    const namespaces = this.config.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES;
+    const taskEvent = parseTaskEvent(stanza, namespaces);
     if (taskEvent) {
       await this.mailbox.deliverTaskEvent(taskEvent);
       return;
@@ -96,7 +98,7 @@ export class StanzaRouter {
       return;
     }
 
-    const task = parseTaskInvocation(stanza);
+    const task = parseTaskInvocation(stanza, namespaces);
     if (task) {
       await this.mailbox.deliverTaskInvocation(task);
       return;
@@ -145,5 +147,4 @@ export class StanzaRouter {
       });
     }
   }
-
 }

@@ -276,7 +276,7 @@ type XmppSourceMetadata = {
     "to": "researcher@agents.example",
     "threadId": "task_01JZ9Y",
     "kind": "task",
-    "contentType": "application/vnd.businessos.agent-task+json",
+    "contentType": "application/vnd.solstice.agent-task+json",
     "body": {
       "task": "Summarize XEP-0363 and explain how file upload should map to agent artifacts.",
       "depth": "architecture",
@@ -339,7 +339,7 @@ type XmppSourceMetadata = {
     "to": "analyst@agents.example",
     "threadId": "case_456",
     "kind": "file",
-    "contentType": "application/vnd.businessos.file-message+json",
+    "contentType": "application/vnd.solstice.file-message+json",
     "body": {
       "note": "Please analyze this report."
     },
@@ -733,10 +733,10 @@ A structured task should be encoded as an ordinary XMPP message with human-reada
   <body>Task: Summarize XEP-0363 and explain artifact upload.</body>
 
   <payload xmlns="urn:xmpp:json-msg:0"
-           datatype="application/vnd.businessos.agent-task+json">
+           datatype="application/vnd.solstice.agent-task+json">
     {
       "kind": "task",
-      "contentType": "application/vnd.businessos.agent-task+json",
+      "contentType": "application/vnd.solstice.agent-task+json",
       "body": {
         "task": "Summarize XEP-0363 and explain artifact upload.",
         "depth": "architecture"

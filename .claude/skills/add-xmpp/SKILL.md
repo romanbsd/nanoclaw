@@ -25,6 +25,9 @@ Copy the plugin-owned files from the XMPP channel registry branch, append the ch
 pnpm install
 pnpm run build
 pnpm exec vitest run packages/agent-xmpp/gateway/src src/modules/xmpp-agent-gateway
+pnpm --filter @agent-xmpp/protocol test
+pnpm --filter @agent-xmpp/gateway test
+pnpm --filter @agent-xmpp/integration e2e:embedded
 ```
 
 ## Configure
@@ -37,6 +40,9 @@ XMPP_AGENT_DOMAIN=agents.example
 XMPP_COMPONENT_SERVICE=xmpp://127.0.0.1:5275
 XMPP_COMPONENT_SECRET=<openfire-component-secret>
 XMPP_DEFAULT_AGENT_JID=assistant@agents.example
+# Optional protocol identity overrides (defaults shown):
+AGENT_XMPP_NAMESPACE_ROOT=urn:solstice
+AGENT_XMPP_MEDIA_VENDOR=solstice
 ```
 
 No gateway HTTP port, webhook secret, separate gateway service, or per-agent MCP server is used.
@@ -59,6 +65,18 @@ launchctl kickstart -k gui/$(id -u)/com.nanoclaw
 - `agents.discover_endpoints` returns complete MCP endpoint descriptors.
 - `agents.call_tool` creates a durable task and wakes the target through `inbound.db`.
 - `task.complete` returns the schema-validated result to the caller through `inbound.db`.
+
+## Rapid-MLX demo
+
+Apply `/add-opencode`, rebuild the agent image, then run `pnpm run demo:xmpp-agents`.
+The acceptance flow verifies the selected Rapid-MLX model, provisions Jane and
+Mike with `provider=opencode`, and requires a real Jane → Mike → Jane durable
+task round-trip before reporting success.
+
+Gemma 4 remote-agent calls require Rapid-MLX v0.10.12 or newer. Earlier
+versions use a non-balanced parser that truncates the nested `arguments`
+object in `agents.call_tool`; see
+[Rapid-MLX PR #1102](https://github.com/raullenchai/Rapid-MLX/pull/1102).
 
 ## Remove
 

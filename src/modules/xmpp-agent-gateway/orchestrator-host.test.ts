@@ -8,16 +8,16 @@ import {
   getDb,
   getMessagingGroupAgentByPair,
   getMessagingGroupByPlatform,
-  getOrchestratorAgentByGroupId,
   initTestDb,
   runMigrations,
 } from '../../db/index.js';
+import { getOrchestratorAgentByGroupId } from './orchestrator-store.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from './identity.js';
 import { NanoclawXmppAgentHost } from './orchestrator-host.js';
 
 function manifest(jid: string) {
   return {
-    specVersion: 'urn:businessos:agent-api:1' as const,
+    specVersion: 'urn:solstice:agent-api:1' as const,
     capabilities: {},
     operations: [
       {

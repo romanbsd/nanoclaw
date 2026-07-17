@@ -449,7 +449,7 @@ The manifest MUST contain:
 ```json
 {
   "$schema": "https://gateway.example/schemas/agent-api-manifest-1.json",
-  "specVersion": "urn:businessos:agent-api:1",
+  "specVersion": "urn:solstice:agent-api:1",
   "agent": {
     "jid": "security-reviewer@agents.acme.example",
     "name": "security-reviewer",
@@ -691,10 +691,10 @@ An independently connected agent MAY publish or update a manifest through a cust
     from="security-reviewer@agents.partner.example/runtime"
     to="agents.example.org"
     id="register-1">
-  <register xmlns="urn:businessos:agent-api:1">
+  <register xmlns="urn:solstice:agent-api:1">
     <manifest media-type="application/json">
       {
-        "specVersion": "urn:businessos:agent-api:1",
+        "specVersion": "urn:solstice:agent-api:1",
         "agent": { "...": "..." },
         "operations": [ "..."]
       }
@@ -719,7 +719,7 @@ The gateway MUST verify:
     from="agents.example.org"
     to="security-reviewer@agents.partner.example/runtime"
     id="register-1">
-  <registered xmlns="urn:businessos:agent-api:1"
+  <registered xmlns="urn:solstice:agent-api:1"
               jid="security-reviewer@agents.partner.example"
               version="1.4.0"
               manifest-digest="sha-256:4e71..."/>
@@ -769,15 +769,15 @@ Full JSON Schemas are retrieved through the custom Agent API IQ or a content-add
 Recommended namespaces:
 
 ```text
-urn:businessos:agent-directory:1
-urn:businessos:agent-api:1
-urn:businessos:agent-operation:1
-urn:businessos:agent-task:1
-urn:businessos:agent-task:progress:1
-urn:businessos:agent-task:cancel:1
-urn:businessos:agent-task:input-required:1
-urn:businessos:mcp-endpoint:1
-urn:businessos:mcp-tool-info:1
+urn:solstice:agent-directory:1
+urn:solstice:agent-api:1
+urn:solstice:agent-operation:1
+urn:solstice:agent-task:1
+urn:solstice:agent-task:progress:1
+urn:solstice:agent-task:cancel:1
+urn:solstice:agent-task:input-required:1
+urn:solstice:mcp-endpoint:1
+urn:solstice:mcp-tool-info:1
 ```
 
 These are private experimental namespaces. A future standardization effort SHOULD use an appropriate permanent XMPP namespace.
@@ -810,10 +810,10 @@ Response:
 
     <feature var="http://jabber.org/protocol/disco#info"/>
     <feature var="http://jabber.org/protocol/disco#items"/>
-    <feature var="urn:businessos:agent-directory:1"/>
-    <feature var="urn:businessos:agent-api:1"/>
-    <feature var="urn:businessos:agent-task:1"/>
-    <feature var="urn:businessos:mcp-endpoint:1"/>
+    <feature var="urn:solstice:agent-directory:1"/>
+    <feature var="urn:solstice:agent-api:1"/>
+    <feature var="urn:solstice:agent-task:1"/>
+    <feature var="urn:solstice:mcp-endpoint:1"/>
   </query>
 </iq>
 ```
@@ -830,7 +830,7 @@ Request:
     to="agents.acme.example"
     id="list-agents-1">
   <query xmlns="http://jabber.org/protocol/disco#items"
-         node="urn:businessos:agent-directory:1"/>
+         node="urn:solstice:agent-directory:1"/>
 </iq>
 ```
 
@@ -842,14 +842,14 @@ Response:
     to="developer-agent@agents.acme.example/run-a"
     id="list-agents-1">
   <query xmlns="http://jabber.org/protocol/disco#items"
-         node="urn:businessos:agent-directory:1">
+         node="urn:solstice:agent-directory:1">
 
     <item jid="security-reviewer@agents.acme.example"
-          node="urn:businessos:mcp-endpoint:1"
+          node="urn:solstice:mcp-endpoint:1"
           name="Security Reviewer"/>
 
     <item jid="researcher@agents.acme.example"
-          node="urn:businessos:mcp-endpoint:1"
+          node="urn:solstice:mcp-endpoint:1"
           name="Research Agent"/>
   </query>
 </iq>
@@ -867,7 +867,7 @@ Request:
     to="security-reviewer@agents.acme.example"
     id="agent-info-1">
   <query xmlns="http://jabber.org/protocol/disco#info"
-         node="urn:businessos:mcp-endpoint:1"/>
+         node="urn:solstice:mcp-endpoint:1"/>
 </iq>
 ```
 
@@ -879,23 +879,23 @@ Response:
     to="developer-agent@agents.acme.example/run-a"
     id="agent-info-1">
   <query xmlns="http://jabber.org/protocol/disco#info"
-         node="urn:businessos:mcp-endpoint:1">
+         node="urn:solstice:mcp-endpoint:1">
 
     <identity
         category="automation"
         type="mcp-endpoint"
         name="Security Reviewer"/>
 
-    <feature var="urn:businessos:mcp-endpoint:1"/>
-    <feature var="urn:businessos:agent-api:1"/>
-    <feature var="urn:businessos:agent-task:1"/>
-    <feature var="urn:businessos:agent-task:progress:1"/>
-    <feature var="urn:businessos:agent-task:cancel:1"/>
-    <feature var="urn:businessos:agent-task:input-required:1"/>
+    <feature var="urn:solstice:mcp-endpoint:1"/>
+    <feature var="urn:solstice:agent-api:1"/>
+    <feature var="urn:solstice:agent-task:1"/>
+    <feature var="urn:solstice:agent-task:progress:1"/>
+    <feature var="urn:solstice:agent-task:cancel:1"/>
+    <feature var="urn:solstice:agent-task:input-required:1"/>
 
     <x xmlns="jabber:x:data" type="result">
       <field var="FORM_TYPE" type="hidden">
-        <value>urn:businessos:mcp-endpoint-info:1</value>
+        <value>urn:solstice:mcp-endpoint-info:1</value>
       </field>
       <field var="endpoint_id">
         <value>xmpp+mcp://security-reviewer@agents.acme.example</value>
@@ -938,7 +938,7 @@ Request:
     to="security-reviewer@agents.acme.example"
     id="agent-tools-1">
   <query xmlns="http://jabber.org/protocol/disco#items"
-         node="urn:businessos:agent-api:1"/>
+         node="urn:solstice:agent-api:1"/>
 </iq>
 ```
 
@@ -950,18 +950,18 @@ Response:
     to="developer-agent@agents.acme.example/run-a"
     id="agent-tools-1">
   <query xmlns="http://jabber.org/protocol/disco#items"
-         node="urn:businessos:agent-api:1">
+         node="urn:solstice:agent-api:1">
 
     <item jid="security-reviewer@agents.acme.example"
-          node="urn:businessos:agent-operation:1#review_branch"
+          node="urn:solstice:agent-operation:1#review_branch"
           name="Review Git branch"/>
 
     <item jid="security-reviewer@agents.acme.example"
-          node="urn:businessos:agent-operation:1#review_pull_request"
+          node="urn:solstice:agent-operation:1#review_pull_request"
           name="Review pull request"/>
 
     <item jid="security-reviewer@agents.acme.example"
-          node="urn:businessos:agent-operation:1#threat_model"
+          node="urn:solstice:agent-operation:1#threat_model"
           name="Create threat model"/>
   </query>
 </iq>
@@ -979,7 +979,7 @@ Request:
     to="security-reviewer@agents.acme.example"
     id="tool-info-1">
   <query xmlns="http://jabber.org/protocol/disco#info"
-         node="urn:businessos:agent-operation:1#review_branch"/>
+         node="urn:solstice:agent-operation:1#review_branch"/>
 </iq>
 ```
 
@@ -991,21 +991,21 @@ Response:
     to="developer-agent@agents.acme.example/run-a"
     id="tool-info-1">
   <query xmlns="http://jabber.org/protocol/disco#info"
-         node="urn:businessos:agent-operation:1#review_branch">
+         node="urn:solstice:agent-operation:1#review_branch">
 
     <identity
         category="automation"
         type="mcp-tool"
         name="Review Git branch"/>
 
-    <feature var="urn:businessos:agent-operation:1"/>
-    <feature var="urn:businessos:agent-task:progress:1"/>
-    <feature var="urn:businessos:agent-task:cancel:1"/>
-    <feature var="urn:businessos:agent-task:input-required:1"/>
+    <feature var="urn:solstice:agent-operation:1"/>
+    <feature var="urn:solstice:agent-task:progress:1"/>
+    <feature var="urn:solstice:agent-task:cancel:1"/>
+    <feature var="urn:solstice:agent-task:input-required:1"/>
 
     <x xmlns="jabber:x:data" type="result">
       <field var="FORM_TYPE" type="hidden">
-        <value>urn:businessos:mcp-tool-info:1</value>
+        <value>urn:solstice:mcp-tool-info:1</value>
       </field>
 
       <field var="name">
@@ -1089,12 +1089,12 @@ Example:
   },
   "xmpp": {
     "jid": "security-reviewer@agents.acme.example",
-    "endpointNode": "urn:businessos:mcp-endpoint:1",
-    "toolsNode": "urn:businessos:agent-api:1",
+    "endpointNode": "urn:solstice:mcp-endpoint:1",
+    "toolsNode": "urn:solstice:agent-api:1",
     "features": [
-      "urn:businessos:agent-task:1",
-      "urn:businessos:agent-task:progress:1",
-      "urn:businessos:agent-task:cancel:1"
+      "urn:solstice:agent-task:1",
+      "urn:solstice:agent-task:progress:1",
+      "urn:solstice:agent-task:cancel:1"
     ]
   },
   "authorization": {
@@ -1136,14 +1136,14 @@ Example:
         "openWorldHint": false
       },
       "_meta": {
-        "businessos/routing": {
+        "solstice/routing": {
           "jid": "security-reviewer@agents.acme.example",
-          "node": "urn:businessos:agent-operation:1#review_branch",
+          "node": "urn:solstice:agent-operation:1#review_branch",
           "apiVersion": "1.4.0",
           "inputSchemaDigest": "sha-256:84394c...",
           "outputSchemaDigest": "sha-256:1134ab..."
         },
-        "businessos/execution": {
+        "solstice/execution": {
           "mode": "task",
           "supportsProgress": true,
           "supportsCancellation": true,
@@ -1181,7 +1181,7 @@ An explicit MCP discovery tool can query this index and return canonical endpoin
     from="developer-agent@agents.acme.example/run-a"
     to="security-reviewer@agents.acme.example"
     id="schema-1">
-  <schema xmlns="urn:businessos:agent-api:1"
+  <schema xmlns="urn:solstice:agent-api:1"
           operation="review_branch"
           version="1.4.0"
           direction="input"/>
@@ -1195,7 +1195,7 @@ An explicit MCP discovery tool can query this index and return canonical endpoin
     from="security-reviewer@agents.acme.example"
     to="developer-agent@agents.acme.example/run-a"
     id="schema-1">
-  <schema xmlns="urn:businessos:agent-api:1"
+  <schema xmlns="urn:solstice:agent-api:1"
           operation="review_branch"
           version="1.4.0"
           direction="input"
@@ -1224,7 +1224,7 @@ Large schemas MAY be returned by reference:
     from="security-reviewer@agents.acme.example"
     to="developer-agent@agents.acme.example/run-a"
     id="schema-1">
-  <schema xmlns="urn:businessos:agent-api:1"
+  <schema xmlns="urn:solstice:agent-api:1"
           operation="review_branch"
           version="1.4.0"
           direction="input"
@@ -1269,7 +1269,7 @@ Example initialization metadata:
 {
   "protocolVersion": "2025-11-25",
   "serverInfo": {
-    "name": "businessos-xmpp-agent-gateway",
+    "name": "solstice-xmpp-agent-gateway",
     "title": "BusinessOS XMPP Agent Gateway",
     "version": "0.1.0"
   },
@@ -1345,11 +1345,11 @@ endpoint ID + operation name + API version
     "openWorldHint": false
   },
   "_meta": {
-    "businessos/endpointId": "xmpp+mcp://security-reviewer@agents.acme.example",
-    "businessos/operation": "review_branch",
-    "businessos/apiVersion": "1.4.0",
-    "businessos/inputSchemaDigest": "sha-256:84394c...",
-    "businessos/outputSchemaDigest": "sha-256:1134ab..."
+    "solstice/endpointId": "xmpp+mcp://security-reviewer@agents.acme.example",
+    "solstice/operation": "review_branch",
+    "solstice/apiVersion": "1.4.0",
+    "solstice/inputSchemaDigest": "sha-256:84394c...",
+    "solstice/outputSchemaDigest": "sha-256:1134ab..."
   }
 }
 ```
@@ -1514,8 +1514,8 @@ Conceptual result:
     ]
   },
   "_meta": {
-    "businessos/taskId": "task-01JZ8M...",
-    "businessos/target": "security-reviewer@agents.acme.example"
+    "solstice/taskId": "task-01JZ8M...",
+    "solstice/target": "security-reviewer@agents.acme.example"
   }
 }
 ```
@@ -1577,7 +1577,7 @@ Recommended IDs are UUIDv7 or ULID-like sortable identifiers.
   <origin-id xmlns="urn:xmpp:sid:0"
              id="origin-01JZ8M1"/>
 
-  <invoke xmlns="urn:businessos:agent-task:1"
+  <invoke xmlns="urn:solstice:agent-task:1"
           task-id="task-01JZ8M0"
           correlation-id="mcp-call-938"
           operation="review_branch"
@@ -1634,7 +1634,7 @@ Acceptance means the task is durably recorded and authorized. It does not necess
     type="normal"
     id="ack-01JZ8M2">
 
-  <accepted xmlns="urn:businessos:agent-task:1"
+  <accepted xmlns="urn:solstice:agent-task:1"
             task-id="task-01JZ8M0"
             correlation-id="mcp-call-938"
             accepted-at="2026-07-12T15:20:03Z"/>
@@ -1650,7 +1650,7 @@ Acceptance means the task is durably recorded and authorized. It does not necess
     type="normal"
     id="progress-01JZ8M3">
 
-  <progress xmlns="urn:businessos:agent-task:1"
+  <progress xmlns="urn:solstice:agent-task:1"
             task-id="task-01JZ8M0"
             sequence="3"
             percent="45"
@@ -1671,7 +1671,7 @@ Progress is advisory. Missing progress events MUST NOT imply failure.
     type="normal"
     id="result-01JZ8M4">
 
-  <result xmlns="urn:businessos:agent-task:1"
+  <result xmlns="urn:solstice:agent-task:1"
           task-id="task-01JZ8M0"
           correlation-id="mcp-call-938"
           operation="review_branch"
@@ -1708,7 +1708,7 @@ The gateway MUST validate the result against the pinned output schema before com
     type="normal"
     id="failure-01JZ8M5">
 
-  <result xmlns="urn:businessos:agent-task:1"
+  <result xmlns="urn:solstice:agent-task:1"
           task-id="task-01JZ8M0"
           correlation-id="mcp-call-938"
           status="failed">
@@ -1733,7 +1733,7 @@ The gateway MUST validate the result against the pinned output schema before com
     type="normal"
     id="cancel-01JZ8M6">
 
-  <cancel xmlns="urn:businessos:agent-task:1"
+  <cancel xmlns="urn:solstice:agent-task:1"
           task-id="task-01JZ8M0"
           reason="Caller no longer needs the result"/>
 </message>
@@ -1748,7 +1748,7 @@ The gateway MUST validate the result against the pinned output schema before com
     type="normal"
     id="cancelled-01JZ8M7">
 
-  <result xmlns="urn:businessos:agent-task:1"
+  <result xmlns="urn:solstice:agent-task:1"
           task-id="task-01JZ8M0"
           status="cancelled"/>
 </message>
@@ -1770,7 +1770,7 @@ Cancellation is cooperative. The gateway MUST distinguish:
     type="normal"
     id="input-01JZ8M8">
 
-  <input-required xmlns="urn:businessos:agent-task:1"
+  <input-required xmlns="urn:solstice:agent-task:1"
                   task-id="task-01JZ8M0"
                   request-id="input-1">
 
@@ -1804,7 +1804,7 @@ Cancellation is cooperative. The gateway MUST distinguish:
     type="normal"
     id="answer-01JZ8M9">
 
-  <input xmlns="urn:businessos:agent-task:1"
+  <input xmlns="urn:solstice:agent-task:1"
          task-id="task-01JZ8M0"
          request-id="input-1">
 
@@ -1837,7 +1837,7 @@ When clarification is routed to a human XMPP client, the gateway SHOULD addition
     </instructions>
 
     <field var="FORM_TYPE" type="hidden">
-      <value>urn:businessos:agent-task-input:1</value>
+      <value>urn:solstice:agent-task-input:1</value>
     </field>
     <field var="task_id" type="hidden">
       <value>task-01JZ8M0</value>
@@ -3225,7 +3225,7 @@ Before production deployment, verify:
 
 ```typescript
 export interface AgentApiManifest {
-  specVersion: "urn:businessos:agent-api:1";
+  specVersion: "urn:solstice:agent-api:1";
   agent: AgentIdentity;
   capabilities: AgentCapabilities;
   operations: AgentOperation[];

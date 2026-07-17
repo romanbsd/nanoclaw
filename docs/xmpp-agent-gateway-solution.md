@@ -400,9 +400,9 @@ The implemented queries are:
 | Target and query                                                 | Result                                                                                       |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Component `disco#info`                                           | Gateway identity and supported discovery/task namespaces                                     |
-| Component `disco#items`, node `urn:businessos:agent-directory:1` | Tenant-visible logical-agent JIDs                                                            |
-| Agent `disco#info`, node `urn:businessos:mcp-endpoint:1`         | Canonical endpoint ID, title, version, manifest digest, availability, and cold-start support |
-| Agent `disco#items`, node `urn:businessos:agent-api:1`           | Operation nodes                                                                              |
+| Component `disco#items`, node `urn:solstice:agent-directory:1` | Tenant-visible logical-agent JIDs                                                            |
+| Agent `disco#info`, node `urn:solstice:mcp-endpoint:1`         | Canonical endpoint ID, title, version, manifest digest, availability, and cold-start support |
+| Agent `disco#items`, node `urn:solstice:agent-api:1`           | Operation nodes                                                                              |
 | Agent operation `disco#info`                                     | Name, description, version, schema digests, and MCP annotations                              |
 | Agent `<schema/>` query                                          | Input or output JSON Schema and its digest                                                   |
 
@@ -412,7 +412,7 @@ The canonical endpoint form is:
 xmpp+mcp://<agent-bare-jid>
 ```
 
-The `urn:businessos:*` nodes are project extension namespaces carried over standard XMPP discovery; they are not registered XSF protocols.
+The `urn:solstice:*` nodes are project extension namespaces carried over standard XMPP discovery; they are not registered XSF protocols.
 
 Discovery is tenant filtered. IQ discovery is handled entirely by the host and does not write an inbound row or wake an agent container.
 
@@ -515,7 +515,7 @@ local caller -> outbound.db -> task store -> XMPP task stanza -> remote gateway/
 remote events -> XMPP event stanza -> local task store -> caller inbound.db
 ```
 
-Progress, input requests, completion, failure, and cancellation are task-event stanzas. The custom task payload uses `urn:businessos:agent-task:1`. Task messages include a stable origin identifier following [XEP-0359: Unique and Stable Stanza IDs](https://xmpp.org/extensions/xep-0359.html) and request a delivery receipt using XEP-0184.
+Progress, input requests, completion, failure, and cancellation are task-event stanzas. The custom task payload uses `urn:solstice:agent-task:1`. Task messages include a stable origin identifier following [XEP-0359: Unique and Stable Stanza IDs](https://xmpp.org/extensions/xep-0359.html) and request a delivery receipt using XEP-0184.
 
 ### 9.6 Remote XMPP caller to local target
 
@@ -644,11 +644,11 @@ The gateway validates structured arguments before delivery and structured result
 Project-specific semantics use these extension namespaces:
 
 ```text
-urn:businessos:agent-directory:1
-urn:businessos:agent-api:1
-urn:businessos:agent-operation:1
-urn:businessos:mcp-endpoint:1
-urn:businessos:agent-task:1
+urn:solstice:agent-directory:1
+urn:solstice:agent-api:1
+urn:solstice:agent-operation:1
+urn:solstice:mcp-endpoint:1
+urn:solstice:agent-task:1
 ```
 
 These namespaces define the agent directory, MCP projection, schemas, and durable task wire format. Standard XMPP discovery and stanza routing carry them, but the payload semantics are specific to this implementation.
@@ -659,7 +659,7 @@ The following are deliberate current boundaries rather than hidden claims of com
 
 1. **One component process, no gateway HA.** Multiple logical agents share one host connection. Active/active component failover and distributed task-store coordination are not implemented.
 2. **Session DB is the only runtime transport.** Channel and task ingress share the same canonical delivery function; no alternate transport registry is shipped.
-3. **Custom task protocol.** Remote method calls use the `urn:businessos:agent-task:1` extension, not a standardized XMPP RPC XEP.
+3. **Custom task protocol.** Remote method calls use the `urn:solstice:agent-task:1` extension, not a standardized XMPP RPC XEP.
 4. **Small JSON Schema validator.** It covers the manifest shapes used here and does not implement the complete JSON Schema specification or external references.
 5. **Fail-closed authorization placeholders.** Tenant checks and sender roles are enforced, but interactive approvals and a remote permission-grant system are not connected.
 6. **Discovery availability versus XMPP presence.** Discovery reports the persisted `dormant` value and cold-start support because containers are demand started. XMPP roster presence is independently synthesized as available by the gateway for registered virtual agents; it describes reachability through the gateway, not a continuously running container.
@@ -713,7 +713,7 @@ For an operator-facing local demonstration, `pnpm run demo:xmpp-agents` starts O
 
 The demo disables Rapid-MLX prefix caching. Jane and Mike have different large system prompts, and retaining the first agent's KV cache can leave insufficient Metal headroom to admit the second request even though the 12B model itself fits in unified memory.
 
-Rapid-MLX 0.10.9 has a Gemma 4 tool-parser defect that affects the nested `arguments` object used by `agents.call_tool`: its non-balanced tool-call matcher stops at the first nested `}`, which truncates the call before sibling fields and can leak an internal `__Q0__` placeholder. The fix is published as [Rapid-MLX PR #1102](https://github.com/raullenchai/Rapid-MLX/pull/1102). NanoClaw keeps the correct structured Agent API instead of adding a provider-specific flattened argument format.
+Rapid-MLX versions before v0.10.12 have a Gemma 4 tool-parser defect that affects the nested `arguments` object used by `agents.call_tool`: the non-balanced matcher stops at the first nested `}`, which truncates the call before sibling fields. The model may appear to select `agents.call_tool`, but NanoClaw cannot create the target task because its arguments are malformed. The fix was merged in [Rapid-MLX PR #1102](https://github.com/raullenchai/Rapid-MLX/pull/1102) and is scheduled for v0.10.12. NanoClaw keeps the correct structured Agent API instead of adding a provider-specific flattened argument format.
 
 One cold-start limitation remains in the local harness: on a newly created Openfire volume, the admin bootstrap can confirm the XEP-0114 default secret while the component socket accepts TCP but does not answer the initial stream header. Reusing a previously initialized volume worked, but repeated clean-volume verification reproduced the silent handshake. Until that Openfire bootstrap race is fixed, a completely fresh `demo:xmpp-agents` run is not considered verified even though the standalone embedded Openfire E2E suite passes.
 

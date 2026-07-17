@@ -4,8 +4,13 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import assert from 'node:assert/strict';
+
+import Database from 'better-sqlite3';
 
 import { getDefaultContainerImage } from '../../../src/install-slug.js';
+import '../../../src/providers/index.js';
+import { listProviderContainerConfigNames } from '../../../src/providers/provider-container-registry.js';
 import { startOpenfireOnly, stopOpenfireOnly, type E2eStackConfig, REPO_ROOT } from './e2e-stack.js';
 import { XmppSession } from './xmpp-session.js';
 
@@ -46,7 +51,9 @@ const AGENTS: DemoAgent[] = [
     id: 'mike',
     name: 'Mike',
     instructions:
-      'You are Mike, an upbeat, direct, and lightly witty assistant. Prefer short replies and use at most one emoji.',
+      'You are Mike, an upbeat, direct, and lightly witty assistant. Prefer short replies and use at most one emoji. ' +
+      'When an agent-task asks you to run conversation.respond, do not discover or call other agents. Read Task arguments.message, ' +
+      'then call task.complete with the supplied taskId and result {"response":"MIKE_REMOTE_OK"} when that exact marker is requested.',
   },
 ];
 
@@ -106,6 +113,7 @@ async function urlIsReady(url: string): Promise<boolean> {
 
 async function ensureRapidMlx(): Promise<void> {
   if (await urlIsReady(`${RAPID_MLX_URL}/v1/models`)) {
+    await assertRapidMlxModel();
     log(`reusing Rapid-MLX at ${RAPID_MLX_URL}`);
     return;
   }
@@ -139,6 +147,21 @@ async function ensureRapidMlx(): Promise<void> {
     '--disable-prefix-cache',
   ]);
   await waitFor('Rapid-MLX', () => urlIsReady(`${RAPID_MLX_URL}/v1/models`), 10 * 60_000);
+  await assertRapidMlxModel();
+}
+
+async function assertRapidMlxModel(): Promise<void> {
+  const response = await fetch(`${RAPID_MLX_URL}/v1/models`);
+  if (!response.ok) throw new Error(`Rapid-MLX model discovery failed: ${response.status}`);
+  const payload = (await response.json()) as { data?: Array<{ id?: string }> };
+  const ids = (payload.data ?? []).map((model) => model.id ?? '').filter(Boolean);
+  const expected = [RAPID_MLX_MODEL, RAPID_MLX_MODEL_ID];
+  assert.ok(
+    ids.some((id) =>
+      expected.some((candidate) => id === candidate || id.endsWith(candidate) || candidate.endsWith(id)),
+    ),
+    `Rapid-MLX does not advertise the selected model (${expected.join(' / ')}); found: ${ids.join(', ')}`,
+  );
 }
 
 async function run(command: string, args: string[], env = process.env): Promise<void> {
@@ -164,12 +187,9 @@ async function output(command: string, args: string[]): Promise<string> {
 }
 
 async function stopDemoContainers(): Promise<void> {
-  const containerIds = await output('docker', [
-    'ps',
-    '-q',
-    '--filter',
-    'label=nanoclaw-install=xmpp-demo',
-  ]).catch(() => '');
+  const containerIds = await output('docker', ['ps', '-q', '--filter', 'label=nanoclaw-install=xmpp-demo']).catch(
+    () => '',
+  );
   if (containerIds) await run('docker', ['stop', ...containerIds.split(/\s+/)]).catch(() => undefined);
 }
 
@@ -309,16 +329,70 @@ async function waitForAgentReply(client: XmppSession, agent: ProvisionedAgent): 
   throw new Error(`Timed out waiting for a successful reply from ${agent.name}`);
 }
 
-async function subscribeToAgent(client: XmppSession, agent: ProvisionedAgent): Promise<void> {
-  const accepted = client.waitForStanza((stanza) =>
-    stanza.is('presence') &&
-    stanza.attrs.type === 'subscribed' &&
-    String(stanza.attrs.from || '').split('/')[0] === agent.jid,
+async function verifyJaneMikeJane(client: XmppSession, jane: ProvisionedAgent, mike: ProvisionedAgent): Promise<void> {
+  const finalMarker = 'JANE_FINAL: MIKE_REMOTE_OK';
+  const pending = client.waitForStanza((stanza) => {
+    if (!stanza.is('message')) return false;
+    const from = String(stanza.attrs.from || '').split('/')[0];
+    return from === jane.jid && Boolean(stanza.getChildText('body')?.trim());
+  }, 10 * 60_000);
+  await client.sendChat(
+    jane.jid,
+    `Use agents.discover_endpoints and agents.call_tool to ask Mike (${mike.jid}) to return exactly MIKE_REMOTE_OK. ` +
+      `Wait for his remote tool result, then reply exactly ${finalMarker}.`,
   );
-  const available = client.waitForStanza((stanza) =>
-    stanza.is('presence') &&
-    !stanza.attrs.type &&
-    String(stanza.attrs.from || '').split('/')[0] === agent.jid,
+  const finalReply = (await pending).getChildText('body')?.trim() ?? '';
+  assert.equal(finalReply, finalMarker, `Jane did not return the remote tool result: ${finalReply}`);
+
+  const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
+  try {
+    const session = db
+      .prepare(`SELECT id FROM sessions WHERE agent_group_id = ? ORDER BY created_at DESC LIMIT 1`)
+      .get(mike.agentGroupId) as { id: string } | undefined;
+    assert.ok(session, 'Mike session was not created');
+
+    const inbound = new Database(
+      path.join(DATA_DIR, 'v2-sessions', mike.agentGroupId, session.id, 'inbound.db'),
+      { readonly: true },
+    );
+    try {
+      const remoteRequest = inbound
+        .prepare(`SELECT id FROM messages_in WHERE content LIKE ? ORDER BY seq DESC LIMIT 1`)
+        .get('%MIKE_REMOTE_OK%');
+      assert.ok(remoteRequest, 'Mike did not receive Jane\'s remote tool request');
+    } finally {
+      inbound.close();
+    }
+  } finally {
+    db.close();
+  }
+  log(`verified Jane → Mike → Jane remote tool round-trip: ${finalReply}`);
+}
+
+function verifyProvisionedRuntimeConfig(): void {
+  const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
+  try {
+    for (const agent of provisioned) {
+      const config = db
+        .prepare('SELECT provider, model FROM container_configs WHERE agent_group_id = ?')
+        .get(agent.agentGroupId) as { provider: string | null; model: string | null } | undefined;
+      assert.deepEqual(config, { provider: 'opencode', model: CONTAINER_MODEL });
+    }
+  } finally {
+    db.close();
+  }
+}
+
+async function subscribeToAgent(client: XmppSession, agent: ProvisionedAgent): Promise<void> {
+  const accepted = client.waitForStanza(
+    (stanza) =>
+      stanza.is('presence') &&
+      stanza.attrs.type === 'subscribed' &&
+      String(stanza.attrs.from || '').split('/')[0] === agent.jid,
+  );
+  const available = client.waitForStanza(
+    (stanza) =>
+      stanza.is('presence') && !stanza.attrs.type && String(stanza.attrs.from || '').split('/')[0] === agent.jid,
   );
   await client.subscribe(agent.jid);
   await Promise.all([accepted, available]);
@@ -369,6 +443,7 @@ async function main(): Promise<void> {
     });
   }
   log(`using Node ${process.version}`);
+  assert.ok(listProviderContainerConfigNames().includes('opencode'), 'OpenCode provider is not installed');
   if (process.env.KEEP_DEMO === '1') process.env.KEEP_E2E = '1';
 
   if (process.env.KEEP_DEMO !== '1') {
@@ -420,6 +495,7 @@ async function main(): Promise<void> {
     provisioned.push(agent);
     log(`provisioned ${agent.name} as ${agent.jid}`);
   }
+  verifyProvisionedRuntimeConfig();
 
   const human = new XmppSession({
     service: config.xmppService,
@@ -435,6 +511,7 @@ async function main(): Promise<void> {
       const reply = await waitForAgentReply(human, agent);
       log(`${agent.name} replied: ${reply}`);
     }
+    await verifyJaneMikeJane(human, provisioned[0], provisioned[1]);
   } finally {
     await human.stop().catch(() => undefined);
   }

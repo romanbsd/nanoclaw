@@ -43,7 +43,7 @@ describe('message plugin', () => {
           { xmlns: 'urn:xmpp:json:0' },
           JSON.stringify({
             kind: 'task',
-            contentType: 'application/vnd.businessos.agent-task+json',
+            contentType: 'application/vnd.solstice.agent-task+json',
             body: { task: 'Do something' },
           }),
         ),

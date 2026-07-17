@@ -15,7 +15,7 @@ import type { ParsedTaskInvocation, TaskWireEvent } from '@agent-xmpp/gateway';
 import { deliverAgentInbound } from '../../agent-inbound/index.js';
 import { getDeliveryAdapter } from '../../delivery.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from './identity.js';
-import { getOrchestratorAgentByGroupId } from '../../db/orchestrator-agents.js';
+import { getOrchestratorAgentByGroupId } from './orchestrator-store.js';
 import { resolveTaskSession, writeSessionMessage } from '../../session-manager.js';
 import type { Session } from '../../types.js';
 import { validateJson } from './schema.js';

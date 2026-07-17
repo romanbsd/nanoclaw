@@ -10,11 +10,11 @@ import {
 } from '@agent-xmpp/protocol';
 
 import { getAskQuestionRender } from '../db/sessions.js';
-import { getOrchestratorAgentByGroupId } from '../db/orchestrator-agents.js';
 import { log } from '../log.js';
 import '../modules/xmpp-agent-gateway/index.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 import { XmppAgentGatewayService } from '../modules/xmpp-agent-gateway/service.js';
+import { getOrchestratorAgentByGroupId } from '../modules/xmpp-agent-gateway/orchestrator-store.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
 import { ensureXmppPeerDestination } from '../modules/xmpp-agent-gateway/peer-destination.js';
 import { resolveAskQuestionSelection } from './ask-question.js';
@@ -30,16 +30,21 @@ function createAdapter(): ChannelAdapter | null {
 
   let gateway: EmbeddedXmppGateway | null = null;
   let setup: ChannelSetup | null = null;
-  const store = new XmppAgentGatewayStore();
-  const taskService = new XmppAgentGatewayService(store);
   const gatewayConfig = loadConfig();
+  const store = new XmppAgentGatewayStore(gatewayConfig.protocolNamespaces);
+  const taskService = new XmppAgentGatewayService(store);
 
   function tenantForSender(sender: string): string {
     const group = getAgentGroupByXmppJid(sender.split('/')[0] ?? sender);
     return group ? (getOrchestratorAgentByGroupId(group.id)?.tenant_id ?? 'default') : 'default';
   }
 
-  const handleIq = createXmppAgentIqHandler({ componentJid: gatewayConfig.componentJid, tenantForSender, store });
+  const handleIq = createXmppAgentIqHandler({
+    componentJid: gatewayConfig.componentJid,
+    tenantForSender,
+    store,
+    protocolNamespaces: gatewayConfig.protocolNamespaces,
+  });
 
   const mailbox: GatewayRuntimeMailbox = {
     async deliverInbound(payload: BridgeInboundPayload) {
@@ -58,8 +63,7 @@ function createAdapter(): ChannelAdapter | null {
         return;
       }
 
-      const parsedContent = inbound.content as { text?: string; prompt?: string };
-      const bodyText = parsedContent.text ?? parsedContent.prompt ?? '';
+      const bodyText = inbound.content.text;
       if (!bodyText.trim()) {
         log.debug('XMPP inbound empty body skipped', {
           recipientJid: payload.agentJid,

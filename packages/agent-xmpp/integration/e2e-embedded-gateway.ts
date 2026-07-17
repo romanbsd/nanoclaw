@@ -310,6 +310,17 @@ async function main(): Promise<void> {
     reporter.pass();
 
     reporter.start('Publish presence across client reconnects');
+    // Normalize persisted roster state first. On a retained Openfire stack an
+    // already-approved subscription may cause the server to suppress a second
+    // subscribe stanza, which would make this check depend on test history.
+    const unsubscribed = user.waitForStanza(
+      (stanza) =>
+        stanza.is('presence') &&
+        stanza.attrs.from === agents[0].manifest.agent.jid &&
+        stanza.attrs.type === 'unsubscribed',
+    );
+    await user.unsubscribe(agents[0].manifest.agent.jid);
+    await unsubscribed;
     const subscribed = user.waitForStanza(
       (stanza) =>
         stanza.is('presence') &&
@@ -477,6 +488,7 @@ async function main(): Promise<void> {
       child(await gatewayInfo, 'query', DISCO_INFO_NS)
         ?.getChildren('feature')
         .map((feature) => feature.attrs.var) ?? [];
+    assert.equal(AGENT_API_NS, 'urn:solstice:agent-api:1');
     assert.ok(gatewayFeatures.includes(AGENT_API_NS));
     assert.ok(gatewayFeatures.includes(AGENT_DIRECTORY_NS));
     assert.ok(!gatewayFeatures.includes('urn:xmpp:chat-markers:0'), 'gateway must not advertise unsupported XEP-0333');

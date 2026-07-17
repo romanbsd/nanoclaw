@@ -1,6 +1,6 @@
 /**
  * Gateway-private agent-task extension transported in normal message stanzas.
- * XEP-0359 supplies correlation IDs; the urn:businessos:agent-task:1 payload itself is
+ * XEP-0359 supplies correlation IDs; the configured agent-task payload itself is
  * not an XEP. Invocations deliberately do NOT request XEP-0184 receipts: they are
  * side-effecting and carry their own lifecycle-event ack path (accepted/progress/
  * completed, keyed by task-id/correlation-id), so a blind receipt-driven resend would
@@ -8,7 +8,7 @@
  *
  * @see https://xmpp.org/extensions/xep-0359.html
  */
-import { AGENT_TASK_NS, type AgentTaskRecord } from '@agent-xmpp/protocol';
+import { DEFAULT_PROTOCOL_NAMESPACES, type AgentTaskRecord, type AgentXmppNamespaces } from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
 
 export interface ParsedTaskInvocation {
@@ -34,12 +34,16 @@ export interface TaskWireEvent {
   payload: Record<string, unknown>;
 }
 
-export function parseTaskEvent(stanza: Element): TaskWireEvent | null {
+export function parseTaskEvent(
+  stanza: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): TaskWireEvent | null {
   if (stanza.name !== 'message') return null;
-  const event = stanza.getChild('event', AGENT_TASK_NS);
+  const event = stanza.getChild('event', namespaces.task);
   if (!event?.attrs['task-id'] || !event.attrs.type) return null;
   const type = String(event.attrs.type) as TaskWireEvent['type'];
-  if (!['progress', 'input_required', 'input', 'cancel_requested', 'completed', 'failed', 'cancelled'].includes(type)) return null;
+  if (!['progress', 'input_required', 'input', 'cancel_requested', 'completed', 'failed', 'cancelled'].includes(type))
+    return null;
   try {
     return {
       taskId: String(event.attrs['task-id']),
@@ -53,22 +57,29 @@ export function parseTaskEvent(stanza: Element): TaskWireEvent | null {
   }
 }
 
-export function buildTaskEvent(event: TaskWireEvent): Element {
+export function buildTaskEvent(
+  event: TaskWireEvent,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
   return xml(
     'message',
     { from: event.from, to: event.to, type: 'normal', id: `${event.type}-${event.taskId}` },
-    xml('event', { xmlns: AGENT_TASK_NS, 'task-id': event.taskId, type: event.type }, JSON.stringify(event.payload)),
+    xml('event', { xmlns: namespaces.task, 'task-id': event.taskId, type: event.type }, JSON.stringify(event.payload)),
   );
 }
 
-export function parseTaskInvocation(stanza: Element): ParsedTaskInvocation | null {
+export function parseTaskInvocation(
+  stanza: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): ParsedTaskInvocation | null {
   if (stanza.name !== 'message') return null;
-  const invoke = stanza.getChild('invoke', AGENT_TASK_NS);
+  const invoke = stanza.getChild('invoke', namespaces.task);
   if (!invoke) return null;
   const caller = invoke.getChild('caller');
   const context = invoke.getChild('context');
   const argumentsElement = invoke.getChild('arguments');
-  if (!invoke.attrs['task-id'] || !invoke.attrs.operation || !invoke.attrs['api-version'] || !argumentsElement) return null;
+  if (!invoke.attrs['task-id'] || !invoke.attrs.operation || !invoke.attrs['api-version'] || !argumentsElement)
+    return null;
   let args: unknown;
   try {
     args = JSON.parse(argumentsElement.getText());
@@ -91,7 +102,10 @@ export function parseTaskInvocation(stanza: Element): ParsedTaskInvocation | nul
   };
 }
 
-export function buildTaskInvocation(task: AgentTaskRecord): Element {
+export function buildTaskInvocation(
+  task: AgentTaskRecord,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
   const invokeChildren: Element[] = [
     xml('caller', { jid: task.callerJid, kind: 'agent' }),
     xml('context', {
@@ -108,7 +122,7 @@ export function buildTaskInvocation(task: AgentTaskRecord): Element {
     xml(
       'invoke',
       {
-        xmlns: AGENT_TASK_NS,
+        xmlns: namespaces.task,
         'task-id': task.taskId,
         'correlation-id': task.correlationId,
         operation: task.operation,

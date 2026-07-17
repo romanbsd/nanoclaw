@@ -1,4 +1,4 @@
-import type { AgentApiManifest } from '@agent-xmpp/protocol';
+import { DEFAULT_PROTOCOL_NAMESPACES, type AgentApiManifest, type AgentXmppNamespaces } from '@agent-xmpp/protocol';
 import { provisionAgentIdentity } from './provision-identity.js';
 import { OpenfireClient, loadOpenfireConfigFromEnv, usernameFromJid } from './openfire-client.js';
 import type { OpenfireClientConfig } from './openfire-client.js';
@@ -40,6 +40,7 @@ export interface ProvisionNanoclawAgentOptions {
   openfireClient?: OpenfireClient;
   openfireConfig?: OpenfireClientConfig;
   baseDomain?: string;
+  protocolNamespaces?: AgentXmppNamespaces;
 }
 
 export async function provisionNanoclawAgent(
@@ -65,7 +66,7 @@ export async function provisionNanoclawAgent(
   try {
     const supplied = request.agentApiManifest;
     const manifest: AgentApiManifest = {
-      specVersion: 'urn:businessos:agent-api:1',
+      specVersion: options.protocolNamespaces?.api ?? DEFAULT_PROTOCOL_NAMESPACES.api,
       capabilities: supplied?.capabilities ?? {
         tools: { listChanged: true },
         progress: true,

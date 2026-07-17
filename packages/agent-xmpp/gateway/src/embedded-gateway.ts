@@ -1,4 +1,4 @@
-import type { AgentTaskRecord, OutboundDeliverRequest } from '@agent-xmpp/protocol';
+import { DEFAULT_PROTOCOL_NAMESPACES, type AgentTaskRecord, type OutboundDeliverRequest } from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
 
 import type { GatewayConfig } from './config.js';
@@ -115,7 +115,9 @@ export class EmbeddedXmppGateway {
     // Only noteworthy when resends were actually attempted; observe-only expiry is normal.
     if (this.config.receiptMaxResends > 0) {
       for (const id of gaveUp) {
-        console.error(`[xmpp-gateway] no delivery receipt for ${id} after ${this.config.receiptMaxResends} resends; giving up`);
+        console.error(
+          `[xmpp-gateway] no delivery receipt for ${id} after ${this.config.receiptMaxResends} resends; giving up`,
+        );
       }
     }
   }
@@ -158,11 +160,11 @@ export class EmbeddedXmppGateway {
   }
 
   async deliverTask(task: AgentTaskRecord): Promise<string> {
-    return this.sendTracked(buildTaskInvocation(task));
+    return this.sendTracked(buildTaskInvocation(task, this.config.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES));
   }
 
   async deliverTaskEvent(event: TaskWireEvent): Promise<string> {
-    return this.sendTracked(buildTaskEvent(event));
+    return this.sendTracked(buildTaskEvent(event, this.config.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES));
   }
 
   async setTyping(

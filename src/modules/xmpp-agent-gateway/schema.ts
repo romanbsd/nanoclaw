@@ -17,11 +17,10 @@ export function digestJson(value: unknown): string {
   return `sha-256:${createHash('sha256').update(canonicalJson(value)).digest('hex')}`;
 }
 
-export function validateManifest(value: unknown): AgentApiManifest {
+export function validateManifest(value: unknown, expectedSpecVersion = AGENT_API_SPEC_VERSION): AgentApiManifest {
   if (!value || typeof value !== 'object') throw new Error('manifest must be an object');
   const manifest = value as AgentApiManifest;
-  if (manifest.specVersion !== AGENT_API_SPEC_VERSION)
-    throw new Error(`unsupported specVersion: ${manifest.specVersion}`);
+  if (manifest.specVersion !== expectedSpecVersion) throw new Error(`unsupported specVersion: ${manifest.specVersion}`);
   if (!manifest.agent?.jid?.includes('@')) throw new Error('agent.jid must be a bare JID');
   if (manifest.agent.jid.includes('/')) throw new Error('agent.jid must not contain a resource');
   if (!manifest.agent.name || !manifest.agent.version) throw new Error('agent.name and agent.version are required');

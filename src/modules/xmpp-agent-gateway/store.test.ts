@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { closeDb, getDb, initTestDb, runMigrations } from '../../db/index.js';
 import { digestJson, validateJson, validateManifest } from './schema.js';
 import { XmppAgentGatewayStore } from './store.js';
+import { createProtocolNamespaces } from '@agent-xmpp/protocol';
 
 const manifest = {
-  specVersion: 'urn:businessos:agent-api:1' as const,
+  specVersion: 'urn:solstice:agent-api:1' as const,
   agent: { jid: 'reviewer@agents.test', name: 'reviewer', title: 'Reviewer', version: '1.0.0' },
   capabilities: { progress: true, structuredOutput: true },
   operations: [
@@ -78,6 +79,19 @@ describe('XMPP agent gateway store', () => {
     expect(store.takeTaskWaiters('task-1')).toEqual([]);
     expect(store.transition('task-1', 'completed', { result: { summary: 'ok' } }).state).toBe('completed');
     expect(() => store.transition('task-1', 'failed')).toThrow(/terminal/);
+  });
+
+  it('validates manifests and discovery descriptors against an injected profile', () => {
+    const namespaces = createProtocolNamespaces({ namespaceRoot: 'urn:example', mediaVendor: 'example' });
+    const store = new XmppAgentGatewayStore(namespaces);
+    const customManifest = { ...manifest, specVersion: namespaces.api };
+    expect(store.registerManifest(customManifest, 'acme').manifest.specVersion).toBe('urn:example:agent-api:1');
+    expect(store.discover('acme', 'reviewer')[0]?.xmpp).toMatchObject({
+      endpointNode: namespaces.endpoint,
+      toolsNode: namespaces.api,
+      features: [namespaces.task],
+    });
+    expect(() => store.registerManifest(manifest, 'acme')).toThrow(/unsupported specVersion/);
   });
 });
 

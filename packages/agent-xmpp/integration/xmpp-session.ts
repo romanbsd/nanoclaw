@@ -62,6 +62,10 @@ export class XmppSession {
     await this.xmpp.send(xml('presence', { type: 'subscribe', to }));
   }
 
+  async unsubscribe(to: string): Promise<void> {
+    await this.xmpp.send(xml('presence', { type: 'unsubscribe', to }));
+  }
+
   async send(stanza: Element): Promise<void> {
     await this.xmpp.send(stanza);
   }

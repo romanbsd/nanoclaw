@@ -9,16 +9,6 @@ export interface AgentGroup {
   created_at: string;
 }
 
-export interface OrchestratorAgent {
-  id: string;
-  agent_group_id: string;
-  tenant_id: string | null;
-  mock_scenario: string | null;
-  /** JSON object of extra container spawn env vars. */
-  spawn_env: string;
-  created_at: string;
-}
-
 /** Per-agent-group container runtime config. Source of truth in the DB;
  *  materialized to `groups/<folder>/container.json` at spawn time. */
 export interface ContainerConfigRow {

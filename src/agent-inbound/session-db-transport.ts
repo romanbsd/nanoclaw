@@ -1,7 +1,7 @@
 import { getSession } from '../db/sessions.js';
 import { wakeContainer } from '../container-runner.js';
 import { startTypingRefresh, stopTypingRefresh } from '../modules/typing/index.js';
-import { writeSessionMessage, writeSessionReplyRouting } from '../session-manager.js';
+import { writeSessionMessage } from '../session-manager.js';
 import type { AgentInboundDeliveryOptions } from './types.js';
 
 /** Deliver agent work through NanoClaw's canonical inbound.db + container wake path. */
@@ -23,16 +23,6 @@ export async function deliverAgentInbound(options: AgentInboundDeliveryOptions):
     onWake: message.onWake,
   });
 
-  // A session replies to the latest actual inbound address. This covers
-  // ordinary fixed chats, shared/agent-shared sessions, redirected admin
-  // messages, and transports whose inbox address differs from the sender.
-  if (message.platformId && message.channelType) {
-    writeSessionReplyRouting(session.agent_group_id, session.id, {
-      channelType: message.channelType,
-      platformId: message.platformId,
-      threadId: message.threadId ?? null,
-    });
-  }
   if (!wake) return;
 
   if (typing) {

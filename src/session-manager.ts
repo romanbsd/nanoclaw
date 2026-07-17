@@ -216,33 +216,6 @@ export function writeSessionRouting(agentGroupId: string, sessionId: string): vo
   }
 }
 
-/** Stamp the latest peer for sessions whose messaging group uses dynamic replies. */
-export function writeSessionReplyRouting(
-  agentGroupId: string,
-  sessionId: string,
-  routing: { channelType: string; platformId: string; threadId: string | null },
-): void {
-  const dbPath = inboundDbPath(agentGroupId, sessionId);
-  if (!fs.existsSync(dbPath)) return;
-
-  const db = openInboundDb(agentGroupId, sessionId);
-  try {
-    upsertSessionRouting(db, {
-      channel_type: routing.channelType,
-      platform_id: routing.platformId,
-      thread_id: routing.threadId,
-    });
-  } finally {
-    db.close();
-  }
-  log.debug('Session reply routing written', {
-    sessionId,
-    channelType: routing.channelType,
-    platformId: routing.platformId,
-    threadId: routing.threadId,
-  });
-}
-
 /**
  * Write a message to a session's inbound DB (messages_in). Host-only.
  *
@@ -298,24 +271,36 @@ export function writeSessionMessage(
 
   const db = openInboundDb(agentGroupId, sessionId);
   try {
-    insertMessage(db, {
-      id: message.id,
-      kind: message.kind,
-      timestamp: message.timestamp,
-      platformId: message.platformId ?? null,
-      platformKey:
-        message.platformId && message.channelType
-          ? normalizeChannelPlatformId(message.channelType, message.platformId)
-          : null,
-      channelType: message.channelType ?? null,
-      threadId: message.threadId ?? null,
-      content,
-      processAfter: message.processAfter ?? null,
-      recurrence: message.recurrence ?? null,
-      trigger: message.trigger ?? 1,
-      sourceSessionId: message.sourceSessionId ?? null,
-      onWake: message.onWake ?? 0,
-    });
+    db.transaction(() => {
+      insertMessage(db, {
+        id: message.id,
+        kind: message.kind,
+        timestamp: message.timestamp,
+        platformId: message.platformId ?? null,
+        platformKey:
+          message.platformId && message.channelType
+            ? normalizeChannelPlatformId(message.channelType, message.platformId)
+            : null,
+        channelType: message.channelType ?? null,
+        threadId: message.threadId ?? null,
+        content,
+        processAfter: message.processAfter ?? null,
+        recurrence: message.recurrence ?? null,
+        trigger: message.trigger ?? 1,
+        sourceSessionId: message.sourceSessionId ?? null,
+        onWake: message.onWake ?? 0,
+      });
+      // Keep the reply route in the same transaction as the inbound row. A
+      // container can never observe a new message with the previous peer's
+      // routing, even for agent-shared sessions and dynamic inbox addresses.
+      if (message.platformId && message.channelType) {
+        upsertSessionRouting(db, {
+          channel_type: message.channelType,
+          platform_id: message.platformId,
+          thread_id: message.threadId ?? null,
+        });
+      }
+    })();
   } finally {
     db.close();
   }

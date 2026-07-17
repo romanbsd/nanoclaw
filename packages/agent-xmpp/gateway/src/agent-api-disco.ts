@@ -6,7 +6,7 @@
  * @see https://xmpp.org/extensions/xep-0030.html
  * @see https://xmpp.org/extensions/xep-0004.html
  */
-import type { AgentApiManifest, RegisteredAgent, RegisteredOperation } from '@agent-xmpp/protocol';
+import type { AgentApiManifest, AgentXmppNamespaces, RegisteredAgent, RegisteredOperation } from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
 import { VCARD_TEMP_NS } from './xep-plugins/vcard.js';
 
@@ -19,6 +19,7 @@ import {
   AGENT_OPERATION_NS,
   MCP_ENDPOINT_NS,
   AGENT_TASK_NS,
+  DEFAULT_PROTOCOL_NAMESPACES,
 } from '@agent-xmpp/protocol';
 export { AGENT_DIRECTORY_NS, AGENT_API_NS, AGENT_OPERATION_NS, MCP_ENDPOINT_NS, AGENT_TASK_NS };
 
@@ -52,7 +53,11 @@ const STANDARD_FEATURES = [
   'urn:xmpp:hints', // XEP-0334
 ];
 
-export function buildGatewayInfo(request: Element, componentJid: string): Element {
+export function buildGatewayInfo(
+  request: Element,
+  componentJid: string,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
   return resultIq(
     request,
     componentJid,
@@ -63,27 +68,32 @@ export function buildGatewayInfo(request: Element, componentJid: string): Elemen
       ...features(
         DISCO_INFO_NS,
         DISCO_ITEMS_NS,
-        AGENT_DIRECTORY_NS,
-        AGENT_API_NS,
-        AGENT_TASK_NS,
-        MCP_ENDPOINT_NS,
+        namespaces.directory,
+        namespaces.api,
+        namespaces.task,
+        namespaces.endpoint,
         ...STANDARD_FEATURES,
       ),
     ),
   );
 }
 
-export function buildAgentDirectory(request: Element, componentJid: string, agents: RegisteredAgent[]): Element {
+export function buildAgentDirectory(
+  request: Element,
+  componentJid: string,
+  agents: RegisteredAgent[],
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
   return resultIq(
     request,
     componentJid,
     xml(
       'query',
-      { xmlns: DISCO_ITEMS_NS, node: AGENT_DIRECTORY_NS },
+      { xmlns: DISCO_ITEMS_NS, node: namespaces.directory },
       ...agents.map((agent) =>
         xml('item', {
           jid: agent.manifest.agent.jid,
-          node: MCP_ENDPOINT_NS,
+          node: namespaces.endpoint,
           name: agent.manifest.agent.title ?? agent.manifest.agent.name,
         }),
       ),
@@ -91,7 +101,11 @@ export function buildAgentDirectory(request: Element, componentJid: string, agen
   );
 }
 
-export function buildAgentInfo(request: Element, agent: RegisteredAgent): Element {
+export function buildAgentInfo(
+  request: Element,
+  agent: RegisteredAgent,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
   const identity = agent.manifest.agent;
   const requestedNode = request.getChild('query', DISCO_INFO_NS)?.attrs.node;
   return resultIq(
@@ -101,8 +115,8 @@ export function buildAgentInfo(request: Element, agent: RegisteredAgent): Elemen
       'query',
       { xmlns: DISCO_INFO_NS, ...(requestedNode ? { node: requestedNode } : {}) },
       xml('identity', { category: 'automation', type: 'mcp-endpoint', name: identity.title ?? identity.name }),
-      ...features(MCP_ENDPOINT_NS, AGENT_API_NS, AGENT_TASK_NS, VCARD_TEMP_NS, ...STANDARD_FEATURES),
-      resultForm('urn:businessos:mcp-endpoint-info:1', [
+      ...features(namespaces.endpoint, namespaces.api, namespaces.task, VCARD_TEMP_NS, ...STANDARD_FEATURES),
+      resultForm(namespaces.endpointInfo, [
         field('endpoint_id', `xmpp+mcp://${identity.jid}`),
         field('server_name', identity.name),
         field('server_title', identity.title ?? identity.name),
@@ -116,17 +130,21 @@ export function buildAgentInfo(request: Element, agent: RegisteredAgent): Elemen
   );
 }
 
-export function buildOperationItems(request: Element, agent: RegisteredAgent): Element {
+export function buildOperationItems(
+  request: Element,
+  agent: RegisteredAgent,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
   return resultIq(
     request,
     agent.manifest.agent.jid,
     xml(
       'query',
-      { xmlns: DISCO_ITEMS_NS, node: AGENT_API_NS },
+      { xmlns: DISCO_ITEMS_NS, node: namespaces.api },
       ...agent.operations.map((operation) =>
         xml('item', {
           jid: agent.manifest.agent.jid,
-          node: operationNode(operation.name),
+          node: operationNode(operation.name, namespaces),
           name: operation.title ?? operation.name,
         }),
       ),
@@ -134,17 +152,22 @@ export function buildOperationItems(request: Element, agent: RegisteredAgent): E
   );
 }
 
-export function buildOperationInfo(request: Element, agent: RegisteredAgent, operation: RegisteredOperation): Element {
+export function buildOperationInfo(
+  request: Element,
+  agent: RegisteredAgent,
+  operation: RegisteredOperation,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
   const jid = agent.manifest.agent.jid;
   return resultIq(
     request,
     jid,
     xml(
       'query',
-      { xmlns: DISCO_INFO_NS, node: operationNode(operation.name) },
+      { xmlns: DISCO_INFO_NS, node: operationNode(operation.name, namespaces) },
       xml('identity', { category: 'automation', type: 'mcp-tool', name: operation.title ?? operation.name }),
-      ...features(AGENT_OPERATION_NS, AGENT_TASK_NS),
-      resultForm('urn:businessos:mcp-tool-info:1', [
+      ...features(namespaces.operation, namespaces.task),
+      resultForm(namespaces.toolInfo, [
         field('name', operation.name),
         field('title', operation.title ?? operation.name),
         field('description', operation.description),
@@ -164,6 +187,7 @@ export function buildSchemaResult(
   agent: RegisteredAgent,
   operation: RegisteredOperation,
   direction: 'input' | 'output',
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): Element {
   const schema = direction === 'input' ? operation.inputSchema : operation.outputSchema;
   const digest = direction === 'input' ? operation.inputSchemaDigest : operation.outputSchemaDigest;
@@ -173,7 +197,7 @@ export function buildSchemaResult(
     xml(
       'schema',
       {
-        xmlns: AGENT_API_NS,
+        xmlns: namespaces.api,
         operation: operation.name,
         version: agent.manifest.agent.version,
         direction,
@@ -185,18 +209,24 @@ export function buildSchemaResult(
   );
 }
 
-export function operationNode(name: string): string {
-  return `${AGENT_OPERATION_NS}#${encodeURIComponent(name)}`;
+export function operationNode(name: string, namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES): string {
+  return `${namespaces.operation}#${encodeURIComponent(name)}`;
 }
 
-export function operationFromNode(node: string): string | null {
-  const prefix = `${AGENT_OPERATION_NS}#`;
+export function operationFromNode(
+  node: string,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): string | null {
+  const prefix = `${namespaces.operation}#`;
   return node.startsWith(prefix) ? decodeURIComponent(node.slice(prefix.length)) : null;
 }
 
-export function parseManifestRegistration(request: Element): AgentApiManifest | null {
+export function parseManifestRegistration(
+  request: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): AgentApiManifest | null {
   if (request.name !== 'iq' || request.attrs.type !== 'set') return null;
-  const manifest = request.getChild('register', AGENT_API_NS)?.getChild('manifest');
+  const manifest = request.getChild('register', namespaces.api)?.getChild('manifest');
   if (!manifest) return null;
   try {
     return JSON.parse(manifest.getText()) as AgentApiManifest;
@@ -205,12 +235,16 @@ export function parseManifestRegistration(request: Element): AgentApiManifest | 
   }
 }
 
-export function buildManifestRegistrationResult(request: Element, agent: RegisteredAgent): Element {
+export function buildManifestRegistrationResult(
+  request: Element,
+  agent: RegisteredAgent,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
   return resultIq(
     request,
     agent.manifest.agent.jid,
     xml('registered', {
-      xmlns: AGENT_API_NS,
+      xmlns: namespaces.api,
       jid: agent.manifest.agent.jid,
       version: agent.manifest.agent.version,
       'manifest-digest': agent.manifestDigest,

@@ -1,5 +1,3 @@
-import { AGENT_API_SPEC_VERSION } from './namespaces.js';
-
 export type JsonSchema = Record<string, unknown>;
 
 export interface AgentOperation {
@@ -31,7 +29,8 @@ export interface AgentOperation {
 }
 
 export interface AgentApiManifest {
-  specVersion: typeof AGENT_API_SPEC_VERSION;
+  /** Namespace selected by the gateway's protocol profile. */
+  specVersion: string;
   agent: {
     jid: string;
     name: string;

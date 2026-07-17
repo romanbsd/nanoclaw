@@ -1,14 +1,13 @@
 import { randomUUID } from 'crypto';
 
 import {
-  AGENT_API_NS,
-  AGENT_TASK_NS,
-  MCP_ENDPOINT_NS,
+  DEFAULT_PROTOCOL_NAMESPACES,
   terminalTaskStates,
   type AgentApiManifest,
   type AgentTaskEvent,
   type AgentTaskRecord,
   type AgentTaskState,
+  type AgentXmppNamespaces,
   type RegisteredAgent,
   type RegisteredOperation,
   type VirtualMcpEndpoint,
@@ -57,8 +56,10 @@ interface TaskRow {
 }
 
 export class XmppAgentGatewayStore {
+  constructor(private readonly namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES) {}
+
   registerManifest(value: unknown, tenantId: string): RegisteredAgent {
-    const manifest = validateManifest(value);
+    const manifest = validateManifest(value, this.namespaces.api);
     const registeredAt = new Date().toISOString();
     const manifestDigest = digestJson(manifest);
     getDb()
@@ -121,7 +122,7 @@ export class XmppAgentGatewayStore {
       .filter(({ score }) => words.length === 0 || score > 0)
       .sort((a, b) => b.score - a.score || a.agent.manifest.agent.jid.localeCompare(b.agent.manifest.agent.jid))
       .slice(0, Math.max(1, Math.min(limit, 50)))
-      .map(({ agent }) => endpointDescriptor(agent));
+      .map(({ agent }) => endpointDescriptor(agent, this.namespaces));
   }
 
   createTask(task: AgentTaskRecord): AgentTaskRecord {
@@ -286,7 +287,10 @@ function searchScore(agent: RegisteredAgent, words: string[]): number {
   return words.reduce((score, word) => score + (haystack.includes(word) ? 1 : 0), 0);
 }
 
-export function endpointDescriptor(agent: RegisteredAgent): VirtualMcpEndpoint {
+export function endpointDescriptor(
+  agent: RegisteredAgent,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): VirtualMcpEndpoint {
   const jid = agent.manifest.agent.jid;
   return {
     endpointId: `xmpp+mcp://${jid}`,
@@ -300,9 +304,9 @@ export function endpointDescriptor(agent: RegisteredAgent): VirtualMcpEndpoint {
     capabilities: agent.manifest.capabilities,
     xmpp: {
       jid,
-      endpointNode: MCP_ENDPOINT_NS,
-      toolsNode: AGENT_API_NS,
-      features: [AGENT_TASK_NS],
+      endpointNode: namespaces.endpoint,
+      toolsNode: namespaces.api,
+      features: [namespaces.task],
     },
     authorization: {
       visible: true,

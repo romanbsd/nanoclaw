@@ -9,14 +9,6 @@ export {
   deleteAgentGroup,
 } from './agent-groups.js';
 export {
-  createOrchestratorAgent,
-  getOrchestratorAgent,
-  getOrchestratorAgentByGroupId,
-  getOrchestratorAgentByXmppJid,
-  listOrchestratorAgents,
-  deleteOrchestratorAgent,
-} from './orchestrator-agents.js';
-export {
   createMessagingGroup,
   getMessagingGroup,
   getMessagingGroupByPlatform,

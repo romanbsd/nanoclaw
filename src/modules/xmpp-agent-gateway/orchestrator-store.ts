@@ -1,5 +1,14 @@
-import type { OrchestratorAgent } from '../types.js';
-import { getDb } from './connection.js';
+import { getDb } from '../../db/connection.js';
+
+export interface OrchestratorAgent {
+  id: string;
+  agent_group_id: string;
+  tenant_id: string | null;
+  mock_scenario: string | null;
+  /** JSON object of extra container spawn env vars. */
+  spawn_env: string;
+  created_at: string;
+}
 
 export function createOrchestratorAgent(row: OrchestratorAgent): void {
   getDb()
@@ -27,7 +36,8 @@ export function getOrchestratorAgentByXmppJid(jid: string): OrchestratorAgent | 
   return getDb()
     .prepare(
       `SELECT oa.* FROM orchestrator_agents oa
-     JOIN xmpp_agent_identities xi ON xi.agent_group_id = oa.agent_group_id WHERE xi.jid = ?`,
+       JOIN xmpp_agent_identities xi ON xi.agent_group_id = oa.agent_group_id
+       WHERE xi.jid = ?`,
     )
     .get(jid) as OrchestratorAgent | undefined;
 }
