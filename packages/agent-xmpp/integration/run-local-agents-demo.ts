@@ -1,5 +1,5 @@
 #!/usr/bin/env tsx
-/** Live two-agent demo using the embedded XMPP component and Rapid-MLX. */
+/** Live two-agent demo using the embedded XMPP component and an OpenAI-compatible API. */
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,17 +16,23 @@ import { XmppSession } from './xmpp-session.js';
 
 const TSX = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 const DEMO_ROOT = path.join(REPO_ROOT, 'packages', 'agent-xmpp', 'integration', '.data', 'local-agents-demo');
+const DEMO_PID_FILE = `${DEMO_ROOT}.pids.json`;
 const DATA_DIR = path.join(DEMO_ROOT, 'data');
 const GROUPS_DIR = path.join(DEMO_ROOT, 'groups');
 const COMPONENT_JID = process.env.DEMO_COMPONENT_JID || 'demo-gateway.example.org';
 const ORCHESTRATOR_PORT = Number(process.env.DEMO_ORCHESTRATOR_PORT || '19300');
 const ORCHESTRATOR_URL = `http://127.0.0.1:${ORCHESTRATOR_PORT}`;
 const ORCHESTRATOR_SECRET = process.env.ORCHESTRATOR_API_SECRET || 'local-xmpp-demo-secret';
-const RAPID_MLX_URL = (process.env.RAPID_MLX_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
-const RAPID_MLX_MODEL = process.env.RAPID_MLX_MODEL || 'gemma-4-12b-qat-4bit';
-const RAPID_MLX_MODEL_ID = process.env.RAPID_MLX_MODEL_ID || 'mlx-community/gemma-4-12B-it-qat-4bit';
-const RAPID_MLX_PROVIDER = 'rapid-mlx';
-const CONTAINER_MODEL = `${RAPID_MLX_PROVIDER}/${RAPID_MLX_MODEL_ID}`;
+const OPENAI_COMPATIBLE_BASE_URL = (
+  process.env.OPENAI_COMPATIBLE_BASE_URL || 'http://127.0.0.1:8000/v1'
+).replace(/\/$/, '');
+const OPENAI_COMPATIBLE_MODEL = process.env.OPENAI_COMPATIBLE_MODEL || 'gemma-4-12b-qat-4bit';
+const OPENAI_COMPATIBLE_MODEL_ID =
+  process.env.OPENAI_COMPATIBLE_MODEL_ID || 'mlx-community/gemma-4-12B-it-qat-4bit';
+const OPENAI_COMPATIBLE_PROVIDER_ID = process.env.OPENAI_COMPATIBLE_PROVIDER_ID || 'openai-compatible';
+const OPENAI_COMPATIBLE_PROVIDER_NAME =
+  process.env.OPENAI_COMPATIBLE_PROVIDER_NAME || 'OpenAI-compatible API';
+const CONTAINER_MODEL = `${OPENAI_COMPATIBLE_PROVIDER_ID}/${OPENAI_COMPATIBLE_MODEL_ID}`;
 
 interface DemoAgent {
   id: string;
@@ -57,12 +63,49 @@ const AGENTS: DemoAgent[] = [
   },
 ];
 
-let rapidMlxProcess: ChildProcess | null = null;
+let modelServerProcess: ChildProcess | null = null;
 let hostProcess: ChildProcess | null = null;
 let orchestratorProcess: ChildProcess | null = null;
 let openfireStarted = false;
 let provisioned: ProvisionedAgent[] = [];
 let cleanupPromise: Promise<void> | null = null;
+
+function recordDemoProcesses(): void {
+  const pids = [hostProcess?.pid, orchestratorProcess?.pid].filter((pid): pid is number => pid !== undefined);
+  fs.mkdirSync(path.dirname(DEMO_PID_FILE), { recursive: true });
+  fs.writeFileSync(DEMO_PID_FILE, `${JSON.stringify({ pids })}\n`);
+}
+
+async function stopRecordedDemoProcesses(): Promise<void> {
+  if (!fs.existsSync(DEMO_PID_FILE)) return;
+  let pids: number[] = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DEMO_PID_FILE, 'utf8')) as { pids?: unknown };
+    if (Array.isArray(parsed.pids)) {
+      pids = parsed.pids.filter((pid): pid is number => Number.isInteger(pid) && pid > 1 && pid !== process.pid);
+    }
+  } catch {
+    // A truncated PID file is safe to discard; port readiness checks still
+    // prevent accidentally connecting to an unrelated orchestrator.
+  }
+  fs.rmSync(DEMO_PID_FILE, { force: true });
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      continue;
+    }
+  }
+  await sleep(500);
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 0);
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // The process exited after SIGTERM.
+    }
+  }
+}
 
 function log(message: string): void {
   console.log(`[demo ${new Date().toISOString().slice(11, 19)}] ${message}`);
@@ -111,20 +154,22 @@ async function urlIsReady(url: string): Promise<boolean> {
   }
 }
 
-async function ensureRapidMlx(): Promise<void> {
-  if (await urlIsReady(`${RAPID_MLX_URL}/v1/models`)) {
-    await assertRapidMlxModel();
-    log(`reusing Rapid-MLX at ${RAPID_MLX_URL}`);
+async function ensureOpenAiCompatibleServer(): Promise<void> {
+  if (await urlIsReady(`${OPENAI_COMPATIBLE_BASE_URL}/models`)) {
+    await assertOpenAiCompatibleModel();
+    log(`reusing ${OPENAI_COMPATIBLE_PROVIDER_NAME} at ${OPENAI_COMPATIBLE_BASE_URL}`);
     return;
   }
-  const parsed = new URL(RAPID_MLX_URL);
+  const parsed = new URL(OPENAI_COMPATIBLE_BASE_URL);
   if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) {
-    throw new Error(`Rapid-MLX is unavailable at ${RAPID_MLX_URL}; automatic start is local-only`);
+    throw new Error(
+      `${OPENAI_COMPATIBLE_PROVIDER_NAME} is unavailable at ${OPENAI_COMPATIBLE_BASE_URL}; automatic start is local-only`,
+    );
   }
-  log(`starting Rapid-MLX model ${RAPID_MLX_MODEL}`);
-  rapidMlxProcess = spawnLogged('rapid-mlx', 'rapid-mlx', [
+  log(`starting local model server for ${OPENAI_COMPATIBLE_MODEL}`);
+  modelServerProcess = spawnLogged('rapid-mlx', 'rapid-mlx', [
     'serve',
-    RAPID_MLX_MODEL,
+    OPENAI_COMPATIBLE_MODEL,
     '--port',
     parsed.port || '8000',
     '--max-tokens',
@@ -146,21 +191,25 @@ async function ensureRapidMlx(): Promise<void> {
     // leave too little Metal headroom to admit Mike's request on this model.
     '--disable-prefix-cache',
   ]);
-  await waitFor('Rapid-MLX', () => urlIsReady(`${RAPID_MLX_URL}/v1/models`), 10 * 60_000);
-  await assertRapidMlxModel();
+  await waitFor(
+    OPENAI_COMPATIBLE_PROVIDER_NAME,
+    () => urlIsReady(`${OPENAI_COMPATIBLE_BASE_URL}/models`),
+    10 * 60_000,
+  );
+  await assertOpenAiCompatibleModel();
 }
 
-async function assertRapidMlxModel(): Promise<void> {
-  const response = await fetch(`${RAPID_MLX_URL}/v1/models`);
-  if (!response.ok) throw new Error(`Rapid-MLX model discovery failed: ${response.status}`);
+async function assertOpenAiCompatibleModel(): Promise<void> {
+  const response = await fetch(`${OPENAI_COMPATIBLE_BASE_URL}/models`);
+  if (!response.ok) throw new Error(`${OPENAI_COMPATIBLE_PROVIDER_NAME} model discovery failed: ${response.status}`);
   const payload = (await response.json()) as { data?: Array<{ id?: string }> };
   const ids = (payload.data ?? []).map((model) => model.id ?? '').filter(Boolean);
-  const expected = [RAPID_MLX_MODEL, RAPID_MLX_MODEL_ID];
+  const expected = [OPENAI_COMPATIBLE_MODEL, OPENAI_COMPATIBLE_MODEL_ID];
   assert.ok(
     ids.some((id) =>
       expected.some((candidate) => id === candidate || id.endsWith(candidate) || candidate.endsWith(id)),
     ),
-    `Rapid-MLX does not advertise the selected model (${expected.join(' / ')}); found: ${ids.join(', ')}`,
+    `${OPENAI_COMPATIBLE_PROVIDER_NAME} does not advertise the selected model (${expected.join(' / ')}); found: ${ids.join(', ')}`,
   );
 }
 
@@ -240,10 +289,10 @@ async function waitForHealth(url: string): Promise<void> {
   await waitFor(`${url}/health`, () => urlIsReady(`${url}/health`), 60_000);
 }
 
-function containerRapidMlxUrl(): string {
-  const url = new URL(RAPID_MLX_URL);
+function containerOpenAiCompatibleBaseUrl(): string {
+  const url = new URL(OPENAI_COMPATIBLE_BASE_URL);
   if (['127.0.0.1', 'localhost'].includes(url.hostname)) url.hostname = 'host.docker.internal';
-  return `${url.toString().replace(/\/$/, '')}/v1`;
+  return url.toString().replace(/\/$/, '');
 }
 
 async function provisionAgent(agent: DemoAgent): Promise<ProvisionedAgent> {
@@ -263,14 +312,15 @@ async function provisionAgent(agent: DemoAgent): Promise<ProvisionedAgent> {
       model: CONTAINER_MODEL,
       skills: [],
       spawnEnv: {
-        OPENCODE_PROVIDER: RAPID_MLX_PROVIDER,
+        OPENCODE_PROVIDER: OPENAI_COMPATIBLE_PROVIDER_ID,
         OPENCODE_PROVIDER_NPM: '@ai-sdk/openai-compatible',
-        OPENCODE_PROVIDER_NAME: 'Rapid-MLX',
+        OPENCODE_PROVIDER_NAME: OPENAI_COMPATIBLE_PROVIDER_NAME,
         OPENCODE_PROVIDER_API_KEY: 'not-needed',
         OPENCODE_AGENT_NAME: 'nanoclaw',
         OPENCODE_AGENT_PROMPT:
-          'You are a NanoClaw messaging agent. Follow the identity, routing, and message-envelope instructions in the user content. Use the available MCP tools when needed. Be concise.',
+          'You are a NanoClaw messaging agent. Every user-visible final answer MUST be emitted exactly inside the XML envelope required by the prompt: <message to="destination-name">your answer</message>. Bare text is private scratchpad and is never delivered. Copy the incoming sender destination name exactly. Follow the identity and routing instructions in the user content, use the available MCP tools when needed, and be concise.',
         OPENCODE_DISABLE_BUILTIN_TOOLS: '1',
+        OPENCODE_SERVER_START_TIMEOUT_MS: '60000',
         // Keep the local model's prompt small enough for multi-turn chat while
         // retaining the complete remote-agent call/task lifecycle. Gateway
         // discovery manifests remain unchanged.
@@ -289,7 +339,7 @@ async function provisionAgent(agent: DemoAgent): Promise<ProvisionedAgent> {
         OPENCODE_MODEL_OUTPUT_LIMIT: '512',
         OPENCODE_MODEL: CONTAINER_MODEL,
         OPENCODE_SMALL_MODEL: CONTAINER_MODEL,
-        ANTHROPIC_BASE_URL: containerRapidMlxUrl(),
+        ANTHROPIC_BASE_URL: containerOpenAiCompatibleBaseUrl(),
         NO_PROXY: '127.0.0.1,localhost,host.docker.internal',
         no_proxy: '127.0.0.1,localhost,host.docker.internal',
       },
@@ -327,10 +377,10 @@ async function waitForAgentReply(client: XmppSession, agent: ProvisionedAgent): 
     const stanza = await pending;
     const reply = stanza.getChildText('body')?.trim() || '';
     if (!reply.startsWith('Error:')) return reply;
-    if (!/server is busy|max concurrent requests/i.test(reply)) {
+    if (!/server is busy|max concurrent requests|timeout waiting for opencode server to start/i.test(reply)) {
       throw new Error(`${agent.name} returned ${reply}`);
     }
-    log(`${agent.name} is waiting for the shared Rapid-MLX slot; retrying in 10 seconds`);
+    log(`${agent.name} hit a transient model-server startup/capacity limit; retrying in 10 seconds`);
     await sleep(10_000);
   }
   throw new Error(`Timed out waiting for a successful reply from ${agent.name}`);
@@ -428,7 +478,9 @@ function printConnectionInfo(config: E2eStackConfig): void {
   console.log(`  Port:     ${config.xmppPort}`);
   console.log('\nAgents:');
   for (const agent of provisioned) console.log(`  ${agent.name.padEnd(8)} ${agent.jid}`);
-  console.log(`\nModel: ${RAPID_MLX_MODEL} via OpenCode at ${RAPID_MLX_URL}`);
+  console.log(
+    `\nModel: ${OPENAI_COMPATIBLE_MODEL} via OpenCode and ${OPENAI_COMPATIBLE_PROVIDER_NAME} at ${OPENAI_COMPATIBLE_BASE_URL}`,
+  );
   console.log('Press Ctrl+C to stop and clean up. Set KEEP_DEMO=1 to retain the running stack.\n');
 }
 
@@ -440,8 +492,9 @@ async function cleanup(): Promise<void> {
     await deleteProvisionedAgents();
     await stopChild(orchestratorProcess);
     await stopChild(hostProcess);
+    fs.rmSync(DEMO_PID_FILE, { force: true });
     if (openfireStarted) await stopOpenfireOnly();
-    await stopChild(rapidMlxProcess);
+    await stopChild(modelServerProcess);
     fs.rmSync(DEMO_ROOT, { recursive: true, force: true });
   })();
   await cleanupPromise;
@@ -457,13 +510,15 @@ async function main(): Promise<void> {
   assert.ok(listProviderContainerConfigNames().includes('opencode'), 'OpenCode provider is not installed');
   if (process.env.KEEP_DEMO === '1') process.env.KEEP_E2E = '1';
 
-  if (process.env.KEEP_DEMO !== '1') {
-    await stopDemoContainers();
-    await makeDemoRootRemovable();
-    fs.rmSync(DEMO_ROOT, { recursive: true, force: true });
-  }
+  // KEEP_DEMO retains the running stack on shutdown, but a new invocation
+  // must always start from a fresh central DB. Reusing it would attempt to
+  // provision Jane and Mike over their existing unique XMPP identities.
+  await stopRecordedDemoProcesses();
+  await stopDemoContainers();
+  await makeDemoRootRemovable();
+  fs.rmSync(DEMO_ROOT, { recursive: true, force: true });
 
-  await ensureRapidMlx();
+  await ensureOpenAiCompatibleServer();
   const oneCliUrl = await ensureOneCli();
 
   fs.mkdirSync(GROUPS_DIR, { recursive: true });
@@ -492,6 +547,7 @@ async function main(): Promise<void> {
   };
 
   hostProcess = spawnLogged('host', process.execPath, [TSX, 'src/index.ts'], sharedEnv);
+  recordDemoProcesses();
   await waitForPath(path.join(DATA_DIR, 'ncl.sock'));
   orchestratorProcess = spawnLogged(
     'orchestrator',
@@ -499,6 +555,7 @@ async function main(): Promise<void> {
     [TSX, 'src/modules/xmpp-agent-gateway/orchestrator-server.ts'],
     sharedEnv,
   );
+  recordDemoProcesses();
   await waitForHealth(ORCHESTRATOR_URL);
 
   for (const spec of AGENTS) {
@@ -522,7 +579,11 @@ async function main(): Promise<void> {
       const reply = await waitForAgentReply(human, agent);
       log(`${agent.name} replied: ${reply}`);
     }
-    await verifyJaneMikeJane(human, provisioned[0], provisioned[1]);
+    if (process.env.DEMO_VERIFY_AGENT_ROUNDTRIP === '0') {
+      log('skipping the optional Jane → Mike → Jane tool round-trip');
+    } else {
+      await verifyJaneMikeJane(human, provisioned[0], provisioned[1]);
+    }
   } finally {
     await human.stop().catch(() => undefined);
   }

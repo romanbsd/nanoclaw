@@ -1,12 +1,12 @@
 # Openfire E2E image
 
-The official Openfire **5.1.0** release tarball, run on `eclipse-temurin:25-jre` (the official image ships Java 17). Plugins are pre-installed at first boot:
+The demo builds the adjacent `../../../../../Openfire` checkout using its own
+`Dockerfile`. That currently produces Openfire **5.2.0-SNAPSHOT** on
+`eclipse-temurin:25-jre-alpine`.
 
-| Plugin | Version | JAR |
-|--------|---------|-----|
-| Monitoring (MAM) | 2.7.0 | `monitoring.jar` |
-| HTTP File Upload (XEP-0363) | 1.5.0 | `httpfileupload.jar` |
-| REST API | 1.12.0 | `restAPI.jar` |
+The source build includes Spaces, Monitoring, REST API, and HTTP File Upload.
+Monitoring and REST API are built from their `main` branches; HTTP File Upload
+is pinned to version 1.5.0.
 
 ## Build
 
@@ -14,6 +14,9 @@ The official Openfire **5.1.0** release tarball, run on `eclipse-temurin:25-jre`
 ./build.sh
 # or from integration/: docker compose build openfire
 ```
+
+Set `OPENFIRE_SOURCE=/path/to/Openfire` when the source checkout is not adjacent
+to this repository.
 
 ## Run (demoboot)
 
@@ -34,7 +37,7 @@ Host-side E2E uses `OPENFIRE_REST_SECRET` (default `e2e-rest-secret`) or falls b
 ## Provisioning E2E
 
 ```bash
-# from repo root — builds orchestrator, starts Openfire from this Dockerfile, runs phase 1 test
+# from repo root — builds orchestrator, starts Openfire from the adjacent source checkout, runs phase 1 test
 pnpm --filter orchestrator build
 pnpm --filter @agent-xmpp/integration e2e:provision
 

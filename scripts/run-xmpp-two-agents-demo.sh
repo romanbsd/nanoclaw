@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the isolated Openfire + two NanoClaw agents + Rapid-MLX demo.
+# Run the isolated Openfire + two NanoClaw agents + OpenAI-compatible model API demo.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -51,7 +51,7 @@ require_opencode_provider() {
   grep -q '"@opencode-ai/sdk"' container/agent-runner/package.json || missing=1
   grep -q '"name": "opencode-ai"' container/cli-tools.json || missing=1
   if [[ "$missing" -ne 0 ]]; then
-    echo "[demo] OpenCode is an optional provider. Apply /add-opencode before running the Rapid-MLX demo." >&2
+    echo "[demo] OpenCode is an optional provider. Apply /add-opencode before running this demo." >&2
     exit 1
   fi
 }

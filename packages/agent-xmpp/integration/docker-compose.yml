@@ -1,14 +1,14 @@
 services:
   openfire:
     build:
-      context: ./openfire
+      context: ../../../../Openfire
       dockerfile: Dockerfile
       args:
-        OPENFIRE_VERSION: "5.1.0"
-        MONITORING_PLUGIN_VERSION: "2.7.0"
+        OPENFIRE_VERSION: "5.2.0-SNAPSHOT"
         HTTPFILEUPLOAD_PLUGIN_VERSION: "1.5.0"
-        RESTAPI_PLUGIN_VERSION: "1.12.0"
-    image: clawdike-openfire:5.1.0-e2e
+        MONITORING_GIT_REF: "main"
+        RESTAPI_GIT_REF: "main"
+    image: clawdike-openfire:5.2.0-snapshot-e2e
     # Host-side bootstrap + orchestrator E2E read OPENFIRE_REST_SECRET (default e2e-rest-secret).
     # Openfire entrypoint passes args starting with '-' to bin/openfire.sh (-demoboot copies
     # conf/openfire-demoboot.xml → conf/openfire.xml; see distribution/src/bin/openfire.sh).

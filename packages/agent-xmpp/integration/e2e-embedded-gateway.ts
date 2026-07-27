@@ -364,7 +364,7 @@ async function main(): Promise<void> {
     await user.sendChat(agents[1].manifest.agent.jid, 'for beta', 'beta-message');
     await mailbox.waitForInbound(2);
     assert.deepEqual(
-      mailbox.inbound.map((message) => [message.agentJid, message.message.content.text]),
+      mailbox.inbound.map((message) => [message.agentJid, message.envelope.message.body]),
       [
         [agents[0].manifest.agent.jid, 'for alpha'],
         [agents[1].manifest.agent.jid, 'for beta'],
@@ -478,6 +478,25 @@ async function main(): Promise<void> {
     reporter.pass();
 
     reporter.start('Discover agents, operations, and schemas');
+    let serverItemJids: Array<string | undefined> = [];
+    for (let attempt = 0; attempt < 12 && !serverItemJids.includes(componentJid); attempt += 1) {
+      const serverItemsId = `server-items-${Date.now()}-${attempt}`;
+      const serverItems = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === serverItemsId);
+      await peer.send(
+        xml(
+          'iq',
+          { type: 'get', id: serverItemsId, to: config.xmppDomain },
+          xml('query', { xmlns: DISCO_ITEMS_NS }),
+        ),
+      );
+      serverItemJids =
+        child(await serverItems, 'query', DISCO_ITEMS_NS)
+          ?.getChildren('item')
+          .map((item) => item.attrs.jid) ?? [];
+      if (!serverItemJids.includes(componentJid)) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    assert.ok(serverItemJids.includes(componentJid), `server disco items omitted ${componentJid}: ${serverItemJids}`);
+
     const directoryId = `directory-${Date.now()}`;
     const gatewayInfoId = `gateway-info-${Date.now()}`;
     const gatewayInfo = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === gatewayInfoId);
