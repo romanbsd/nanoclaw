@@ -55,6 +55,14 @@ interface TaskRow {
   completed_at: string | null;
 }
 
+export interface AgentTaskDelivery {
+  channelType: string;
+  platformId: string;
+  threadId: string | null;
+  instance: string;
+  deliveredAt?: string;
+}
+
 export class XmppAgentGatewayStore {
   constructor(private readonly namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES) {}
 
@@ -203,6 +211,53 @@ export class XmppAgentGatewayStore {
       agentGroupId: row.agent_group_id,
       sessionId: row.session_id,
     }));
+  }
+
+  setTaskDelivery(taskId: string, delivery: Omit<AgentTaskDelivery, 'deliveredAt'>): void {
+    getDb()
+      .prepare(
+        `INSERT INTO xmpp_agent_task_deliveries
+           (task_id, channel_type, platform_id, thread_id, instance, delivered_at)
+         VALUES (?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(task_id) DO UPDATE SET
+           channel_type = excluded.channel_type,
+           platform_id = excluded.platform_id,
+           thread_id = excluded.thread_id,
+           instance = excluded.instance`,
+      )
+      .run(taskId, delivery.channelType, delivery.platformId, delivery.threadId, delivery.instance);
+  }
+
+  getTaskDelivery(taskId: string): AgentTaskDelivery | undefined {
+    const row = getDb()
+      .prepare(
+        `SELECT channel_type, platform_id, thread_id, instance, delivered_at
+           FROM xmpp_agent_task_deliveries
+          WHERE task_id = ?`,
+      )
+      .get(taskId) as
+      | {
+          channel_type: string;
+          platform_id: string;
+          thread_id: string | null;
+          instance: string;
+          delivered_at: string | null;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      channelType: row.channel_type,
+      platformId: row.platform_id,
+      threadId: row.thread_id,
+      instance: row.instance,
+      deliveredAt: row.delivered_at ?? undefined,
+    };
+  }
+
+  markTaskDelivered(taskId: string): void {
+    getDb()
+      .prepare('UPDATE xmpp_agent_task_deliveries SET delivered_at = ? WHERE task_id = ?')
+      .run(new Date().toISOString(), taskId);
   }
 
   transition(taskId: string, state: AgentTaskState, patch: Partial<AgentTaskRecord> = {}): AgentTaskRecord {

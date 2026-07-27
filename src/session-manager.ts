@@ -219,6 +219,32 @@ export function writeSessionRouting(agentGroupId: string, sessionId: string): vo
   }
 }
 
+export interface SessionRouting {
+  channelType: string;
+  platformId: string;
+  threadId: string | null;
+}
+
+export function readSessionRouting(agentGroupId: string, sessionId: string): SessionRouting | undefined {
+  const dbPath = inboundDbPath(agentGroupId, sessionId);
+  if (!fs.existsSync(dbPath)) return undefined;
+
+  const db = openInboundDb(agentGroupId, sessionId);
+  try {
+    const row = db.prepare('SELECT channel_type, platform_id, thread_id FROM session_routing WHERE id = 1').get() as
+      | { channel_type: string | null; platform_id: string | null; thread_id: string | null }
+      | undefined;
+    if (!row?.channel_type || !row.platform_id) return undefined;
+    return {
+      channelType: row.channel_type,
+      platformId: row.platform_id,
+      threadId: row.thread_id,
+    };
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Write a message to a session's inbound DB (messages_in). Host-only.
  *

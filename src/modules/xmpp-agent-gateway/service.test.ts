@@ -20,6 +20,22 @@ const manifest: AgentApiManifest = {
   capabilities: { progress: true, structuredOutput: true },
   operations: [
     {
+      name: 'conversation.respond',
+      description: 'Return a conversational response.',
+      inputSchema: {
+        type: 'object',
+        properties: { message: { type: 'string', minLength: 1 } },
+        required: ['message'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { response: { type: 'string', minLength: 1 } },
+        required: ['response'],
+        additionalProperties: false,
+      },
+    },
+    {
       name: 'echo',
       description: 'Return the supplied marker.',
       inputSchema: {
@@ -100,7 +116,11 @@ describe('XmppAgentGatewayService inter-agent lifecycle', () => {
     installAgent('ag-mike', 'mike@agents.test');
     store = new XmppAgentGatewayStore();
     store.registerManifest(manifest, 'acme');
-    transport = { deliver: vi.fn().mockResolvedValue(undefined), emit: vi.fn().mockResolvedValue(undefined) };
+    transport = {
+      deliver: vi.fn().mockResolvedValue(undefined),
+      deliverResultToRequester: vi.fn().mockResolvedValue(undefined),
+      emit: vi.fn().mockResolvedValue(undefined),
+    };
     service = new XmppAgentGatewayService(store, transport);
     deliverAgentInbound.mockClear();
   });
@@ -177,6 +197,51 @@ describe('XmppAgentGatewayService inter-agent lifecycle', () => {
     ]);
     expect(store.getTask(task.taskId)).toMatchObject({ state: 'completed', result: { response: 'MIKE_REMOTE_OK' } });
     expect(transport.emit).not.toHaveBeenCalled();
+  });
+
+  it('delivers a conversational result directly as the target agent when requested', async () => {
+    const requesterRoute = {
+      channelType: 'xmpp',
+      platformId: 'john@agents.test/client',
+      threadId: null,
+    };
+    service = new XmppAgentGatewayService(store, transport, () => requesterRoute);
+
+    await service.handle(
+      request('agents.call_tool', 'call-direct', {
+        endpointId: 'xmpp+mcp://mike@agents.test',
+        tool: 'conversation.respond',
+        arguments: { message: 'Write John a short note.' },
+        delivery: 'requester',
+      }),
+      callerSession,
+    );
+    const [task] = vi.mocked(transport.deliver).mock.calls[0]!;
+
+    await service.handle(
+      request('task.complete', 'target-direct', {
+        taskId: task.taskId,
+        result: { response: 'Hello John, this is Mike.' },
+      }),
+      targetSession,
+    );
+
+    expect(transport.deliverResultToRequester).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: task.taskId, targetJid: 'mike@agents.test' }),
+      { ...requesterRoute, instance: 'xmpp' },
+      'Hello John, this is Mike.',
+    );
+    expect(responseCalls()[0]).toMatchObject({
+      sessionId: 'sess-jane',
+      requestId: 'call-direct',
+      response: {
+        ok: true,
+        result: {
+          requesterDelivery: { status: 'sent' },
+          structuredContent: { response: 'Hello John, this is Mike.' },
+        },
+      },
+    });
   });
 
   it('propagates target failure to the waiting caller without emitting a remote duplicate', async () => {
@@ -318,7 +383,7 @@ describe('XmppAgentGatewayService inter-agent lifecycle', () => {
   });
 
   it('accepts a same-tenant remote task and rejects forged terminal events', async () => {
-    const operation = store.getAgent('mike@agents.test')!.operations[0]!;
+    const operation = store.getAgent('mike@agents.test')!.operations.find((item) => item.name === 'echo')!;
     await service.acceptRemoteInvocation({
       taskId: 'remote-task-ok',
       correlationId: 'remote-correlation',

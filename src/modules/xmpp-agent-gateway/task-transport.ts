@@ -10,8 +10,16 @@ import { getAgentGroupByXmppJid } from './identity.js';
 
 export type TaskMailboxEvent = 'task_invoke' | 'task_cancel' | 'task_input';
 
+export interface RequesterDeliveryRoute {
+  channelType: string;
+  platformId: string;
+  threadId: string | null;
+  instance: string;
+}
+
 export interface AgentTaskTransport {
   deliver(task: AgentTaskRecord, event: TaskMailboxEvent, payload: Record<string, unknown>): Promise<void>;
+  deliverResultToRequester(task: AgentTaskRecord, route: RequesterDeliveryRoute, text: string): Promise<void>;
   emit(task: AgentTaskRecord, type: TaskWireEvent['type'], payload: Record<string, unknown>): Promise<void>;
 }
 
@@ -70,6 +78,20 @@ export class XmppAgentTaskTransport implements AgentTaskTransport {
         }),
         trigger: 1,
       },
+    });
+  }
+
+  async deliverResultToRequester(task: AgentTaskRecord, route: RequesterDeliveryRoute, text: string): Promise<void> {
+    const adapter = getDeliveryAdapter();
+    if (!adapter) throw new Error('delivery adapter is unavailable');
+    await adapter.deliver({
+      channelType: route.channelType,
+      platformId: route.platformId,
+      threadId: route.threadId,
+      kind: 'chat',
+      content: JSON.stringify({ text }),
+      instance: route.instance,
+      senderIdentity: task.targetJid,
     });
   }
 

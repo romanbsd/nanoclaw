@@ -63,6 +63,7 @@ export interface StartAgentToolInput {
   endpointId: string;
   tool: string;
   arguments: Record<string, unknown>;
+  delivery?: 'caller' | 'requester';
   apiVersion?: string;
   timeoutSeconds?: number;
   idempotencyKey?: string;
@@ -71,7 +72,13 @@ export interface StartAgentToolInput {
 
 export type AgentTaskEvent =
   | { type: 'progress'; taskId: string; sequence?: number; percent?: number; stage?: string; message?: string }
-  | { type: 'input_required'; taskId: string; requestId: string; question: string; inputSchema: Record<string, unknown> }
+  | {
+      type: 'input_required';
+      taskId: string;
+      requestId: string;
+      question: string;
+      inputSchema: Record<string, unknown>;
+    }
   | { type: 'input'; taskId: string; requestId: string; input: unknown }
   | { type: 'completed'; taskId: string; result: unknown; summary?: string }
   | { type: 'failed'; taskId: string; error: AgentTaskError }

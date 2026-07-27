@@ -24,9 +24,7 @@ export function sanitizeGatewayResult(value: unknown): unknown {
       .filter(([key]) => !TRANSPORT_FIELDS.has(key))
       .map(([key, item]) => [
         key,
-        key === 'endpointId' && typeof item === 'string'
-          ? publicEndpointId(item)
-          : sanitizeGatewayResult(item),
+        key === 'endpointId' && typeof item === 'string' ? publicEndpointId(item) : sanitizeGatewayResult(item),
       ]),
   );
 }
@@ -112,6 +110,12 @@ const startToolInputSchema = {
     endpointId,
     tool: { type: 'string' as const },
     arguments: { type: 'object' as const },
+    delivery: {
+      type: 'string' as const,
+      enum: ['caller', 'requester'],
+      description:
+        "Use 'requester' when the remote agent should send its conversational response directly to the person who asked; otherwise omit it.",
+    },
     apiVersion: { type: 'string' as const },
     timeoutSeconds: { type: 'integer' as const, minimum: 1 },
     idempotencyKey: { type: 'string' as const },

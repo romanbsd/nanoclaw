@@ -13,6 +13,8 @@ import {
 import type { ParsedTaskInvocation, TaskWireEvent } from '@agent-xmpp/gateway';
 
 import { deliverAgentInbound } from '../../agent-inbound/index.js';
+import { log } from '../../log.js';
+import { readSessionRouting, type SessionRouting } from '../../session-manager.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from './identity.js';
 import { getOrchestratorAgentByGroupId } from './orchestrator-store.js';
 import type { Session } from '../../types.js';
@@ -26,6 +28,10 @@ export class XmppAgentGatewayService {
   constructor(
     private readonly store = new XmppAgentGatewayStore(),
     private readonly transport: AgentTaskTransport = new XmppAgentTaskTransport(),
+    private readonly resolveRequesterRoute: (
+      agentGroupId: string,
+      sessionId: string,
+    ) => SessionRouting | undefined = readSessionRouting,
   ) {}
 
   async handle(request: GatewayMailboxRequest, session: Session): Promise<void> {
@@ -126,10 +132,11 @@ export class XmppAgentGatewayService {
     }
     if (event.type === 'completed') {
       const completed = this.completeTask(task, event.payload.result, optionalString(event.payload.summary));
+      const delivery = await this.deliverRequesterResult(completed);
       await this.respondToWaiters(completed, {
         requestId: completed.correlationId,
         ok: true,
-        result: taskResult(completed),
+        result: taskResult(completed, delivery),
       });
       return;
     }
@@ -247,10 +254,11 @@ export class XmppAgentGatewayService {
       case 'task.complete': {
         const task = this.targetTask(request.payload, principal.jid);
         const completed = this.completeTask(task, request.payload.result, optionalString(request.payload.summary));
+        const delivery = await this.deliverRequesterResult(completed);
         await this.settle(
           completed,
           'completed',
-          { ok: true, result: taskResult(completed) },
+          { ok: true, result: taskResult(completed, delivery) },
           { result: completed.result, summary: completed.summary },
         );
         return { taskId: completed.taskId, status: completed.state };
@@ -341,6 +349,14 @@ export class XmppAgentGatewayService {
     if (!agent || agent.tenantId !== principal.tenantId) throw new Error('endpoint not found');
     const operation = agent.operations.find((item) => item.name === input.tool);
     if (!operation) throw new Error('operation not found');
+    if (input.delivery && input.delivery !== 'caller' && input.delivery !== 'requester')
+      throw new Error('invalid result delivery mode');
+    if (input.delivery === 'requester' && operation.name !== 'conversation.respond')
+      throw new Error('requester delivery is supported only for conversation.respond');
+    const requesterRoute =
+      input.delivery === 'requester' ? this.resolveRequesterRoute(session.agent_group_id, session.id) : undefined;
+    if (input.delivery === 'requester' && requesterRoute?.channelType !== 'xmpp')
+      throw new Error('requester delivery requires an active XMPP conversation');
     if (operation.authorization?.approvalRequired) throw new Error('operation requires approval');
     if (operation.authorization?.requiredPermissions?.length)
       throw new Error('operation is not authorized for this caller');
@@ -374,12 +390,16 @@ export class XmppAgentGatewayService {
       deadline: input.timeoutSeconds ? new Date(Date.now() + input.timeoutSeconds * 1000).toISOString() : undefined,
     });
     if (task.taskId !== taskId) {
+      if (requesterRoute)
+        this.store.setTaskDelivery(task.taskId, { ...requesterRoute, instance: requesterRoute.channelType });
       if (!wait) return task;
-      if (task.state === 'completed') return taskResult(task);
+      if (task.state === 'completed') return taskResult(task, await this.deliverRequesterResult(task));
       if (terminalTaskStates.has(task.state)) throw new Error(task.error?.message ?? `task ${task.state}`);
       this.store.addTaskWaiter(task.taskId, correlationId, session.agent_group_id, session.id);
       return DEFERRED;
     }
+    if (requesterRoute)
+      this.store.setTaskDelivery(task.taskId, { ...requesterRoute, instance: requesterRoute.channelType });
     if (wait) this.store.addTaskWaiter(task.taskId, correlationId, session.agent_group_id, session.id);
     await this.deliverTaskMessage(task, 'task_invoke', {
       operation: {
@@ -493,6 +513,30 @@ export class XmppAgentGatewayService {
     if (!notified) await this.emitRemoteEvent(task, wireType, remotePayload);
   }
 
+  private async deliverRequesterResult(task: AgentTaskRecord): Promise<RequesterDeliveryOutcome | undefined> {
+    const delivery = this.store.getTaskDelivery(task.taskId);
+    if (!delivery) return undefined;
+    if (delivery.deliveredAt) return { status: 'sent' };
+
+    const response =
+      task.result &&
+      typeof task.result === 'object' &&
+      typeof (task.result as { response?: unknown }).response === 'string'
+        ? (task.result as { response: string }).response.trim()
+        : '';
+    if (!response) return { status: 'failed', error: 'remote agent returned no response text' };
+
+    try {
+      await this.transport.deliverResultToRequester(task, delivery, response);
+      this.store.markTaskDelivered(task.taskId);
+      return { status: 'sent' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.warn('Failed to deliver remote-agent result directly to requester', { taskId: task.taskId, error: message });
+      return { status: 'failed', error: message };
+    }
+  }
+
   private async emitRemoteEvent(
     task: AgentTaskRecord,
     type: TaskWireEvent['type'],
@@ -527,11 +571,17 @@ function classifyError(message: string): string {
   return 'gateway-error';
 }
 
-function taskResult(task: AgentTaskRecord): Record<string, unknown> {
+interface RequesterDeliveryOutcome {
+  status: 'sent' | 'failed';
+  error?: string;
+}
+
+function taskResult(task: AgentTaskRecord, delivery?: RequesterDeliveryOutcome): Record<string, unknown> {
   return {
     taskId: task.taskId,
     status: task.state,
     structuredContent: task.result,
     summary: task.summary,
+    ...(delivery ? { requesterDelivery: delivery } : {}),
   };
 }

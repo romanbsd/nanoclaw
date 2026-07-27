@@ -139,6 +139,29 @@ describe('XmppAgentTaskTransport', () => {
     });
   });
 
+  it('delivers a requested conversational result as the target agent', async () => {
+    await new XmppAgentTaskTransport().deliverResultToRequester(
+      task({ operation: 'conversation.respond' }),
+      {
+        channelType: 'xmpp',
+        platformId: 'john@agents.test/client',
+        threadId: null,
+        instance: 'xmpp',
+      },
+      'A note written by Mike.',
+    );
+
+    expect(deliver).toHaveBeenCalledWith({
+      channelType: 'xmpp',
+      platformId: 'john@agents.test/client',
+      threadId: null,
+      kind: 'chat',
+      content: JSON.stringify({ text: 'A note written by Mike.' }),
+      instance: 'xmpp',
+      senderIdentity: 'mike@agents.test',
+    });
+  });
+
   it('emits terminal events to remote callers but not to local callers', async () => {
     const transport = new XmppAgentTaskTransport();
     await transport.emit(task({ callerJid: 'remote@example.net' }), 'completed', {

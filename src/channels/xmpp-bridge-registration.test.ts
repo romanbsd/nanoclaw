@@ -37,6 +37,10 @@ describe('xmpp bridge registration', () => {
     );
     expect(contribution?.promptAddendum).toContain('agents.discover_endpoints');
     expect(contribution?.promptAddendum).toContain('conversation.respond');
+    expect(contribution?.promptAddendum).toContain('delivery');
+    expect(contribution?.promptAddendum).toContain('requester');
+    expect(contribution?.promptAddendum).toContain("never draft the other agent's message");
+    expect(contribution?.promptAddendum).toContain('without repeating the text or exposing result/status fields');
     expect(contribution?.promptAddendum).not.toContain('JID');
     expect(contribution?.promptAddendum).not.toContain('XMPP');
     expect(contribution?.env).toBeUndefined();
