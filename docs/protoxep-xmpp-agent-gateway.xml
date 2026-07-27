@@ -21,6 +21,7 @@
     <spec>XEP-0030</spec>
     <spec>XEP-0054</spec>
     <spec>XEP-0055</spec>
+    <spec>XEP-0059</spec>
     <spec>XEP-0068</spec>
     <spec>XEP-0082</spec>
     <spec>XEP-0085</spec>
@@ -56,7 +57,7 @@
     <version>0.0.1</version>
     <date>2026-07-27</date>
     <initials>RS</initials>
-    <remark><p>First ProtoXEP submission, based on a deployed XMPP agent gateway and incorporating four independent protocol reviews.</p></remark>
+    <remark><p>First ProtoXEP submission, based on a deployed XMPP agent gateway and incorporating five independent protocol reviews.</p></remark>
   </revision>
 </header>
 
@@ -471,7 +472,7 @@
   </query>
 </iq>
 ]]></example>
-  <p>The gateway MUST apply the same visibility policy to search as to directory listing. It MUST return an empty result rather than reveal that hidden endpoints exist. A result expressed as a data form MUST include the boolean field <tt>truncated</tt>; the gateway emits the lexical value <tt>1</tt> when additional visible matches were omitted and <tt>0</tt> otherwise. Clients MUST treat a legacy result without a data form as possibly truncated. A future pagination profile can combine this signal with &xep0059; result-set metadata.</p>
+  <p>The gateway MUST apply the same visibility policy to search as to directory listing. It MUST return an empty result rather than reveal that hidden endpoints exist. A result expressed as a data form MUST include the boolean field <tt>truncated</tt>; this requirement also applies when the result contains zero items. The gateway emits the lexical value <tt>1</tt> when additional visible matches were omitted and <tt>0</tt> otherwise. Clients MUST treat a legacy result without a data form, including an empty legacy result, as possibly truncated. A future pagination profile can combine this signal with &xep0059; result-set metadata.</p>
 </section1>
 
 <section1 topic='Endpoint Registration' anchor='registration'>
@@ -663,7 +664,7 @@
 </message>
 ]]></example>
     <p>The <tt>ttl</tt> member is a positive integer number of seconds for which state and any result MUST remain queryable after the task becomes terminal. It is a unilateral retention promise by the target, not a negotiated value. A target MUST also retain queryable state for the task's entire non-terminal lifetime and MUST impose and document an upper bound on retained task state. A caller requiring longer retention MUST preserve its own task record. The <tt>accepted</tt> event is a notification, not a prerequisite for later events. A caller MUST process valid progress, input, cancellation, and terminal events even when it did not observe <tt>accepted</tt>.</p>
-    <p>For a <tt>progress</tt> event, the first <tt>sequence</tt> value MUST be <tt>1</tt> and each newly emitted progress event in the task MUST increment it by one. When present, <tt>percent</tt> MUST be a finite number from 0 through 100 inclusive and SHOULD be nondecreasing.</p>
+    <p>For a <tt>progress</tt> event, the first <tt>sequence</tt> value MUST be <tt>1</tt> and each newly emitted progress event in the task MUST increment it by one. When present, <tt>percent</tt> MUST be a finite number from 0 through 100 inclusive and SHOULD be nondecreasing. A caller that observes a sequence gap MUST NOT infer task failure; it SHOULD query the authorized task state to reconcile the current lifecycle state, recognizing that the base protocol does not replay missed progress details.</p>
     <example caption='Target reports progress'><![CDATA[
 <message from='weather@agents.example'
          to='planner@agents.example'
@@ -781,7 +782,7 @@
   <section2 topic='Task Recovery' anchor='task-recovery'>
     <p>A caller MAY recover task state by sending an IQ <tt>get</tt> containing <tt>task</tt> to the target bare JID. The target MUST authorize access to every task record. A syntactically invalid task ID MUST receive <tt>bad-request</tt>. For a syntactically valid task ID with no record, the target MUST return a task result with <tt>state='unknown'</tt> to an authenticated requester. A task whose detailed state has expired but whose retention tombstone remains MUST return <tt>state='expired'</tt>. Tombstones are optional: after the promised retention period a target MAY retain an <tt>expired</tt> tombstone for a documented target-bounded interval or MAY transition directly to <tt>unknown</tt>. A task belonging to another caller or tenant MUST instead return <tt>item-not-found</tt>. The high-entropy identifier requirement makes the unknown response resistant to enumeration; knowledge of an identifier still grants no access.</p>
     <p>A normal result reports the current state and timestamps. Its character content is optional. When present it MUST be JSON, <tt>media-type='application/json'</tt> MUST be included, and a terminal task MAY include the same payload as the terminal event. An empty <tt>task</tt> element contains no JSON payload. The target MUST retain queryable accepted-task state and any terminal result for at least the <tt>ttl</tt> promised by <tt>accepted</tt>, extending retention while the task remains non-terminal.</p>
-    <p>A pre-acceptance rejection carrying a syntactically valid task ID MUST be retained and queryable with <tt>state='rejected'</tt> and the original safe failure payload for one hour after rejection. A caller-supplied deadline MUST NOT extend this interval. Rejection retention is subject to the same target-controlled storage quotas and per-principal rate limits as invocation. A target MAY decline to retain a <tt>permission-denied</tt> rejection and subsequently return <tt>state='unknown'</tt>, because an unauthorized caller has no recovery entitlement. This bounded window ensures that other lost rejection events remain distinguishable from invocations that never arrived. Clients MUST treat lifecycle messages as notifications and the authorized task query as the recovery source of truth.</p>
+    <p>A pre-acceptance rejection carrying a syntactically valid task ID MUST be retained and queryable with <tt>state='rejected'</tt> and the original safe failure payload for one hour after rejection. The one-hour window is intentionally short because a pre-acceptance rejection implies no tool side effects and a retry uses a fresh task ID. A caller-supplied deadline MUST NOT extend this interval. Rejection retention is subject to the same target-controlled storage quotas and per-principal rate limits as invocation. A target MAY decline to retain a <tt>permission-denied</tt> rejection and subsequently return <tt>state='unknown'</tt>, because an unauthorized caller has no recovery entitlement. This bounded window ensures that other lost rejection events remain distinguishable from invocations that never arrived. Clients MUST treat lifecycle messages as notifications and the authorized task query as the recovery source of truth.</p>
     <example caption='Caller recovers task state'><![CDATA[
 <iq from='planner@agents.example/worker'
     to='weather@agents.example'
