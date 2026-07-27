@@ -43,6 +43,12 @@
     <jid>roman.shterenzon@gmail.com</jid>
   </author>
   <revision>
+    <version>0.0.3</version>
+    <date>2026-07-28</date>
+    <initials>RS</initials>
+    <remark><p>Clarify durable IQ acceptance and canonical retrieval, complete JSON Schema dialect rules, encode unrestricted MCP tool names in discovery nodes, tighten revision semantics, add a federated example, and improve editorial structure.</p></remark>
+  </revision>
+  <revision>
     <version>0.0.2</version>
     <date>2026-07-28</date>
     <initials>RS</initials>
@@ -57,11 +63,10 @@
 </header>
 
 <section1 topic='Introduction' anchor='intro'>
-  <p>AI agents are commonly exposed as local processes, HTTP services, or Model Context Protocol (MCP) servers. Those transports do not by themselves provide globally addressable identities, federated routing, human-to-agent messaging, presence, or discovery through an existing communications network. XMPP already provides those properties. This specification nevertheless requires federated visibility and invocation to be denied by default until an operator explicitly enables the remote domain or principal.</p>
-  <p>This document defines a protocol by which an XMPP service hosts one or more addressable agent endpoints. An endpoint has a bare JID, public identity metadata, immutable versioned manifests, and zero or more tools based on and bridgeable to the MCP Tool data model. Clients discover gateways and endpoints with &xep0030;, optionally search an agent directory with &xep0055;, obtain structured metadata with &xep0128;, retrieve JSON Schemas, and execute tools through a durable asynchronous task protocol.</p>
-  <p>This protocol does not tunnel MCP JSON-RPC messages and does not replace MCP initialization, resources, prompts, sampling, elicitation, Tasks, or HTTP authorization. It defines an independent XMPP manifest and preserves an MCP <tt>Tool</tt> and <tt>CallToolResult</tt> where the mapping is lossless. A bridge MUST report semantic loss instead of claiming transparent MCP compatibility.</p>
-  <p>The discovery, administrative provisioning, durable-task, MCP-bridge, and human-messaging features are separate conformance profiles within this one specification. The task layer is deliberately generic and can be reused by long-running XMPP services unrelated to agents or MCP.</p>
-  <p>This specification grew out of real-world implementation work on orchestrating multiple agents over XMPP. Openfire was used as the XMPP server during development and integration testing. The protocol defined here generalizes that deployed experience into provisional namespaces rooted at <tt>urn:xmpp</tt>.</p>
+  <p>XMPP provides addressable identities, federation, routing, presence, and discovery that local processes, HTTP services, and MCP servers do not provide by themselves. This specification applies those properties to agent endpoints while denying federated visibility and invocation by default.</p>
+  <p>An endpoint has a bare JID, immutable versioned manifests, and tools based on and bridgeable to the MCP Tool data model. Clients use XMPP discovery, optional directory search, separately retrieved JSON Schemas, and a durable asynchronous task protocol.</p>
+  <p>The protocol is not an MCP JSON-RPC tunnel. Discovery, administration, durable tasks, MCP bridging, and human messaging are separate conformance profiles within this one document. A bridge preserves MCP objects where lossless and reports semantic loss otherwise.</p>
+  <p>This work grew out of real-world multi-agent orchestration. Openfire was used during development and integration testing.</p>
 </section1>
 
 <section1 topic='Requirements' anchor='reqs'>
@@ -164,8 +169,8 @@
     <tr><td>Task interactive input</td><td><tt>urn:xmpp:agent-task:0#input</tt></td></tr>
   </table>
   <p>An endpoint identifier is its normalized bare JID. A resourcepart MUST NOT be present. Implementations MUST compare endpoint identifiers according to the XMPP address comparison rules and MUST NOT compare display strings or URI wrappers.</p>
-  <p>Endpoint API versions MUST match <tt>[A-Za-z0-9._~-]{1,64}</tt>, are case-sensitive opaque strings, and are compared exactly. Empty values and whitespace are forbidden. A tool name MUST match <tt>[A-Za-z0-9_.-]{1,128}</tt>. These restrictions preserve valid MCP names such as <tt>_internal.lookup</tt> and <tt>3d.render</tt> while allowing unescaped discovery nodes.</p>
-  <p>A tool collection node is formed by appending <tt>#</tt> and the exact API version to <tt>urn:xmpp:agent-tools:0</tt>. A tool node is formed by appending <tt>#</tt>, the exact API version, another <tt>#</tt>, and the tool name to <tt>urn:xmpp:agent-tool:0</tt>. For example, <tt>forecast.get</tt> in version <tt>1.4.0</tt> has node <tt>urn:xmpp:agent-tool:0#1.4.0#forecast.get</tt>. Comparison is exact; percent encoding is not permitted.</p>
+  <p>Endpoint API versions MUST match <tt>[A-Za-z0-9._~-]{1,64}</tt>, are case-sensitive opaque strings, and are compared exactly. Empty values and whitespace are forbidden. A tool name is the exact MCP name: it MUST be a nonempty JSON string, MUST contain only characters legal in XML 1.0 when carried on the wire, and is compared code point by code point without Unicode normalization. Implementations SHOULD follow MCP's recommended length and ASCII character set, but this protocol imposes no smaller character repertoire or maximum beyond the advertised manifest and stanza-size limits.</p>
+  <p>A tool collection node is formed by appending <tt>#</tt> and the exact API version to <tt>urn:xmpp:agent-tools:0</tt>. A tool node is formed by appending <tt>#</tt>, the exact API version, another <tt>#</tt>, and the unpadded base64url encoding from RFC 4648 Section 5 of the exact UTF-8 tool name to <tt>urn:xmpp:agent-tool:0</tt>. For example, <tt>forecast.get</tt> in version <tt>1.4.0</tt> has node <tt>urn:xmpp:agent-tool:0#1.4.0#Zm9yZWNhc3QuZ2V0</tt>. Decoders MUST reject padding, noncanonical encodings, invalid UTF-8, empty decoded names, and decoded names that violate the preceding limits.</p>
 </section1>
 
 <section1 topic='Architecture and Hosting' anchor='architecture'>
@@ -327,7 +332,7 @@
       <field var='description'><value>Provides weather forecasts.</value></field>
       <field var='version'><value>1.4.0</value></field>
       <field var='manifest_hash_algo'><value>sha-256</value></field>
-      <field var='manifest_hash_value'><value>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</value></field>
+      <field var='manifest_hash_value'><value>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</value></field>
       <field var='cold_start_supported'><value>1</value></field>
       <field var='request_replay_seconds'><value>86400</value></field>
     </x>
@@ -336,7 +341,7 @@
 ]]></example>
   </section2>
   <section2 topic='Listing Tools' anchor='list-tools'>
-    <p>A client lists an endpoint's tools by sending a <tt>disco#items</tt> query to the endpoint JID using the version-pinned collection node <tt>urn:xmpp:agent-tools:0#VERSION</tt>. Each item MUST use the endpoint JID, MUST identify the same version and tool with a tool node, and SHOULD include a human-readable name. Tool listing MUST support &xep0059;, ordered by exact tool name using octetwise ascending order; the complete tool node is the stable RSM item ID. Counts include only tools visible to the requester.</p>
+    <p>A client lists an endpoint's tools by sending a <tt>disco#items</tt> query to the endpoint JID using the version-pinned collection node <tt>urn:xmpp:agent-tools:0#VERSION</tt>. Each item MUST use the endpoint JID, MUST identify the same version and tool with a tool node, and SHOULD include a human-readable name. Tool listing MUST support &xep0059;, ordered by the exact UTF-8 tool-name bytes in octetwise ascending order; the complete encoded tool node is the stable RSM item ID. Counts include only tools visible to the requester.</p>
     <p>The collection node MUST answer <tt>disco#info</tt> with identity <tt>automation/agent-tool-collection</tt> and features <tt>http://jabber.org/protocol/disco#info</tt> and <tt>http://jabber.org/protocol/disco#items</tt>. Its version is fixed by the node identifier.</p>
     <example caption='Client lists endpoint tools'><![CDATA[
 <iq from='juliet@example.net/phone'
@@ -356,11 +361,11 @@
   <query xmlns='http://jabber.org/protocol/disco#items'
          node='urn:xmpp:agent-tools:0#1.4.0'>
     <item jid='weather@agents.example'
-          node='urn:xmpp:agent-tool:0#1.4.0#forecast.get'
+          node='urn:xmpp:agent-tool:0#1.4.0#Zm9yZWNhc3QuZ2V0'
           name='Get Forecast'/>
     <set xmlns='http://jabber.org/protocol/rsm'>
-      <first>urn:xmpp:agent-tool:0#1.4.0#forecast.get</first>
-      <last>urn:xmpp:agent-tool:0#1.4.0#forecast.get</last>
+      <first>urn:xmpp:agent-tool:0#1.4.0#Zm9yZWNhc3QuZ2V0</first>
+      <last>urn:xmpp:agent-tool:0#1.4.0#Zm9yZWNhc3QuZ2V0</last>
       <count>1</count>
     </set>
   </query>
@@ -392,7 +397,7 @@
     id='tool-info-1'
     type='get'>
   <query xmlns='http://jabber.org/protocol/disco#info'
-         node='urn:xmpp:agent-tool:0#1.4.0#forecast.get'/>
+         node='urn:xmpp:agent-tool:0#1.4.0#Zm9yZWNhc3QuZ2V0'/>
 </iq>
 
 <iq from='weather@agents.example'
@@ -400,7 +405,7 @@
     id='tool-info-1'
     type='result'>
   <query xmlns='http://jabber.org/protocol/disco#info'
-         node='urn:xmpp:agent-tool:0#1.4.0#forecast.get'>
+         node='urn:xmpp:agent-tool:0#1.4.0#Zm9yZWNhc3QuZ2V0'>
     <identity category='automation' type='agent-tool' name='Get Forecast'/>
     <feature var='http://jabber.org/protocol/disco#info'/>
     <feature var='urn:xmpp:agent-tool:0'/>
@@ -414,7 +419,7 @@
       <field var='description'><value>Gets a forecast for one city.</value></field>
       <field var='api_version'><value>1.4.0</value></field>
       <field var='input_schema_hash_algo'><value>sha-256</value></field>
-      <field var='input_schema_hash_value'><value>AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=</value></field>
+      <field var='input_schema_hash_value'><value>XxGP62PwgOW9NLxx8ysunvuijMhSd0y4j1SSRTAbt7c=</value></field>
       <field var='read_only'><value>1</value></field>
       <field var='destructive'><value>0</value></field>
       <field var='idempotent'><value>1</value></field>
@@ -424,7 +429,7 @@
 ]]></example>
   </section2>
   <section2 topic='Retrieving Tool Schemas' anchor='schemas'>
-    <p>To avoid placing large JSON Schemas in discovery responses, a client retrieves each schema with an IQ <tt>get</tt> containing <tt>schema-request</tt>. The <tt>tool</tt>, <tt>version</tt>, and <tt>direction</tt> attributes are REQUIRED. The request MUST include the expected manifest hash. The response contains <tt>schema</tt> with the exact version and media type plus &xep0300; hash children for the manifest and schema. A target MUST return <tt>conflict</tt> when the supplied manifest hash does not select the immutable registered object.</p>
+    <p>To avoid placing large JSON Schemas in discovery responses, a client retrieves each schema with an IQ <tt>get</tt> containing <tt>schema-request</tt>. The <tt>tool</tt>, <tt>version</tt>, and <tt>direction</tt> attributes are REQUIRED. The request MUST include the expected manifest hash. The response contains <tt>schema</tt> with the exact version and media type plus &xep0300; hash children for the manifest and schema. After XML character extraction, its <tt>json</tt> content MUST be the exact RFC 8785 canonical UTF-8 bytes represented by the schema hash. A target MUST return <tt>conflict</tt> when the supplied manifest hash does not select the immutable registered object.</p>
     <example caption='Client retrieves a tool input schema'><![CDATA[
 <iq from='juliet@example.net/phone'
     to='weather@agents.example'
@@ -434,7 +439,7 @@
                   tool='forecast.get'
                   version='1.4.0'
                   direction='input'>
-    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</hash>
+    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</hash>
   </schema-request>
 </iq>
 
@@ -448,19 +453,27 @@
           direction='input'
           media-type='application/schema+json'>
     <manifest-hash>
-      <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</hash>
+      <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</hash>
     </manifest-hash>
     <schema-hash>
-      <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=</hash>
+      <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>XxGP62PwgOW9NLxx8ysunvuijMhSd0y4j1SSRTAbt7c=</hash>
     </schema-hash>
-    <json>
-    {"type":"object","properties":{"city":{"type":"string"}},
-     "required":["city"],"additionalProperties":false}
-    </json>
+    <json>{"additionalProperties":false,"properties":{"city":{"type":"string"}},"required":["city"],"type":"object"}</json>
   </schema>
 </iq>
 ]]></example>
-    <p>Tool schemas MUST be valid JSON Schema objects. Version 0 recognizes the 2020-12 dialect URI; omission of <tt>$schema</tt> selects that dialect. Implementations MUST support its Core, Applicator, Validation, Meta-Data, Format-Annotation, Content, and Unevaluated vocabularies. <tt>format</tt> is annotation-only unless a manifest extension explicitly requires assertion and the target supports it. An input schema MUST have an object root. <tt>$id</tt> establishes the normal base URI, but automatic network retrieval is forbidden. Same-document <tt>$ref</tt> and <tt>$dynamicRef</tt> MUST be supported; external references require an explicit allowlist and resource budget. Regular expressions use the ECMA-262-compatible semantics required by JSON Schema and MUST be resource bounded. Unknown annotation keywords MAY be retained and ignored; an unsupported required vocabulary or assertion keyword MUST cause registration to fail. The target's evaluation of the exact registered schema is authoritative.</p>
+    <p>Tool schemas MUST be valid JSON Schema objects. Version 0 uses these rules:</p>
+    <ul>
+      <li>The recognized dialect is JSON Schema 2020-12; omission of <tt>$schema</tt> selects it.</li>
+      <li>Core, Applicator, Validation, Meta-Data, Format-Annotation, Content, and Unevaluated vocabularies are required. <tt>format</tt> is annotation-only unless an extension explicitly requires supported assertion behavior.</li>
+      <li>An input schema MUST have an object root.</li>
+      <li><tt>$id</tt> establishes the normal base URI, but automatic network retrieval is forbidden.</li>
+      <li>Same-document <tt>$ref</tt>, <tt>$anchor</tt>, <tt>$dynamicRef</tt>, and <tt>$dynamicAnchor</tt> MUST be supported. External references require an explicit allowlist and resource budget.</li>
+      <li>A vocabulary declared <tt>true</tt> in <tt>$vocabulary</tt> is required and MUST cause registration to fail when unsupported. An unsupported vocabulary declared <tt>false</tt> MAY be ignored only according to its optional semantics.</li>
+      <li>Regular expressions use the ECMA-262-compatible semantics required by JSON Schema and MUST be resource bounded.</li>
+      <li>Unknown annotation keywords MAY be retained and ignored; an unsupported assertion keyword MUST cause registration to fail.</li>
+    </ul>
+    <p>The target's evaluation of the exact registered schema is authoritative.</p>
   </section2>
   <section2 topic='Identity and Presence' anchor='identity-presence'>
     <p>An endpoint MAY publish a profile with &xep0292;. For compatibility with deployed clients, it MAY also answer &xep0054; requests. Profile information disclosed publicly MUST be limited to data intended for all requesters.</p>
@@ -653,7 +666,7 @@
         "properties": {
           "name": {
             "type":"string",
-            "pattern":"^[A-Za-z0-9_.-]{1,128}$"
+            "minLength":1
           },
           "title": {"type":"string","maxLength":256},
           "description": {"type":"string","maxLength":8192},
@@ -720,7 +733,7 @@
   <registered xmlns='urn:xmpp:agent-api:0'
               jid='weather@agents.example'
               version='1.4.0'>
-    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</hash>
+    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</hash>
   </registered>
 </iq>
 ]]></example>
@@ -744,7 +757,7 @@
   <activate xmlns='urn:xmpp:agent-api:0'
             jid='weather@agents.example'
             version='1.4.0'>
-    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</hash>
+    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</hash>
   </activate>
 </iq>
 
@@ -759,7 +772,13 @@
 ]]></example>
   </section2>
   <section2 topic='Manifest Retrieval' anchor='manifest-retrieval'>
-    <p>A client retrieves a manifest by sending an IQ <tt>get</tt> containing <tt>manifest-request</tt> to the endpoint. Omitting <tt>version</tt> requests the active version; a client MUST then pin the returned version and hash before listing tools, retrieving schemas, or invoking. Supplying <tt>version</tt> requests that exact immutable version. The result contains the exact version, <tt>media-type='application/json'</tt>, an &xep0300; hash, and the registered JSON document. Access control MUST be identical to the corresponding tool and schema discovery policy.</p>
+    <p>A client retrieves a manifest by sending an IQ <tt>get</tt> containing <tt>manifest-request</tt> to the endpoint. Omitting <tt>version</tt> requests the active version; a client MUST then pin the returned version and hash before listing tools, retrieving schemas, or invoking. Supplying <tt>version</tt> requests that exact immutable version.</p>
+    <ul>
+      <li>The result MUST contain the exact version, <tt>media-type='application/json'</tt>, an &xep0300; hash, and the canonical registered JSON document.</li>
+      <li>After XML character extraction, the UTF-8 bytes in <tt>json</tt> MUST be byte-for-byte identical to the RFC 8785 canonical bytes that were hashed and advertised.</li>
+      <li>The stored source formatting is not protocol-visible and MUST NOT affect retrieval or hash validation.</li>
+      <li>Access control MUST be identical to the corresponding tool and schema discovery policy.</li>
+    </ul>
     <p>A previously registered version remains addressable by exact value to a client that recorded it. Version enumeration is not defined. The target MUST retain the exact manifest and schemas selected at task admission through the task lifetime and promised result-retention period.</p>
     <example caption='Client retrieves the selected manifest'><![CDATA[
 <iq from='juliet@example.net/phone'
@@ -776,11 +795,8 @@
   <manifest xmlns='urn:xmpp:agent-api:0'
             version='1.4.0'
             media-type='application/json'>
-    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</hash>
-    <json>
-    {"manifestSpecVersion":"0","agent":{"jid":"weather@agents.example",
-     "name":"weather","version":"1.4.0"},"tools":[]}
-    </json>
+    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</hash>
+    <json>{"agent":{"jid":"weather@agents.example","name":"weather","version":"1.4.0"},"manifestSpecVersion":"0","tools":[]}</json>
   </manifest>
 </iq>
 ]]></example>
@@ -898,7 +914,7 @@
           tool='forecast.get'
           api-version='1.4.0'>
     <manifest-hash>
-      <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</hash>
+      <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</hash>
     </manifest-hash>
     <arguments media-type='application/json'>{"city":"Riga"}</arguments>
     <deadline>2026-07-27T19:15:00Z</deadline>
@@ -920,10 +936,81 @@
     <p>The <tt>request-id</tt>, <tt>tool</tt>, <tt>api-version</tt>, manifest hash, and <tt>arguments</tt> are REQUIRED. The arguments element MUST include <tt>media-type='application/json'</tt>. A target MUST pin the exact manifest and schemas before admission. The authoritative authorization principal is the immediate authenticated sender's bare JID. The full JID that issued the IQ is the default best-effort notification route; any authorized resource of the same bare JID can use recovery operations.</p>
     <p>The target computes a replay fingerprint over the authenticated caller bare JID, target bare JID, protocol namespace, request ID, tool, API version, manifest hash, canonical arguments, deadline, and every security-relevant extension. During the advertised replay window, reuse with the same fingerprint MUST return the same accepted task and MUST NOT execute twice; reuse with a different fingerprint MUST fail with <tt>conflict</tt>. A target MUST retain the replay record through the longer of that window, the task lifetime, and the promised result-retention period.</p>
     <p>After the advertised replay window and all required task retention have expired, a target MAY forget the request ID and MAY admit a repeated request as new work. Therefore a caller MUST NOT retry after that window without tool-specific reconciliation. This protocol provides at-most-once task admission only inside the replay-retention window and does not claim exactly-once external side effects.</p>
-    <p>Malformed, unauthorized, conflicting, unavailable, expired, or schema-invalid requests fail before admission with an ordinary IQ error and create no task. After authorization, validation, and durable creation, the IQ result contains <tt>accepted</tt>. Loss of the IQ result leaves execution uncertain; the caller MUST retry the identical request ID rather than create a new request. &xep0184; does not apply to IQ admission.</p>
+    <p>An IQ result containing <tt>accepted</tt> represents durable task acceptance, not merely receipt of the request. The target MUST persist the task and replay record before sending that result.</p>
+    <ul>
+      <li>Malformed, unauthorized, conflicting, unavailable, expired, or schema-invalid requests fail before admission with an ordinary IQ error and create no task.</li>
+      <li>Loss of the IQ result leaves execution uncertain; the caller MUST retry the identical request ID rather than create a new request.</li>
+      <li>&xep0184; does not apply to IQ admission.</li>
+    </ul>
+  </section2>
+  <section2 topic='Federated Invocation Example' anchor='federated-example'>
+    <p>This example shows a caller at <tt>example.com</tt> discovering and invoking an endpoint at <tt>agents.example</tt>. Normal XMPP server-to-server authentication establishes the immediate sender domain; the target's explicit federation policy still determines visibility and authorization.</p>
+    <example caption='Federated discovery, durable acceptance, and completion'><![CDATA[
+<iq from='alice@example.com/laptop'
+    to='agents.example'
+    id='federated-disco-1'
+    type='get'>
+  <query xmlns='http://jabber.org/protocol/disco#info'/>
+</iq>
+
+<iq from='agents.example'
+    to='alice@example.com/laptop'
+    id='federated-disco-1'
+    type='result'>
+  <query xmlns='http://jabber.org/protocol/disco#info'>
+    <identity category='automation' type='agent-gateway'/>
+    <feature var='http://jabber.org/protocol/disco#info'/>
+    <feature var='http://jabber.org/protocol/disco#items'/>
+    <feature var='urn:xmpp:agent-directory:0'/>
+  </query>
+</iq>
+
+<iq from='alice@example.com/laptop'
+    to='weather@agents.example'
+    id='federated-invoke-1'
+    type='set'>
+  <invoke xmlns='urn:xmpp:agent-task:0'
+          request-id='req-f83bf930e7ae45e6bddca1afb566df08'
+          tool='forecast.get'
+          api-version='1.4.0'>
+    <manifest-hash>
+      <hash xmlns='urn:xmpp:hashes:2'
+            algo='sha-256'>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</hash>
+    </manifest-hash>
+    <arguments media-type='application/json'>{"city":"Riga"}</arguments>
+  </invoke>
+</iq>
+
+<iq from='weather@agents.example'
+    to='alice@example.com/laptop'
+    id='federated-invoke-1'
+    type='result'>
+  <accepted xmlns='urn:xmpp:agent-task:0'
+            request-id='req-f83bf930e7ae45e6bddca1afb566df08'
+            task-id='task-c27daf5e3a9b45e086a6616e28139dcb'
+            revision='0'
+            created='2026-07-28T10:00:00Z'
+            retain-until='2026-07-29T10:00:00Z'/>
+</iq>
+
+<message from='weather@agents.example'
+         to='alice@example.com/laptop'
+         id='federated-result-1'
+         type='normal'>
+  <event xmlns='urn:xmpp:agent-task:0'
+         task-id='task-c27daf5e3a9b45e086a6616e28139dcb'
+         event-id='evt-f53573cb922d44be97a674971aa9da71'
+         revision='1'
+         type='completed'>
+    {"result":{"content":[{"type":"text","text":"Light rain, 18 C"}],
+               "structuredContent":{"summary":"Light rain, 18 C"},
+               "isError":false}}
+  </event>
+</message>
+]]></example>
   </section2>
   <section2 topic='Lifecycle Events' anchor='events'>
-    <p>The target sends best-effort lifecycle notifications as normal messages containing an <tt>event</tt> element. The event text is a JSON object governed by <link url='#event-json-schemas'>Lifecycle JSON Schemas</link>. Every event carries the receiver-generated task ID, a globally unique unpredictable <tt>event-id</tt>, and a global monotonically increasing <tt>revision</tt>. Revision <tt>0</tt> is the accepted state returned by IQ; every later committed state change increments it by one. Revisions order all event types, not only progress.</p>
+    <p>The target sends best-effort lifecycle notifications as normal messages containing an <tt>event</tt> element. The event text is a JSON object governed by <link url='#event-json-schemas'>Lifecycle JSON Schemas</link>. Every event carries the receiver-generated task ID, a globally unique unpredictable <tt>event-id</tt>, and a global revision. Revision <tt>0</tt> is the accepted state returned by IQ. Each committed state transition MUST increase the revision by exactly one and generate exactly one event at that revision. Each committed progress update likewise increases it by exactly one. Delivery can lose an event, but the target does not create revision gaps through hidden transitions.</p>
     <table caption='Task lifecycle event types'>
       <tr><th>Type</th><th>Sender</th><th>Required or common JSON members</th></tr>
       <tr><td><tt>status</tt></td><td>Target</td><td><tt>state</tt> and <tt>updatedAt</tt>.</td></tr>
@@ -1102,7 +1189,13 @@
     <p>Validation, rejection, queueing, startup, and caller-side timeouts are local conditions, not interoperable task states. A task exists only after durable acceptance. The permitted transitions are: <tt>accepted</tt> to <tt>running</tt>, <tt>input_required</tt>, <tt>cancelling</tt>, or any terminal state; <tt>running</tt> to <tt>input_required</tt>, <tt>cancelling</tt>, or any terminal state; <tt>input_required</tt> to <tt>running</tt>, <tt>cancelling</tt>, or any terminal state; and <tt>cancelling</tt> to any terminal state. Terminal states are immutable.</p>
   </section2>
   <section2 topic='Task Recovery' anchor='task-recovery'>
-    <p>A caller recovers state with IQ <tt>get</tt> containing <tt>task-state-request</tt> and retrieves a terminal result with a separate <tt>task-result-request</tt>. The target MUST authorize every operation against the caller bare JID. Syntactically invalid identifiers receive <tt>bad-request</tt>. Unknown, expired, and unauthorized task IDs MUST all receive the same <tt>item-not-found</tt> error with observably equivalent payload and SHOULD receive similar timing and rate limiting.</p>
+    <p>A caller recovers state with IQ <tt>get</tt> containing <tt>task-state-request</tt> and retrieves a terminal result with a separate <tt>task-result-request</tt>.</p>
+    <ul>
+      <li>The target MUST authorize every operation against the caller bare JID.</li>
+      <li>Syntactically invalid identifiers receive <tt>bad-request</tt>.</li>
+      <li>Nonexistent, expired, unauthorized, and cross-tenant task IDs MUST all receive the same <tt>item-not-found</tt> condition and safe error payload.</li>
+      <li>Those cases SHOULD use similar response timing and identical rate-limiting classes so they remain observationally equivalent.</li>
+    </ul>
     <p><tt>task-state</tt> MUST return the target endpoint bare JID, exact API version and manifest hash, state, current global revision, creation and update times, retention deadline, and deadline if any. While input is pending it MUST include <tt>pending-input media-type='application/json'</tt> containing the complete <tt>input_required</tt> object. A terminal state MUST identify whether a retained result is available. <tt>task-result</tt> is valid only for a terminal task, returns the immutable terminal state and complete retained payload, and MUST fail with <tt>unexpected-request</tt> while non-terminal. Notifications are advisory; these two IQ operations are the recovery source of truth.</p>
     <example caption='Caller recovers task state'><![CDATA[
 <iq from='planner@agents.example/worker'
@@ -1128,7 +1221,7 @@
               retain-until='2026-07-28T19:14:01Z'
               result-available='false'>
     <manifest-hash>
-      <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</hash>
+      <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>K2/YdwvIBAlfUIeZHiNCyiYA4m4W2wrEOqXQDoQyXp4=</hash>
     </manifest-hash>
   </task-state>
 </iq>
@@ -1225,7 +1318,8 @@
   </ul>
 </section1>
 
-<section1 topic='Implementation Notes' anchor='impl'>
+<section1 topic='Implementation Appendix' anchor='impl'>
+  <p>This section is informative. It records implementation guidance, MCP mapping, caching behavior, and deployed predecessor status separately from the normative protocol definition.</p>
   <section2 topic='Gateway and Model Boundary' anchor='model-boundary'>
     <p>This subsection is informative. The XMPP gateway is the protocol endpoint; an LLM, provider runtime, or tool implementation need not parse or generate XMPP stanzas, JIDs, namespace identifiers, tenant identifiers, or delivery envelopes. A useful implementation presents a transport-neutral contract containing the selected tool name, validated arguments, safe tool metadata, and only the event data needed to perform the work. Opaque endpoint and task handles reduce accidental transport disclosure.</p>
     <p>After wire validation, a target gateway can dispatch a task to an internal agent or model runtime. Task-scoped provider state should remain separate from ordinary channel conversation state. An action runtime can report completion, failure, progress, input requests, or cancellation through a transport-neutral action bound to the current task; the gateway then applies the state transition and constructs the authorized stanza.</p>
@@ -1245,7 +1339,7 @@
       <tr><td><tt>CallToolResult.isError=true</tt></td><td>A completed tool result, not an XMPP task-infrastructure failure.</td></tr>
       <tr><td><tt>_meta</tt> and annotations</td><td>Preserved where representable; unknown metadata MUST NOT affect authorization.</td></tr>
       <tr><td>Progress notification</td><td><tt>progress</tt> event.</td></tr>
-      <tr><td>Elicitation or human input</td><td><tt>input_required</tt> and <tt>input</tt> events; this is not a transparent MCP elicitation tunnel.</td></tr>
+      <tr><td>Elicitation or human input</td><td><tt>input_required</tt> notification and <tt>provide-input</tt> IQ; this is not a transparent MCP elicitation tunnel.</td></tr>
       <tr><td>Authorization</td><td>XMPP-authenticated principals plus gateway policy; HTTP OAuth tokens are not forwarded.</td></tr>
     </table>
     <p>MCP clients connected through a bridge SHOULD receive normal MCP tool objects. A bridge MUST preserve schemas, annotations, <tt>execution</tt>, <tt>content</tt>, <tt>structuredContent</tt>, <tt>isError</tt>, and <tt>_meta</tt> where representable; preserve MCP tool-list cursors internally; and report semantic loss when either side cannot represent a capability. The XMPP directory RSM cursor is not an MCP tool-list cursor.</p>
@@ -1425,7 +1519,7 @@
 
   <xs:simpleType name='toolName'>
     <xs:restriction base='xs:string'>
-      <xs:pattern value='[A-Za-z0-9_.-]{1,128}'/>
+      <xs:minLength value='1'/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -1631,7 +1725,7 @@
 
   <xs:simpleType name='toolName'>
     <xs:restriction base='xs:string'>
-      <xs:pattern value='[A-Za-z0-9_.-]{1,128}'/>
+      <xs:minLength value='1'/>
     </xs:restriction>
   </xs:simpleType>
 
