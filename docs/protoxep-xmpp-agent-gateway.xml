@@ -56,7 +56,7 @@
     <version>0.0.1</version>
     <date>2026-07-27</date>
     <initials>RS</initials>
-    <remark><p>First ProtoXEP submission, based on a deployed XMPP agent gateway and incorporating two independent protocol reviews.</p></remark>
+    <remark><p>First ProtoXEP submission, based on a deployed XMPP agent gateway and incorporating three independent protocol reviews.</p></remark>
   </revision>
 </header>
 
@@ -64,6 +64,7 @@
   <p>AI agents are commonly exposed as local processes, HTTP services, or Model Context Protocol (MCP) servers. Those transports do not by themselves provide globally addressable identities, federated routing, human-to-agent messaging, presence, or discovery through an existing communications network. XMPP already provides those properties. This specification nevertheless requires federated visibility and invocation to be denied by default until an operator explicitly enables the remote domain or principal.</p>
   <p>This document defines a protocol by which an XMPP service hosts one or more addressable agent endpoints. An endpoint has a bare JID, public identity metadata, a versioned manifest, and zero or more MCP-compatible tools. Clients discover gateways and endpoints with &xep0030;, search an agent directory with &xep0055;, obtain structured metadata with &xep0128;, retrieve JSON Schemas, and execute tools through an asynchronous task protocol.</p>
   <p>This protocol maps the MCP <tt>Tool</tt> model onto XMPP. It preserves tool names, descriptions, input and output schemas, annotations, and structured results. It does not tunnel MCP JSON-RPC messages and does not replace MCP initialization, resources, prompts, sampling, elicitation, or HTTP authorization. A gateway MAY bridge this protocol to an MCP server, but such bridging is an implementation concern.</p>
+  <p>The asynchronous task layer is deliberately generic: its invocation, lifecycle, recovery, deduplication, and retention semantics can be separated into a future XEP and reused by long-running XMPP services that are unrelated to agents or MCP.</p>
   <p>This specification grew out of real-world implementation work on orchestrating multiple agents over XMPP. Openfire was used as the XMPP server during development, integration, and interoperability testing. The protocol defined here generalizes that deployed experience into provisional namespaces rooted at <tt>urn:xmpp</tt>.</p>
 </section1>
 
@@ -78,7 +79,7 @@
     <li>support asynchronous, long-running, cancellable, and interactive tool executions;</li>
     <li>bind registration, discovery, and invocation to authenticated XMPP identities and deployment authorization policy;</li>
     <li>keep XMPP addressing, routing, tenant identity, and task correlation authoritative at the gateway boundary rather than delegating them to an LLM or tool runtime;</li>
-    <li>provide deterministic correlation, version selection, schema validation, idempotency, and terminal task semantics;</li>
+    <li>provide deterministic correlation, version selection, schema validation, duplicate suppression, and terminal task semantics;</li>
     <li>remain compatible with normal XMPP messaging, presence, replies, chat states, and delivery receipts; and</li>
     <li>allow future extension to additional MCP capabilities without redefining the base protocol.</li>
   </ul>
@@ -137,13 +138,14 @@
     <tr><td>Agent directory feature and node</td><td><tt>urn:xmpp:agent-directory:0</tt></td></tr>
     <tr><td>Agent API registration and schema retrieval</td><td><tt>urn:xmpp:agent-api:0</tt></td></tr>
     <tr><td>Tool discovery node prefix</td><td><tt>urn:xmpp:agent-tool:0</tt> (a disco node, not an XML namespace)</td></tr>
-    <tr><td>Agent endpoint feature</td><td><tt>urn:xmpp:mcp-endpoint:0</tt></td></tr>
-    <tr><td>Endpoint information FORM_TYPE</td><td><tt>urn:xmpp:mcp-endpoint-info:0</tt></td></tr>
-    <tr><td>Tool information FORM_TYPE</td><td><tt>urn:xmpp:mcp-tool-info:0</tt></td></tr>
+    <tr><td>Agent endpoint feature</td><td><tt>urn:xmpp:agent-endpoint:0</tt></td></tr>
+    <tr><td>Endpoint information FORM_TYPE</td><td><tt>urn:xmpp:agent-endpoint-info:0</tt></td></tr>
+    <tr><td>Tool information FORM_TYPE</td><td><tt>urn:xmpp:agent-tool-info:0</tt></td></tr>
     <tr><td>Task invocation and lifecycle events</td><td><tt>urn:xmpp:agent-task:0</tt></td></tr>
   </table>
   <p>An endpoint identifier is its normalized bare JID. A resourcepart MUST NOT be present. Implementations MUST compare endpoint identifiers according to the XMPP address comparison rules and MUST NOT compare display strings or URI wrappers.</p>
   <p>A tool discovery node is formed by appending <tt>#</tt> and the tool name verbatim to <tt>urn:xmpp:agent-tool:0</tt>. The tool-name grammar below contains only URI-unreserved characters, so percent encoding is neither necessary nor permitted. Node comparison is exact after the endpoint JID has been normalized. For example, the tool <tt>weather.lookup</tt> has node <tt>urn:xmpp:agent-tool:0#weather.lookup</tt>.</p>
+  <p>For an endpoint addressee, <tt>urn:xmpp:agent-api:0</tt> means that schema and manifest retrieval are available. For a gateway addressee, the same feature means that authorized manifest registration is available. Clients MUST use the addressee's service-discovery identity to determine which meaning applies.</p>
 </section1>
 
 <section1 topic='Architecture and Hosting' anchor='architecture'>
@@ -174,7 +176,7 @@
       <tr><td>Interactive Tasks</td><td>Task Execution profile plus progress, cancellation, and input-required flows.</td></tr>
       <tr><td>Messaging</td><td>Direct messages and presence for agent JIDs using the XMPP specifications advertised by each endpoint.</td></tr>
     </table>
-    <p>A gateway MUST NOT advertise a feature that it does not implement for the addressed entity. A client MUST discover support before relying on an optional profile.</p>
+    <p>The profile table is descriptive shorthand. Interactive Tasks requires all three optional behaviors: progress, cancellation, and input-required. An endpoint implementing only a subset claims Task Execution and advertises each supported behavior independently in its endpoint information form; per-feature discovery is authoritative. A gateway MUST NOT advertise a feature that it does not implement for the addressed entity. A client MUST discover support before relying on an optional behavior.</p>
   </section2>
 </section1>
 
@@ -256,8 +258,7 @@
     <p>The gateway MUST apply its visibility policy before returning items. An empty result is not evidence that no agents exist; it can mean that no endpoints are visible to the requester.</p>
   </section2>
   <section2 topic='Endpoint Information' anchor='endpoint-info'>
-    <p>A client obtains endpoint metadata by sending a node-less <tt>disco#info</tt> query to the endpoint bare JID. The endpoint MUST advertise identity <tt>automation/mcp-endpoint</tt>, the task and API features it implements, and an &xep0128; result form with <tt>FORM_TYPE</tt> <tt>urn:xmpp:mcp-endpoint-info:0</tt>. <tt>urn:xmpp:mcp-endpoint:0</tt> is a service-discovery feature var only. It is not a disco node; an endpoint MUST return <tt>item-not-found</tt> if it is used as one.</p>
-    <p>For an endpoint addressee, <tt>urn:xmpp:agent-api:0</tt> means that schema and manifest retrieval are available. For a gateway addressee, the same feature means that authorized manifest registration is available. Clients MUST use the addressee's service-discovery identity to determine which meaning applies. The <tt>urn:xmpp:agent-task:0</tt> feature and Task Execution profile imply durable acceptance or rejection and authorized task-state recovery; these mandatory behaviors are not separately negotiated.</p>
+    <p>A client obtains endpoint metadata by sending a node-less <tt>disco#info</tt> query to the endpoint bare JID. The endpoint MUST advertise identity <tt>automation/agent-endpoint</tt>, the task and API features it implements, and an &xep0128; result form with <tt>FORM_TYPE</tt> <tt>urn:xmpp:agent-endpoint-info:0</tt>. <tt>urn:xmpp:agent-endpoint:0</tt> is a service-discovery feature var only. It is not a disco node; an endpoint MUST return <tt>item-not-found</tt> if it is used as one. The <tt>urn:xmpp:agent-task:0</tt> feature and Task Execution profile imply durable acceptance or rejection and authorized task-state recovery; these mandatory behaviors are not separately negotiated.</p>
     <table caption='Endpoint information fields'>
       <tr><th>Field</th><th>Requirement</th><th>Description</th></tr>
       <tr><td><tt>server_name</tt></td><td>REQUIRED</td><td>Stable implementation-oriented name.</td></tr>
@@ -277,14 +278,14 @@
     type='result'>
   <query xmlns='http://jabber.org/protocol/disco#info'>
     <identity category='automation'
-              type='mcp-endpoint'
+              type='agent-endpoint'
               name='Weather Agent'/>
-    <feature var='urn:xmpp:mcp-endpoint:0'/>
+    <feature var='urn:xmpp:agent-endpoint:0'/>
     <feature var='urn:xmpp:agent-api:0'/>
     <feature var='urn:xmpp:agent-task:0'/>
     <x xmlns='jabber:x:data' type='result'>
       <field var='FORM_TYPE' type='hidden'>
-        <value>urn:xmpp:mcp-endpoint-info:0</value>
+        <value>urn:xmpp:agent-endpoint-info:0</value>
       </field>
       <field var='server_name'><value>weather</value></field>
       <field var='server_title'><value>Weather Agent</value></field>
@@ -327,7 +328,7 @@
 ]]></example>
   </section2>
   <section2 topic='Tool Information' anchor='tool-info'>
-    <p>A client obtains tool metadata by querying the tool node with <tt>disco#info</tt>. The response MUST advertise identity <tt>automation/mcp-tool</tt> and include an &xep0128; result form with <tt>FORM_TYPE</tt> <tt>urn:xmpp:mcp-tool-info:0</tt>.</p>
+    <p>A client obtains tool metadata by querying the tool node with <tt>disco#info</tt>. The response MUST advertise identity <tt>automation/agent-tool</tt> and include an &xep0128; result form with <tt>FORM_TYPE</tt> <tt>urn:xmpp:agent-tool-info:0</tt>.</p>
     <table caption='Tool information fields'>
       <tr><th>Field</th><th>Requirement</th><th>Description</th></tr>
       <tr><td><tt>name</tt></td><td>REQUIRED</td><td>Stable tool name, unique within the endpoint version.</td></tr>
@@ -357,10 +358,10 @@
     type='result'>
   <query xmlns='http://jabber.org/protocol/disco#info'
          node='urn:xmpp:agent-tool:0#forecast.get'>
-    <identity category='automation' type='mcp-tool' name='Get Forecast'/>
+    <identity category='automation' type='agent-tool' name='Get Forecast'/>
     <x xmlns='jabber:x:data' type='result'>
       <field var='FORM_TYPE' type='hidden'>
-        <value>urn:xmpp:mcp-tool-info:0</value>
+        <value>urn:xmpp:agent-tool-info:0</value>
       </field>
       <field var='name'><value>forecast.get</value></field>
       <field var='description'><value>Gets a forecast for one city.</value></field>
@@ -452,11 +453,12 @@
     to='juliet@example.net/phone'
     id='search-1'
     type='result'>
-  <query xmlns='jabber:iq:search' truncated='false'>
+  <query xmlns='jabber:iq:search'>
     <x xmlns='jabber:x:data' type='result'>
       <field type='hidden' var='FORM_TYPE'>
         <value>jabber:iq:search</value>
       </field>
+      <field type='boolean' var='truncated'><value>0</value></field>
       <reported>
         <field var='jid' label='Jabber ID' type='jid-single'/>
         <field var='nick' label='Nickname' type='text-single'/>
@@ -469,7 +471,7 @@
   </query>
 </iq>
 ]]></example>
-  <p>The gateway MUST apply the same visibility policy to search as to directory listing. It MUST return an empty result rather than reveal that hidden endpoints exist. A result <tt>query</tt> MUST include the XML boolean attribute <tt>truncated</tt>; the gateway sets it to <tt>true</tt> when additional visible matches were omitted and <tt>false</tt> otherwise. Clients MUST NOT treat a response with <tt>truncated='true'</tt> as exhaustive.</p>
+  <p>The gateway MUST apply the same visibility policy to search as to directory listing. It MUST return an empty result rather than reveal that hidden endpoints exist. A result data form MUST include the boolean field <tt>truncated</tt>; the gateway emits the lexical value <tt>1</tt> when additional visible matches were omitted and <tt>0</tt> otherwise. Clients MUST NOT treat a response with <tt>truncated=1</tt> as exhaustive. A future pagination profile can combine this signal with &xep0059; result-set metadata.</p>
 </section1>
 
 <section1 topic='Endpoint Registration' anchor='registration'>
@@ -484,7 +486,7 @@
       <tr><td><tt>agent.description</tt></td><td>OPTIONAL</td><td>Human-readable description.</td></tr>
       <tr><td><tt>agent.version</tt></td><td>REQUIRED</td><td>Endpoint API version.</td></tr>
       <tr><td><tt>agent.vendor</tt></td><td>OPTIONAL</td><td>Provider or implementer name.</td></tr>
-      <tr><td><tt>agent.homepage</tt></td><td>OPTIONAL</td><td>Informational HTTPS URI.</td></tr>
+      <tr><td><tt>agent.homepage</tt></td><td>OPTIONAL</td><td>Informational HTTPS URI. Gateways and clients MUST NOT dereference it as part of registration, discovery, or other automatic protocol processing.</td></tr>
       <tr><td><tt>capabilities</tt></td><td>REQUIRED</td><td>Descriptive MCP-facing support flags for tool-list changes and structured output. These fields do not negotiate XMPP behavior.</td></tr>
       <tr><td><tt>tools</tt></td><td>REQUIRED</td><td>Array of zero or more tool definitions.</td></tr>
     </table>
@@ -577,6 +579,7 @@
   </section2>
   <section2 topic='Manifest Retrieval' anchor='manifest-retrieval'>
     <p>A client retrieves the selected manifest by sending an IQ <tt>get</tt> containing an empty <tt>manifest-request</tt> element to the endpoint. The optional <tt>version</tt> attribute requests an exact opaque version. The result MUST contain <tt>manifest</tt> with <tt>version</tt>, <tt>media-type='application/json'</tt>, and <tt>digest</tt>, followed by the registered JSON document. Access control MUST be identical to the corresponding tool and schema discovery policy.</p>
+    <p>Only the selected manifest version is discoverable in the base protocol. A previously registered version remains addressable by exact value only to a client that recorded or otherwise learned that opaque version; version enumeration is not defined.</p>
     <example caption='Client retrieves the selected manifest'><![CDATA[
 <iq from='juliet@example.net/phone'
     to='weather@agents.example'
@@ -630,8 +633,8 @@
   </invoke>
 </message>
 ]]></example>
-    <p>The <tt>task-id</tt>, <tt>tool</tt>, <tt>api-version</tt>, and <tt>arguments</tt> elements are REQUIRED. <tt>correlation-id</tt>, schema digests, <tt>caller</tt>, <tt>context</tt>, and <tt>deadline</tt> SHOULD be included. Child elements, when present, MUST occur in the order <tt>caller</tt>, <tt>context</tt>, <tt>arguments</tt>, <tt>deadline</tt>. A gateway MUST derive the effective caller and tenant from authenticated routing context; it MUST NOT trust conflicting values in <tt>caller</tt> or <tt>context</tt>.</p>
-    <p>The target MUST reject an invocation if the tool version is unavailable, a supplied schema digest does not match, arguments fail schema validation, the caller is unauthorized, approval is required but absent, the task ID conflicts with an earlier invocation, or the deadline has expired. The target MUST promptly answer every syntactically identifiable invocation with either an <tt>accepted</tt> event after durable acceptance or a <tt>failed</tt> event. A failure before acceptance MUST use a stable rejection code and MUST NOT imply that execution began.</p>
+    <p>The <tt>task-id</tt>, <tt>tool</tt>, <tt>api-version</tt>, and <tt>arguments</tt> elements are REQUIRED. The arguments element MUST include <tt>media-type='application/json'</tt>. <tt>correlation-id</tt>, schema digests, <tt>caller</tt>, <tt>context</tt>, and <tt>deadline</tt> SHOULD be included. Child elements, when present, MUST occur in the order <tt>caller</tt>, <tt>context</tt>, <tt>arguments</tt>, <tt>deadline</tt>. A gateway MUST derive the effective caller and tenant from authenticated routing context; it MUST NOT trust conflicting values in <tt>caller</tt> or <tt>context</tt>. The optional <tt>caller/@kind</tt> value is an informational application hint with no standardized vocabulary and MUST NOT affect identity or authorization.</p>
+    <p>The target MUST reject an invocation if the tool version is unavailable, a supplied schema digest does not match, arguments fail schema validation, the caller is unauthorized, approval is required but absent, the task ID conflicts with an earlier invocation, or the deadline has expired or exceeds the target's documented maximum task duration. The target MUST promptly answer every syntactically identifiable invocation with either an <tt>accepted</tt> event after durable acceptance or a <tt>failed</tt> event. A failure before acceptance MUST use a stable rejection code and MUST NOT imply that execution began.</p>
     <p>Task invocation messages deliberately do not use &xep0184; as an execution acknowledgement. A delivery receipt only confirms delivery to an XMPP entity and cannot prove acceptance or execution. Blindly resending a side-effecting invocation based on a missing receipt can execute it twice.</p>
   </section2>
   <section2 topic='Lifecycle Events' anchor='events'>
@@ -659,7 +662,8 @@
   </event>
 </message>
 ]]></example>
-    <p>The <tt>ttl</tt> member is a positive integer number of seconds for which state and any result MUST remain queryable after the task becomes terminal. A target MUST also retain queryable state for the task's entire non-terminal lifetime. The <tt>accepted</tt> event is a notification, not a prerequisite for later events. A caller MUST process valid progress, input, cancellation, and terminal events even when it did not observe <tt>accepted</tt>.</p>
+    <p>The <tt>ttl</tt> member is a positive integer number of seconds for which state and any result MUST remain queryable after the task becomes terminal. It is a unilateral retention promise by the target, not a negotiated value. A target MUST also retain queryable state for the task's entire non-terminal lifetime and MUST impose and document an upper bound on retained task state. A caller requiring longer retention MUST preserve its own task record. The <tt>accepted</tt> event is a notification, not a prerequisite for later events. A caller MUST process valid progress, input, cancellation, and terminal events even when it did not observe <tt>accepted</tt>.</p>
+    <p>For a <tt>progress</tt> event, <tt>sequence</tt> MUST be a positive integer that strictly increases for each newly emitted progress event in a task. When present, <tt>percent</tt> MUST be a finite number from 0 through 100 inclusive and SHOULD be nondecreasing.</p>
     <example caption='Target reports progress'><![CDATA[
 <message from='weather@agents.example'
          to='planner@agents.example'
@@ -771,12 +775,13 @@
       <tr><td><tt>timed_out</tt></td><td>Local deadline expired. Terminal from the gateway's perspective.</td></tr>
       <tr><td><tt>completed</tt></td><td>Execution completed successfully. Terminal.</td></tr>
     </table>
-    <p>The task query additionally uses <tt>unknown</tt> for an identifier never accepted from the authenticated caller and <tt>expired</tt> for a retained tombstone whose detailed state has been removed. These are query sentinels, not execution states or lifecycle event types.</p>
+    <p>The task query additionally uses <tt>unknown</tt> for a syntactically valid identifier with no record and <tt>expired</tt> for a retained tombstone whose detailed state has been removed. These are query sentinels, not execution states or lifecycle event types. The terminal execution state <tt>rejected</tt> is queryable during the pre-acceptance rejection-retention window.</p>
     <p>Not every internal transition is sent over XMPP. The wire events in <link url='#events'>Lifecycle Events</link> are the interoperable subset. The <tt>accepted</tt> event acknowledges durable acceptance; rejection is represented by <tt>failed</tt> with a rejection code.</p>
   </section2>
   <section2 topic='Task Recovery' anchor='task-recovery'>
-    <p>A caller MAY recover task state by sending an IQ <tt>get</tt> containing <tt>task</tt> to the target bare JID. The target MUST authorize the requester as a task participant. For a valid unpredictable task ID queried by the authenticated caller that would originate that task, an identifier that was never accepted MUST return a task result with <tt>state='unknown'</tt>. A task whose detailed state has expired but whose retention tombstone remains MUST return <tt>state='expired'</tt>. A task belonging to another caller or tenant MUST instead return <tt>item-not-found</tt>. The high-entropy identifier requirement makes the caller-specific distinction resistant to enumeration; knowledge of an identifier still grants no access.</p>
-    <p>A normal result reports the current state and timestamps. Its character content is optional. When present it MUST be JSON, <tt>media-type='application/json'</tt> MUST be included, and a terminal task MAY include the same payload as the terminal event. An empty <tt>task</tt> element contains no JSON payload. The target MUST retain queryable task state and any terminal result for at least the <tt>ttl</tt> promised by <tt>accepted</tt>, extending retention while the task remains non-terminal. Clients MUST treat lifecycle messages as notifications and the authorized task query as the recovery source of truth.</p>
+    <p>A caller MAY recover task state by sending an IQ <tt>get</tt> containing <tt>task</tt> to the target bare JID. The target MUST authorize access to every task record. For a syntactically valid task ID with no record, the target MUST return a task result with <tt>state='unknown'</tt> to an authenticated requester. A task whose detailed state has expired but whose retention tombstone remains MUST return <tt>state='expired'</tt>. A task belonging to another caller or tenant MUST instead return <tt>item-not-found</tt>. The high-entropy identifier requirement makes the unknown response resistant to enumeration; knowledge of an identifier still grants no access.</p>
+    <p>A normal result reports the current state and timestamps. Its character content is optional. When present it MUST be JSON, <tt>media-type='application/json'</tt> MUST be included, and a terminal task MAY include the same payload as the terminal event. An empty <tt>task</tt> element contains no JSON payload. The target MUST retain queryable accepted-task state and any terminal result for at least the <tt>ttl</tt> promised by <tt>accepted</tt>, extending retention while the task remains non-terminal.</p>
+    <p>A pre-acceptance rejection carrying a syntactically valid task ID MUST be retained and queryable with <tt>state='rejected'</tt> and the original safe failure payload until the later of a valid invocation deadline and 24 hours after rejection. When no valid deadline was supplied, the 24-hour floor applies. This ensures that a lost rejection event remains distinguishable from an invocation that never arrived. Clients MUST treat lifecycle messages as notifications and the authorized task query as the recovery source of truth.</p>
     <example caption='Caller recovers task state'><![CDATA[
 <iq from='planner@agents.example/worker'
     to='weather@agents.example'
@@ -862,7 +867,7 @@
     <li>Terminal states are immutable, except that an identical repeated terminal event MAY be treated as an idempotent replay.</li>
     <li>Approval-required or permission-bearing tools MUST fail closed until the gateway has an enforceable grant.</li>
     <li>Endpoint and tool annotations MUST be treated as untrusted metadata.</li>
-    <li>A gateway MUST bound manifest size, schema size, result size, pending IQ count, task count, task duration, directory result count, and delegation depth.</li>
+    <li>A gateway MUST bound manifest size, schema size, result size, pending IQ count, task count, task duration, task-state retention, directory result count, and delegation depth.</li>
   </ul>
 </section1>
 
@@ -909,7 +914,7 @@
       <li>the current JSON validator implements a useful subset of JSON Schema constraints rather than complete JSON Schema 2020-12 evaluation;</li>
       <li>permission-bearing and approval-required tools currently fail closed but do not yet consume a portable authorization grant;</li>
       <li>the manifest model stores <tt>openWorldHint</tt>, but the deployed tool information form does not yet emit <tt>open_world</tt>; and</li>
-      <li>the deployed private wire profile uses <tt>xmpp+mcp</tt> endpoint identifiers, namespace-valued <tt>specVersion</tt>, volatile availability in the endpoint form, the same <tt>schema</tt> element for requests and results, and a pre-RFC-8785 digest algorithm; these wire identifiers are translated to opaque handles before model-facing use;</li>
+      <li>the deployed private wire profile uses <tt>xmpp+mcp</tt> endpoint identifiers, MCP-prefixed endpoint feature and form identifiers, namespace-valued <tt>specVersion</tt>, volatile availability in the endpoint form, the same <tt>schema</tt> element for requests and results, and a pre-RFC-8785 digest algorithm; these wire identifiers are translated to opaque handles before model-facing use;</li>
       <li>the deployed protocol has no manifest retrieval, wire acknowledgement for accepted or rejected tasks, or task-state query; and</li>
       <li>the deployed protocol has no directory paging, registration expiry, or tool-list change notification.</li>
     </ul>
@@ -974,23 +979,24 @@
 
 <section1 topic='XMPP Registrar Considerations' anchor='registrar'>
   <section2 topic='Protocol Namespaces' anchor='registrar-namespaces'>
-    <p>The XMPP Registrar shall include the namespaces listed in <link url='#namespaces'>Protocol Namespaces and Identifiers</link> in its registry of protocol namespaces.</p>
+    <p>The XMPP Registrar shall include the XML namespaces listed in <link url='#namespaces'>Protocol Namespaces and Identifiers</link> in its registry of protocol namespaces. Service-discovery node identifiers, including <tt>urn:xmpp:agent-tool:0</tt>, are excluded here and registered separately below.</p>
   </section2>
   <section2 topic='Service Discovery Identities' anchor='registrar-identities'>
     <p>The XMPP Registrar shall add the following types to the <tt>automation</tt> category:</p>
     <table caption='Service discovery identity registrations'>
       <tr><th>Type</th><th>Description</th></tr>
       <tr><td><tt>agent-gateway</tt></td><td>A service that hosts, discovers, and routes for addressable AI agents.</td></tr>
-      <tr><td><tt>mcp-endpoint</tt></td><td>An addressable agent endpoint exposing MCP-compatible tools.</td></tr>
-      <tr><td><tt>mcp-tool</tt></td><td>A discovery node representing one MCP-compatible tool.</td></tr>
+      <tr><td><tt>agent-endpoint</tt></td><td>An addressable agent endpoint exposing callable tools.</td></tr>
+      <tr><td><tt>agent-tool</tt></td><td>A discovery node representing one callable agent tool.</td></tr>
     </table>
   </section2>
   <section2 topic='Data Form Types' anchor='registrar-formtypes'>
     <p>The XMPP Registrar shall register the following field standardizations in accordance with &xep0068;:</p>
     <table caption='Data form field registrations'>
       <tr><th>FORM_TYPE</th><th>Fields</th></tr>
-      <tr><td><tt>urn:xmpp:mcp-endpoint-info:0</tt></td><td><tt>server_name</tt>, <tt>server_title</tt>, <tt>description</tt>, <tt>version</tt>, <tt>manifest_digest</tt>, <tt>cold_start_supported</tt>, <tt>progress_supported</tt>, <tt>cancellation_supported</tt>, <tt>input_required_supported</tt>.</td></tr>
-      <tr><td><tt>urn:xmpp:mcp-tool-info:0</tt></td><td><tt>name</tt>, <tt>title</tt>, <tt>description</tt>, <tt>api_version</tt>, <tt>input_schema_digest</tt>, <tt>output_schema_digest</tt>, <tt>read_only</tt>, <tt>destructive</tt>, <tt>idempotent</tt>, <tt>open_world</tt>.</td></tr>
+      <tr><td><tt>urn:xmpp:agent-endpoint-info:0</tt></td><td><tt>server_name</tt>, <tt>server_title</tt>, <tt>description</tt>, <tt>version</tt>, <tt>manifest_digest</tt>, <tt>cold_start_supported</tt>, <tt>progress_supported</tt>, <tt>cancellation_supported</tt>, <tt>input_required_supported</tt>.</td></tr>
+      <tr><td><tt>urn:xmpp:agent-tool-info:0</tt></td><td><tt>name</tt>, <tt>title</tt>, <tt>description</tt>, <tt>api_version</tt>, <tt>input_schema_digest</tt>, <tt>output_schema_digest</tt>, <tt>read_only</tt>, <tt>destructive</tt>, <tt>idempotent</tt>, <tt>open_world</tt>.</td></tr>
+      <tr><td><tt>jabber:iq:search</tt></td><td><tt>truncated</tt>, a boolean result field using <tt>1</tt> when additional visible matches were omitted and <tt>0</tt> otherwise.</td></tr>
     </table>
   </section2>
   <section2 topic='Service Discovery Nodes' anchor='registrar-nodes'>
@@ -1004,7 +1010,7 @@
 <section1 topic='XML Schema' anchor='schema'>
   <p>The following schemas are descriptive. Implementations MUST also enforce the semantic and authorization rules in this specification.</p>
   <section2 topic='Agent API Schema' anchor='schema-agent-api'>
-    <code caption='Schema for urn:xmpp:agent-api:0'><![CDATA[
+    <code caption='Schema for urn:xmpp:agent-api:0'><![CDATA[<?xml version='1.0' encoding='UTF-8'?>
 <xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'
            targetNamespace='urn:xmpp:agent-api:0'
            xmlns='urn:xmpp:agent-api:0'
@@ -1084,7 +1090,7 @@
 ]]></code>
   </section2>
   <section2 topic='Agent Task Schema' anchor='schema-agent-task'>
-    <code caption='Schema for urn:xmpp:agent-task:0'><![CDATA[
+    <code caption='Schema for urn:xmpp:agent-task:0'><![CDATA[<?xml version='1.0' encoding='UTF-8'?>
 <xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'
            targetNamespace='urn:xmpp:agent-task:0'
            xmlns='urn:xmpp:agent-task:0'
@@ -1103,7 +1109,10 @@
     </xs:restriction>
   </xs:simpleType>
 
-  <xs:simpleType name='taskState'>
+  <xs:simpleType name='executionState'>
+    <xs:annotation>
+      <xs:documentation>States of an existing task.</xs:documentation>
+    </xs:annotation>
     <xs:restriction base='xs:string'>
       <xs:enumeration value='created'/>
       <xs:enumeration value='validating'/>
@@ -1118,9 +1127,21 @@
       <xs:enumeration value='failed'/>
       <xs:enumeration value='timed_out'/>
       <xs:enumeration value='completed'/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name='querySentinel'>
+    <xs:annotation>
+      <xs:documentation>Query-only sentinels; never states of a live task.</xs:documentation>
+    </xs:annotation>
+    <xs:restriction base='xs:string'>
       <xs:enumeration value='unknown'/>
       <xs:enumeration value='expired'/>
     </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name='taskState'>
+    <xs:union memberTypes='executionState querySentinel'/>
   </xs:simpleType>
 
   <xs:element name='invoke'>
@@ -1142,7 +1163,7 @@
           <xs:complexType>
             <xs:simpleContent>
               <xs:extension base='xs:string'>
-                <xs:attribute name='media-type' type='xs:string' use='optional'/>
+                <xs:attribute name='media-type' type='xs:string' use='required'/>
               </xs:extension>
             </xs:simpleContent>
           </xs:complexType>
