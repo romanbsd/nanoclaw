@@ -56,7 +56,7 @@
     <version>0.0.1</version>
     <date>2026-07-27</date>
     <initials>RS</initials>
-    <remark><p>First ProtoXEP submission, based on a deployed XMPP agent gateway and incorporating three independent protocol reviews.</p></remark>
+    <remark><p>First ProtoXEP submission, based on a deployed XMPP agent gateway and incorporating four independent protocol reviews.</p></remark>
   </revision>
 </header>
 
@@ -128,7 +128,7 @@
 
 <section1 topic='Design Considerations' anchor='design'>
   <p>Discovery uses &xep0030; and &xep0128; so generic XMPP clients and caches can identify gateways, endpoints, and tools without a proprietary directory API. Search additionally uses &xep0055; because deployed clients already provide user-facing search forms for it.</p>
-  <p>Invocation and lifecycle notifications use messages because accepted work can outlive one request-response exchange and can produce progress or interactive-input events. This revision adds an explicit acceptance event and an IQ state query so message loss or client restart does not make task state unrecoverable. &xep0184; remains unsuitable as an execution acknowledgement because it says nothing about semantic acceptance.</p>
+  <p>Invocation and lifecycle notifications use messages because accepted work can outlive one request-response exchange and can produce progress or interactive-input events. An explicit acceptance event and an IQ state query ensure that message loss or client restart does not make task state unrecoverable. &xep0184; remains unsuitable as an execution acknowledgement because it says nothing about semantic acceptance.</p>
   <p>Endpoint identity is the XMPP bare JID itself. No additional URI scheme is defined because routing, comparison, discovery, and authorization already operate on that identifier.</p>
 </section1>
 
@@ -471,7 +471,7 @@
   </query>
 </iq>
 ]]></example>
-  <p>The gateway MUST apply the same visibility policy to search as to directory listing. It MUST return an empty result rather than reveal that hidden endpoints exist. A result data form MUST include the boolean field <tt>truncated</tt>; the gateway emits the lexical value <tt>1</tt> when additional visible matches were omitted and <tt>0</tt> otherwise. Clients MUST NOT treat a response with <tt>truncated=1</tt> as exhaustive. A future pagination profile can combine this signal with &xep0059; result-set metadata.</p>
+  <p>The gateway MUST apply the same visibility policy to search as to directory listing. It MUST return an empty result rather than reveal that hidden endpoints exist. A result expressed as a data form MUST include the boolean field <tt>truncated</tt>; the gateway emits the lexical value <tt>1</tt> when additional visible matches were omitted and <tt>0</tt> otherwise. Clients MUST treat a legacy result without a data form as possibly truncated. A future pagination profile can combine this signal with &xep0059; result-set metadata.</p>
 </section1>
 
 <section1 topic='Endpoint Registration' anchor='registration'>
@@ -479,7 +479,7 @@
     <p>An endpoint registers a JSON manifest. The manifest is modeled after an MCP server's tool list and contains the following members:</p>
     <table caption='Agent manifest members'>
       <tr><th>Member</th><th>Requirement</th><th>Description</th></tr>
-      <tr><td><tt>specVersion</tt></td><td>REQUIRED</td><td>Manifest model version. This revision defines the JSON string <tt>"0"</tt>; it is deliberately independent of the XML namespace.</td></tr>
+      <tr><td><tt>specVersion</tt></td><td>REQUIRED</td><td>Manifest model version. This specification defines the JSON string <tt>"0"</tt>; it is deliberately independent of the XML namespace.</td></tr>
       <tr><td><tt>agent.jid</tt></td><td>REQUIRED</td><td>Bare JID controlled by the registering principal.</td></tr>
       <tr><td><tt>agent.name</tt></td><td>REQUIRED</td><td>Stable implementation name.</td></tr>
       <tr><td><tt>agent.title</tt></td><td>OPTIONAL</td><td>Human-readable display name.</td></tr>
@@ -663,7 +663,7 @@
 </message>
 ]]></example>
     <p>The <tt>ttl</tt> member is a positive integer number of seconds for which state and any result MUST remain queryable after the task becomes terminal. It is a unilateral retention promise by the target, not a negotiated value. A target MUST also retain queryable state for the task's entire non-terminal lifetime and MUST impose and document an upper bound on retained task state. A caller requiring longer retention MUST preserve its own task record. The <tt>accepted</tt> event is a notification, not a prerequisite for later events. A caller MUST process valid progress, input, cancellation, and terminal events even when it did not observe <tt>accepted</tt>.</p>
-    <p>For a <tt>progress</tt> event, <tt>sequence</tt> MUST be a positive integer that strictly increases for each newly emitted progress event in a task. When present, <tt>percent</tt> MUST be a finite number from 0 through 100 inclusive and SHOULD be nondecreasing.</p>
+    <p>For a <tt>progress</tt> event, the first <tt>sequence</tt> value MUST be <tt>1</tt> and each newly emitted progress event in the task MUST increment it by one. When present, <tt>percent</tt> MUST be a finite number from 0 through 100 inclusive and SHOULD be nondecreasing.</p>
     <example caption='Target reports progress'><![CDATA[
 <message from='weather@agents.example'
          to='planner@agents.example'
@@ -756,7 +756,7 @@
   </section2>
   <section2 topic='Cancellation and Deadlines' anchor='cancellation'>
     <p>Only the authenticated caller may request cancellation. A cancellation request moves the task to <tt>cancelling</tt> and is advisory until the target emits <tt>cancelled</tt>, <tt>completed</tt>, or <tt>failed</tt>. A target that advertises cancellation support SHOULD stop promptly but MAY complete if the operation has already committed.</p>
-    <p>Deadlines MUST conform to &xep0082;. Once a non-terminal task deadline has passed, a gateway SHOULD transition its local task to <tt>timed_out</tt> and MUST report that terminal outcome on the wire as <tt>failed</tt> with application error code <tt>deadline-expired</tt>. Timeout does not prove that remote side effects did not occur. Callers MUST use an idempotency key or tool-specific reconciliation before retrying a side-effecting timed-out task.</p>
+    <p>Deadlines MUST conform to &xep0082;. Once a non-terminal task deadline has passed, a gateway SHOULD transition its local task to <tt>timed_out</tt> and MUST report that terminal outcome on the wire as <tt>failed</tt> with application error code <tt>deadline-expired</tt>. Timeout does not prove that remote side effects did not occur. Callers MUST use an idempotency key (a local API concept in this version; see <link url='#idempotency'>Local API Idempotency and Delegation</link>) or tool-specific reconciliation before retrying a side-effecting timed-out task.</p>
   </section2>
   <section2 topic='Task States' anchor='task-states'>
     <table caption='Task states'>
@@ -779,9 +779,9 @@
     <p>Not every internal transition is sent over XMPP. The wire events in <link url='#events'>Lifecycle Events</link> are the interoperable subset. The <tt>accepted</tt> event acknowledges durable acceptance; rejection is represented by <tt>failed</tt> with a rejection code.</p>
   </section2>
   <section2 topic='Task Recovery' anchor='task-recovery'>
-    <p>A caller MAY recover task state by sending an IQ <tt>get</tt> containing <tt>task</tt> to the target bare JID. The target MUST authorize access to every task record. For a syntactically valid task ID with no record, the target MUST return a task result with <tt>state='unknown'</tt> to an authenticated requester. A task whose detailed state has expired but whose retention tombstone remains MUST return <tt>state='expired'</tt>. A task belonging to another caller or tenant MUST instead return <tt>item-not-found</tt>. The high-entropy identifier requirement makes the unknown response resistant to enumeration; knowledge of an identifier still grants no access.</p>
+    <p>A caller MAY recover task state by sending an IQ <tt>get</tt> containing <tt>task</tt> to the target bare JID. The target MUST authorize access to every task record. A syntactically invalid task ID MUST receive <tt>bad-request</tt>. For a syntactically valid task ID with no record, the target MUST return a task result with <tt>state='unknown'</tt> to an authenticated requester. A task whose detailed state has expired but whose retention tombstone remains MUST return <tt>state='expired'</tt>. Tombstones are optional: after the promised retention period a target MAY retain an <tt>expired</tt> tombstone for a documented target-bounded interval or MAY transition directly to <tt>unknown</tt>. A task belonging to another caller or tenant MUST instead return <tt>item-not-found</tt>. The high-entropy identifier requirement makes the unknown response resistant to enumeration; knowledge of an identifier still grants no access.</p>
     <p>A normal result reports the current state and timestamps. Its character content is optional. When present it MUST be JSON, <tt>media-type='application/json'</tt> MUST be included, and a terminal task MAY include the same payload as the terminal event. An empty <tt>task</tt> element contains no JSON payload. The target MUST retain queryable accepted-task state and any terminal result for at least the <tt>ttl</tt> promised by <tt>accepted</tt>, extending retention while the task remains non-terminal.</p>
-    <p>A pre-acceptance rejection carrying a syntactically valid task ID MUST be retained and queryable with <tt>state='rejected'</tt> and the original safe failure payload until the later of a valid invocation deadline and 24 hours after rejection. When no valid deadline was supplied, the 24-hour floor applies. This ensures that a lost rejection event remains distinguishable from an invocation that never arrived. Clients MUST treat lifecycle messages as notifications and the authorized task query as the recovery source of truth.</p>
+    <p>A pre-acceptance rejection carrying a syntactically valid task ID MUST be retained and queryable with <tt>state='rejected'</tt> and the original safe failure payload for one hour after rejection. A caller-supplied deadline MUST NOT extend this interval. Rejection retention is subject to the same target-controlled storage quotas and per-principal rate limits as invocation. A target MAY decline to retain a <tt>permission-denied</tt> rejection and subsequently return <tt>state='unknown'</tt>, because an unauthorized caller has no recovery entitlement. This bounded window ensures that other lost rejection events remain distinguishable from invocations that never arrived. Clients MUST treat lifecycle messages as notifications and the authorized task query as the recovery source of truth.</p>
     <example caption='Caller recovers task state'><![CDATA[
 <iq from='planner@agents.example/worker'
     to='weather@agents.example'
@@ -945,7 +945,7 @@
 
 <section1 topic='Internationalization Considerations' anchor='i18n'>
   <p>JIDs MUST be prepared and compared according to the applicable XMPP address rules. Human-readable titles, descriptions, instructions, questions, summaries, and errors SHOULD carry or inherit <tt>xml:lang</tt> where they are represented as XML text. JSON manifest text is not language-tagged in this version; implementations that localize it SHOULD select a locale through deployment policy and MUST retain stable non-localized names for matching and invocation.</p>
-  <p>Search matching SHOULD use locale-appropriate Unicode case handling. Implementations MUST NOT use locale-dependent matching for authorization, JID comparison, tool names, versions, digests, task IDs, or idempotency keys.</p>
+  <p>Search matching SHOULD use locale-appropriate Unicode case handling. Implementations MUST NOT use locale-dependent matching for authorization, JID comparison, tool names, versions, digests, task IDs, or idempotency keys (a local API concept in this version; see <link url='#idempotency'>Local API Idempotency and Delegation</link>).</p>
 </section1>
 
 <section1 topic='Security Considerations' anchor='security'>
@@ -955,7 +955,7 @@
   <p>Schema digests provide change detection, not signer authentication. A digest received from the same untrusted source as the schema does not make the schema trustworthy. Signed manifests and a trust model are future work.</p>
   <p>Task IDs and correlation IDs MUST satisfy the grammar and 128-bit unpredictability requirement in <link url='#invocation'>Invocation</link>. Idempotency keys MUST be unpredictable enough to resist guessing when exposed across a trust boundary. Knowledge of an identifier MUST NOT grant access. Task lookup, cancellation, input, and results MUST all enforce participant and tenant authorization.</p>
   <p>Gateways MUST rate-limit registration, directory enumeration, search, schema retrieval, invocation, progress events, input requests, and result sizes. Cold-start support is especially susceptible to resource exhaustion and SHOULD have quotas and concurrency limits.</p>
-  <p>Task retries are dangerous. Missing &xep0184; receipts, stream loss, timeout, and missing progress do not prove non-execution. Side-effecting retries require an idempotency key or tool-specific reconciliation.</p>
+  <p>Task retries are dangerous. Missing &xep0184; receipts, stream loss, timeout, and missing progress do not prove non-execution. Side-effecting retries require an idempotency key (a local API concept in this version; see <link url='#idempotency'>Local API Idempotency and Delegation</link>) or tool-specific reconciliation.</p>
   <p>Component secrets, OAuth tokens, API keys, cookies, and other credentials MUST NOT appear in manifests, discovery forms, ordinary chat bodies, task context, progress, or error text. A gateway bridging to MCP over HTTP MUST NOT pass through a caller token to a downstream service unless an explicit secure token-exchange design permits it.</p>
   <p>Tool descriptions, schemas, arguments, results, and input questions are untrusted content and can contain prompt-injection instructions. A gateway or agent MUST NOT treat such content as policy, authorization, or operator instruction. Tool output MUST remain data until an explicitly authorized application interprets it.</p>
   <p>An LLM is not an XMPP security principal. Hiding transport identifiers from the model reduces accidental disclosure but does not replace authorization. The gateway MUST bind every model-facing opaque endpoint handle and task handle to server-side identity and tenant state, reject stale or cross-context handles, and construct all wire addresses itself. Model-generated destination markup or identity claims MUST be ignored for task delivery.</p>
@@ -998,6 +998,7 @@
       <tr><td><tt>urn:xmpp:agent-tool-info:0</tt></td><td><tt>name</tt>, <tt>title</tt>, <tt>description</tt>, <tt>api_version</tt>, <tt>input_schema_digest</tt>, <tt>output_schema_digest</tt>, <tt>read_only</tt>, <tt>destructive</tt>, <tt>idempotent</tt>, <tt>open_world</tt>.</td></tr>
       <tr><td><tt>jabber:iq:search</tt></td><td><tt>truncated</tt>, a boolean result field using <tt>1</tt> when additional visible matches were omitted and <tt>0</tt> otherwise.</td></tr>
     </table>
+    <p>The <tt>truncated</tt> request extends the existing <tt>jabber:iq:search</tt> FORM_TYPE owned by &xep0055;. The author requests that the XMPP Registrar and XEP Editor record it by amending that existing field registration if preferred, rather than creating a conflicting parallel FORM_TYPE registration.</p>
   </section2>
   <section2 topic='Service Discovery Nodes' anchor='registrar-nodes'>
     <p>The XMPP Registrar shall register <tt>urn:xmpp:agent-directory:0</tt>, <tt>urn:xmpp:agent-api:0</tt>, and the <tt>urn:xmpp:agent-tool:0#</tt> node prefix with the semantics defined in this document. The tool prefix is a service-discovery node identifier and not an XML namespace.</p>
