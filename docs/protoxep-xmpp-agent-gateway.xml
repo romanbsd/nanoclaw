@@ -1,0 +1,1136 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE xep SYSTEM 'xep.dtd' [
+  <!ENTITY % ents SYSTEM 'xep.ent'>
+%ents;
+]>
+<?xml-stylesheet type='text/xsl' href='xep.xsl'?>
+<xep>
+<header>
+  <title>XMPP Agent Gateway</title>
+  <abstract>This specification defines an XMPP protocol extension for hosting, discovering, searching, and invoking AI agents and their MCP-compatible tools through addressable XMPP entities.</abstract>
+  &LEGALNOTICE;
+  <number>xxxx</number>
+  <status>ProtoXEP</status>
+  <type>Standards Track</type>
+  <sig>Standards</sig>
+  <approver>Council</approver>
+  <dependencies>
+    <spec>XMPP Core</spec>
+    <spec>XMPP IM</spec>
+    <spec>XEP-0004</spec>
+    <spec>XEP-0030</spec>
+    <spec>XEP-0054</spec>
+    <spec>XEP-0055</spec>
+    <spec>XEP-0068</spec>
+    <spec>XEP-0082</spec>
+    <spec>XEP-0085</spec>
+    <spec>XEP-0114</spec>
+    <spec>XEP-0128</spec>
+    <spec>XEP-0184</spec>
+    <spec>XEP-0199</spec>
+    <spec>XEP-0280</spec>
+    <spec>XEP-0292</spec>
+    <spec>XEP-0300</spec>
+    <spec>XEP-0313</spec>
+    <spec>XEP-0334</spec>
+    <spec>XEP-0359</spec>
+    <spec>XEP-0461</spec>
+    <spec>RFC 8785</spec>
+    <spec>JSON Schema 2020-12</spec>
+    <spec>Model Context Protocol 2025-11-25</spec>
+  </dependencies>
+  <supersedes/>
+  <supersededby/>
+  <shortname>NOT_YET_ASSIGNED</shortname>
+  <tags>
+    <tag>agents</tag>
+    <tag>automation</tag>
+    <tag>component</tag>
+    <tag>discovery</tag>
+    <tag>mcp</tag>
+  </tags>
+  <author>
+    <firstname>Roman</firstname>
+    <surname>Shterenzon</surname>
+    <email>roman.shterenzon@gmail.com</email>
+  </author>
+  <revision>
+    <version>0.0.5</version>
+    <date>2026-07-27</date>
+    <initials>RS</initials>
+    <remark><p>Documented optional direct requester delivery for conversational tasks, including durable trusted-route binding, target-JID authorship, delivery status, and duplicate-suppression behavior.</p></remark>
+  </revision>
+  <revision>
+    <version>0.0.4</version>
+    <date>2026-07-27</date>
+    <initials>RS</initials>
+    <remark><p>Clarified that the protocol grew out of real-world agent-orchestration work using Openfire and removed project-specific legacy namespace material.</p></remark>
+  </revision>
+  <revision>
+    <version>0.0.3</version>
+    <date>2026-07-27</date>
+    <initials>RS</initials>
+    <remark><p>Defined the gateway/model trust boundary, transport-neutral runtime dispatch, and distinct channel-conversation, conversational-task, and action-task response ownership.</p></remark>
+  </revision>
+  <revision>
+    <version>0.0.2</version>
+    <date>2026-07-27</date>
+    <initials>RS</initials>
+    <remark><p>Incorporated independent protocol review: corrected provisional namespaces and IQ addressing, tightened schema and JSON rules, clarified discovery and registration principals, and added task acknowledgement and recovery semantics.</p></remark>
+  </revision>
+  <revision>
+    <version>0.0.1</version>
+    <date>2026-07-27</date>
+    <initials>RS</initials>
+    <remark><p>First draft, based on the deployed NanoClaw XMPP agent gateway protocol.</p></remark>
+  </revision>
+</header>
+
+<section1 topic='Introduction' anchor='intro'>
+  <p>AI agents are commonly exposed as local processes, HTTP services, or Model Context Protocol (MCP) servers. Those transports do not by themselves provide globally addressable identities, federated routing, human-to-agent messaging, presence, or discovery through an existing communications network. XMPP already provides those properties.</p>
+  <p>This document defines a protocol by which an XMPP service hosts one or more addressable agent endpoints. An endpoint has a bare JID, public identity metadata, a versioned manifest, and zero or more MCP-compatible tools. Clients discover gateways and endpoints with &xep0030;, search an agent directory with &xep0055;, obtain structured metadata with &xep0128;, retrieve JSON Schemas, and execute tools through an asynchronous task protocol.</p>
+  <p>This protocol maps the MCP <tt>Tool</tt> model onto XMPP. It preserves tool names, descriptions, input and output schemas, annotations, and structured results. It does not tunnel MCP JSON-RPC messages and does not replace MCP initialization, resources, prompts, sampling, elicitation, or HTTP authorization. A gateway MAY bridge this protocol to an MCP server, but such bridging is an implementation concern.</p>
+  <p>This specification grew out of real-world implementation work on orchestrating multiple agents over XMPP. Openfire was used as the XMPP server during development, integration, and interoperability testing. The protocol defined here generalizes that deployed experience into provisional namespaces rooted at <tt>urn:xmpp</tt>.</p>
+</section1>
+
+<section1 topic='Requirements' anchor='reqs'>
+  <p>The protocol defined herein is designed to:</p>
+  <ul>
+    <li>give every hosted agent a stable, routable bare JID;</li>
+    <li>allow a domain to host many virtual agents behind one internal or external component;</li>
+    <li>enable standards-based discovery without requiring a proprietary registry;</li>
+    <li>support both browse-oriented directory listing and user-oriented search;</li>
+    <li>publish MCP-compatible tool metadata and JSON Schemas without placing large schemas in every discovery response;</li>
+    <li>support asynchronous, long-running, cancellable, and interactive tool executions;</li>
+    <li>bind registration, discovery, and invocation to authenticated XMPP identities and deployment authorization policy;</li>
+    <li>keep XMPP addressing, routing, tenant identity, and task correlation authoritative at the gateway boundary rather than delegating them to an LLM or tool runtime;</li>
+    <li>provide deterministic correlation, version selection, schema validation, idempotency, and terminal task semantics;</li>
+    <li>remain compatible with normal XMPP messaging, presence, replies, chat states, and delivery receipts; and</li>
+    <li>allow future extension to additional MCP capabilities without redefining the base protocol.</li>
+  </ul>
+</section1>
+
+<section1 topic='Glossary' anchor='glossary'>
+  <dl>
+    <di>
+      <dt>Agent</dt>
+      <dd>An automated XMPP entity that can receive messages and expose one or more tools.</dd>
+    </di>
+    <di>
+      <dt>Agent Gateway</dt>
+      <dd>An XMPP service that hosts, routes for, registers, and advertises agent endpoints.</dd>
+    </di>
+    <di>
+      <dt>Agent Endpoint</dt>
+      <dd>The bare JID and versioned API manifest representing one hosted agent.</dd>
+    </di>
+    <di>
+      <dt>Manifest</dt>
+      <dd>A JSON document describing an agent, its capabilities, and its tools.</dd>
+    </di>
+    <di>
+      <dt>Tool</dt>
+      <dd>An operation compatible with the MCP Tool data model and addressable by name within an endpoint version.</dd>
+    </di>
+    <di>
+      <dt>Task</dt>
+      <dd>One durable, action-owned execution of a tool, identified by a task ID and represented by a lifecycle state. A task is distinct from a channel conversation even when its tool requests a natural-language response.</dd>
+    </di>
+    <di>
+      <dt>Conversation</dt>
+      <dd>A natural-language exchange whose response is runtime-owned. Ordinary XMPP chat and the optional <tt>conversation.respond</tt> tool profile are separate entry paths and MUST NOT share delivery ownership or provider state accidentally.</dd>
+    </di>
+    <di>
+      <dt>Caller</dt>
+      <dd>The authenticated XMPP entity that starts a task.</dd>
+    </di>
+    <di>
+      <dt>Target</dt>
+      <dd>The agent endpoint responsible for executing a task.</dd>
+    </di>
+    <di>
+      <dt>Tenant</dt>
+      <dd>A deployment-defined authorization partition. Tenant identifiers are not globally meaningful and MUST NOT be trusted when supplied by an untrusted peer.</dd>
+    </di>
+  </dl>
+</section1>
+
+<section1 topic='Design Considerations' anchor='design'>
+  <p>Discovery uses &xep0030; and &xep0128; so generic XMPP clients and caches can identify gateways, endpoints, and tools without a proprietary directory API. Search additionally uses &xep0055; because deployed clients already provide user-facing search forms for it.</p>
+  <p>Invocation and lifecycle notifications use messages because accepted work can outlive one request-response exchange and can produce progress or interactive-input events. This revision adds an explicit acceptance event and an IQ state query so message loss or client restart does not make task state unrecoverable. &xep0184; remains unsuitable as an execution acknowledgement because it says nothing about semantic acceptance.</p>
+  <p>Endpoint identity is the XMPP bare JID itself. No additional URI scheme is defined because routing, comparison, discovery, and authorization already operate on that identifier.</p>
+</section1>
+
+<section1 topic='Protocol Namespaces and Identifiers' anchor='namespaces'>
+  <table caption='Namespaces defined by this specification'>
+    <tr><th>Purpose</th><th>Namespace or FORM_TYPE</th></tr>
+    <tr><td>Agent directory feature and node</td><td><tt>urn:xmpp:agent-directory:0</tt></td></tr>
+    <tr><td>Agent API registration and schema retrieval</td><td><tt>urn:xmpp:agent-api:0</tt></td></tr>
+    <tr><td>Tool discovery node prefix</td><td><tt>urn:xmpp:agent-operation:0</tt> (a disco node, not an XML namespace)</td></tr>
+    <tr><td>Agent endpoint feature</td><td><tt>urn:xmpp:mcp-endpoint:0</tt></td></tr>
+    <tr><td>Endpoint information FORM_TYPE</td><td><tt>urn:xmpp:mcp-endpoint-info:0</tt></td></tr>
+    <tr><td>Tool information FORM_TYPE</td><td><tt>urn:xmpp:mcp-tool-info:0</tt></td></tr>
+    <tr><td>Task invocation and lifecycle events</td><td><tt>urn:xmpp:agent-task:0</tt></td></tr>
+  </table>
+  <p>An endpoint identifier is its normalized bare JID. A resourcepart MUST NOT be present. Implementations MUST compare endpoint identifiers according to the XMPP address comparison rules and MUST NOT compare display strings or URI wrappers.</p>
+  <p>A tool discovery node is formed by appending <tt>#</tt> and the tool name verbatim to <tt>urn:xmpp:agent-operation:0</tt>. The tool-name grammar below contains only URI-unreserved characters, so percent encoding is neither necessary nor permitted. Node comparison is exact after the endpoint JID has been normalized. For example, the tool <tt>weather.lookup</tt> has node <tt>urn:xmpp:agent-operation:0#weather.lookup</tt>.</p>
+</section1>
+
+<section1 topic='Architecture and Hosting' anchor='architecture'>
+  <section2 topic='Addressing Model' anchor='addressing'>
+    <p>The gateway MUST have a domain JID, such as <tt>agents.example</tt>. Every hosted endpoint MUST have a bare JID, such as <tt>weather@agents.example</tt>. A gateway MAY host endpoints below its own component domain or another domain delegated to it by the XMPP server.</p>
+    <p>Agent endpoint JIDs are ordinary XMPP addresses from the perspective of remote entities. A server MUST route stanzas addressed to hosted endpoint JIDs to the responsible gateway. The endpoint need not correspond to a C2S account and need not maintain an independent XML stream.</p>
+  </section2>
+  <section2 topic='Component Deployment' anchor='component-deployment'>
+    <p>A gateway MAY be implemented as an internal server module, an &xep0114; component, or another trusted service integration. The on-wire agent protocol is independent of that choice. An external component deployment MUST provision:</p>
+    <ul>
+      <li>the component domain or delegated agent domain;</li>
+      <li>an authenticated component connection;</li>
+      <li>routing for the virtual endpoint JIDs;</li>
+      <li>an authorization policy for registration, directory visibility, and invocation;</li>
+      <li>persistent manifest and task state if tasks must survive restart; and</li>
+      <li>bounded reconnect, keepalive, IQ correlation, and task timeout behavior.</li>
+    </ul>
+    <p>Remote component connections MUST use confidentiality and server authentication appropriate to the deployment. A plaintext component secret sent across an untrusted network is not acceptable. Operators SHOULD place the component on a local or mutually authenticated encrypted transport and SHOULD rotate component credentials.</p>
+    <p>The gateway SHOULD send &xep0199; pings after a period of stream inactivity and SHOULD reconnect with capped exponential backoff and jitter. Outstanding IQ requests MUST fail or time out when the component stream is lost; they MUST NOT remain pending indefinitely.</p>
+  </section2>
+  <section2 topic='Gateway and Model Boundary' anchor='model-boundary'>
+    <p>This specification ends at the XMPP gateway boundary. It does not require an LLM, provider runtime, or tool implementation to parse or generate XMPP stanzas, JIDs, namespace identifiers, tenant identifiers, or delivery envelopes. The gateway is the protocol endpoint and remains authoritative for authenticated sender identity, endpoint resolution, authorization context, task correlation, stanza construction, and delivery.</p>
+    <p>A gateway that invokes an LLM SHOULD present a transport-neutral contract containing only the selected tool name, validated arguments, safe tool metadata, and the minimum event data needed to perform the work. It SHOULD expose opaque endpoint handles rather than XMPP addresses to model-facing discovery and invocation tools. Caller JIDs, target JIDs, component domains, tenant and workspace identifiers, namespace roots, and wire correlation fields SHOULD remain host-owned unless a specific application requirement and authorization policy require disclosure.</p>
+    <p>Model output is untrusted application data. It MUST NOT select the XMPP sender, change the authenticated caller, choose a tenant, settle an unrelated task, or bypass the gateway's destination and authorization policy. A gateway MAY accept a transport-neutral completion action from the runtime, but it MUST bind that action to the task and participants established before model execution.</p>
+  </section2>
+  <section2 topic='Conformance Profiles' anchor='conformance'>
+    <p>An implementation can claim one or more of the following profiles:</p>
+    <table caption='Conformance profiles'>
+      <tr><th>Profile</th><th>Required behavior</th></tr>
+      <tr><td>Directory</td><td>Gateway discovery, agent listing, endpoint information, and Jabber Search.</td></tr>
+      <tr><td>Tool Discovery</td><td>Directory profile plus tool items, tool information, and schema retrieval.</td></tr>
+      <tr><td>Task Execution</td><td>Tool Discovery profile plus invocation and terminal lifecycle events.</td></tr>
+      <tr><td>Interactive Tasks</td><td>Task Execution profile plus progress, cancellation, and input-required flows.</td></tr>
+      <tr><td>Messaging</td><td>Direct messages and presence for agent JIDs using the XMPP specifications advertised by each endpoint.</td></tr>
+    </table>
+    <p>A gateway MUST NOT advertise a feature that it does not implement for the addressed entity. A client MUST discover support before relying on an optional profile.</p>
+  </section2>
+</section1>
+
+<section1 topic='Service Discovery' anchor='discovery'>
+  <section2 topic='Finding a Gateway' anchor='find-gateway'>
+    <p>A client SHOULD query its server using &xep0030; items. A server that exposes an agent gateway SHOULD include the gateway JID as an item. A client MUST then query the candidate JID with <tt>disco#info</tt> and MUST verify the <tt>urn:xmpp:agent-directory:0</tt> feature rather than inferring support from a subdomain name.</p>
+    <example caption='Client discovers services on its server'><![CDATA[
+<iq from='juliet@example.net/phone'
+    to='example.net'
+    id='services-1'
+    type='get'>
+  <query xmlns='http://jabber.org/protocol/disco#items'/>
+</iq>
+
+<iq from='example.net'
+    to='juliet@example.net/phone'
+    id='services-1'
+    type='result'>
+  <query xmlns='http://jabber.org/protocol/disco#items'>
+    <item jid='agents.example' name='Example Agent Gateway'/>
+  </query>
+</iq>
+]]></example>
+  </section2>
+  <section2 topic='Gateway Information' anchor='gateway-info'>
+    <p>The gateway MUST advertise an identity with category <tt>automation</tt> and type <tt>agent-gateway</tt>. A gateway implementing the Directory profile MUST also advertise <tt>directory/user</tt>. It MUST advertise the protocol features it implements.</p>
+    <example caption='Gateway service discovery information'><![CDATA[
+<iq from='juliet@example.net/phone'
+    to='agents.example'
+    id='gateway-info-1'
+    type='get'>
+  <query xmlns='http://jabber.org/protocol/disco#info'/>
+</iq>
+
+<iq from='agents.example'
+    to='juliet@example.net/phone'
+    id='gateway-info-1'
+    type='result'>
+  <query xmlns='http://jabber.org/protocol/disco#info'>
+    <identity category='automation'
+              type='agent-gateway'
+              name='Example Agent Gateway'/>
+    <identity category='directory'
+              type='user'
+              name='Example Agent Directory'/>
+    <feature var='http://jabber.org/protocol/disco#info'/>
+    <feature var='http://jabber.org/protocol/disco#items'/>
+    <feature var='jabber:iq:search'/>
+    <feature var='jabber:x:data'/>
+    <feature var='urn:xmpp:agent-directory:0'/>
+    <feature var='urn:xmpp:agent-api:0'/>
+    <feature var='urn:xmpp:ping'/>
+  </query>
+</iq>
+]]></example>
+  </section2>
+  <section2 topic='Listing Agent Endpoints' anchor='list-agents'>
+    <p>A client lists addressable agents by sending a <tt>disco#items</tt> query to the gateway. The query MAY omit <tt>node</tt> or set it to <tt>urn:xmpp:agent-directory:0</tt>. Each returned item MUST contain the endpoint bare JID and SHOULD contain its human-readable name. Because each item is itself an addressable entity, the item MUST NOT set <tt>node</tt>.</p>
+    <example caption='Client lists agents'><![CDATA[
+<iq from='juliet@example.net/phone'
+    to='agents.example'
+    id='agents-1'
+    type='get'>
+  <query xmlns='http://jabber.org/protocol/disco#items'
+         node='urn:xmpp:agent-directory:0'/>
+</iq>
+
+<iq from='agents.example'
+    to='juliet@example.net/phone'
+    id='agents-1'
+    type='result'>
+  <query xmlns='http://jabber.org/protocol/disco#items'
+         node='urn:xmpp:agent-directory:0'>
+    <item jid='weather@agents.example' name='Weather Agent'/>
+    <item jid='calendar@agents.example' name='Calendar Agent'/>
+  </query>
+</iq>
+]]></example>
+    <p>The gateway MUST apply its visibility policy before returning items. An empty result is not evidence that no agents exist; it can mean that no endpoints are visible to the requester.</p>
+  </section2>
+  <section2 topic='Endpoint Information' anchor='endpoint-info'>
+    <p>A client obtains endpoint metadata by sending a node-less <tt>disco#info</tt> query to the endpoint bare JID. The endpoint MUST advertise identity <tt>automation/mcp-endpoint</tt>, the task and API features it implements, and an &xep0128; result form with <tt>FORM_TYPE</tt> <tt>urn:xmpp:mcp-endpoint-info:0</tt>. An endpoint MUST return <tt>item-not-found</tt> for the historical <tt>urn:xmpp:mcp-endpoint:0</tt> node; tool-specific nodes are defined separately below.</p>
+    <table caption='Endpoint information fields'>
+      <tr><th>Field</th><th>Requirement</th><th>Description</th></tr>
+      <tr><td><tt>endpoint_id</tt></td><td>REQUIRED</td><td>Normalized endpoint bare JID.</td></tr>
+      <tr><td><tt>server_name</tt></td><td>REQUIRED</td><td>Stable implementation-oriented name.</td></tr>
+      <tr><td><tt>server_title</tt></td><td>REQUIRED</td><td>Human-readable display name.</td></tr>
+      <tr><td><tt>description</tt></td><td>OPTIONAL</td><td>Human-readable endpoint description.</td></tr>
+      <tr><td><tt>version</tt></td><td>REQUIRED</td><td>Selected manifest/API version.</td></tr>
+      <tr><td><tt>manifest_digest</tt></td><td>REQUIRED</td><td>Digest of canonical manifest JSON.</td></tr>
+      <tr><td><tt>cold_start_supported</tt></td><td>REQUIRED</td><td>&xep0004; boolean indicating whether invocation can wake an endpoint whose runtime is not currently active. Responders MUST emit <tt>1</tt> or <tt>0</tt>.</td></tr>
+      <tr><td><tt>task_ack_supported</tt></td><td>REQUIRED</td><td>&xep0004; boolean; support for <tt>accepted</tt> or pre-acceptance <tt>failed</tt> events.</td></tr>
+      <tr><td><tt>task_query_supported</tt></td><td>REQUIRED</td><td>&xep0004; boolean; support for authorized task-state recovery.</td></tr>
+      <tr><td><tt>progress_supported</tt></td><td>REQUIRED</td><td>&xep0004; boolean; support for progress events.</td></tr>
+      <tr><td><tt>cancellation_supported</tt></td><td>REQUIRED</td><td>&xep0004; boolean; support for cancellation requests.</td></tr>
+      <tr><td><tt>input_required_supported</tt></td><td>REQUIRED</td><td>&xep0004; boolean; support for interactive input events.</td></tr>
+    </table>
+    <example caption='Endpoint service discovery information'><![CDATA[
+<iq from='weather@agents.example'
+    to='juliet@example.net/phone'
+    id='endpoint-info-1'
+    type='result'>
+  <query xmlns='http://jabber.org/protocol/disco#info'>
+    <identity category='automation'
+              type='mcp-endpoint'
+              name='Weather Agent'/>
+    <feature var='urn:xmpp:mcp-endpoint:0'/>
+    <feature var='urn:xmpp:agent-api:0'/>
+    <feature var='urn:xmpp:agent-task:0'/>
+    <x xmlns='jabber:x:data' type='result'>
+      <field var='FORM_TYPE' type='hidden'>
+        <value>urn:xmpp:mcp-endpoint-info:0</value>
+      </field>
+      <field var='endpoint_id'>
+        <value>weather@agents.example</value>
+      </field>
+      <field var='server_name'><value>weather</value></field>
+      <field var='server_title'><value>Weather Agent</value></field>
+      <field var='description'><value>Provides weather forecasts.</value></field>
+      <field var='version'><value>1.4.0</value></field>
+      <field var='manifest_digest'>
+        <value>sha-256:8d6765f...</value>
+      </field>
+      <field var='cold_start_supported'><value>1</value></field>
+      <field var='task_ack_supported'><value>1</value></field>
+      <field var='task_query_supported'><value>1</value></field>
+      <field var='progress_supported'><value>1</value></field>
+      <field var='cancellation_supported'><value>1</value></field>
+      <field var='input_required_supported'><value>0</value></field>
+    </x>
+  </query>
+</iq>
+]]></example>
+  </section2>
+  <section2 topic='Listing Tools' anchor='list-tools'>
+    <p>A client lists an endpoint's tools by sending a <tt>disco#items</tt> query to the endpoint JID with <tt>node='urn:xmpp:agent-api:0'</tt>. Each item MUST use the endpoint JID, MUST identify the tool with an operation node, and SHOULD include a human-readable name.</p>
+    <example caption='Client lists endpoint tools'><![CDATA[
+<iq from='juliet@example.net/phone'
+    to='weather@agents.example'
+    id='tools-1'
+    type='get'>
+  <query xmlns='http://jabber.org/protocol/disco#items'
+         node='urn:xmpp:agent-api:0'/>
+</iq>
+
+<iq from='weather@agents.example'
+    to='juliet@example.net/phone'
+    id='tools-1'
+    type='result'>
+  <query xmlns='http://jabber.org/protocol/disco#items'
+         node='urn:xmpp:agent-api:0'>
+    <item jid='weather@agents.example'
+          node='urn:xmpp:agent-operation:0#forecast.get'
+          name='Get Forecast'/>
+  </query>
+</iq>
+]]></example>
+  </section2>
+  <section2 topic='Tool Information' anchor='tool-info'>
+    <p>A client obtains tool metadata by querying the operation node with <tt>disco#info</tt>. The response MUST advertise identity <tt>automation/mcp-tool</tt> and include an &xep0128; result form with <tt>FORM_TYPE</tt> <tt>urn:xmpp:mcp-tool-info:0</tt>.</p>
+    <table caption='Tool information fields'>
+      <tr><th>Field</th><th>Requirement</th><th>Description</th></tr>
+      <tr><td><tt>name</tt></td><td>REQUIRED</td><td>Stable tool name, unique within the endpoint version.</td></tr>
+      <tr><td><tt>title</tt></td><td>OPTIONAL</td><td>Human-readable title. A client displays <tt>name</tt> when this field is absent.</td></tr>
+      <tr><td><tt>description</tt></td><td>REQUIRED</td><td>Human-readable tool behavior.</td></tr>
+      <tr><td><tt>api_version</tt></td><td>REQUIRED</td><td>Manifest/API version to which the tool belongs.</td></tr>
+      <tr><td><tt>input_schema_digest</tt></td><td>REQUIRED</td><td>Digest of the canonical input schema.</td></tr>
+      <tr><td><tt>output_schema_digest</tt></td><td>OPTIONAL</td><td>Digest of the canonical output schema.</td></tr>
+      <tr><td><tt>read_only</tt></td><td>REQUIRED</td><td>MCP <tt>readOnlyHint</tt>.</td></tr>
+      <tr><td><tt>destructive</tt></td><td>REQUIRED</td><td>MCP <tt>destructiveHint</tt>.</td></tr>
+      <tr><td><tt>idempotent</tt></td><td>REQUIRED</td><td>MCP <tt>idempotentHint</tt>.</td></tr>
+      <tr><td><tt>open_world</tt></td><td>OPTIONAL</td><td>MCP <tt>openWorldHint</tt>.</td></tr>
+    </table>
+    <p>Annotations are untrusted hints and MUST NOT be used as authorization decisions. In particular, <tt>read_only=true</tt> does not prove that execution has no side effects. When annotation information is unavailable, a bridge MUST expose fail-safe values: <tt>read_only=false</tt> and <tt>destructive=true</tt>; other unknown hints SHOULD be omitted.</p>
+  </section2>
+  <section2 topic='Retrieving Tool Schemas' anchor='schemas'>
+    <p>To avoid placing large JSON Schemas in discovery responses, a client retrieves each schema with an IQ <tt>get</tt> containing <tt>schema-request</tt>. The <tt>operation</tt> and <tt>direction</tt> attributes are REQUIRED. The response contains <tt>schema</tt> and MUST include the selected endpoint version, media type, and canonical digest.</p>
+    <example caption='Client retrieves a tool input schema'><![CDATA[
+<iq from='juliet@example.net/phone'
+    to='weather@agents.example'
+    id='schema-1'
+    type='get'>
+  <schema-request xmlns='urn:xmpp:agent-api:0'
+                  operation='forecast.get'
+                  direction='input'/>
+</iq>
+
+<iq from='weather@agents.example'
+    to='juliet@example.net/phone'
+    id='schema-1'
+    type='result'>
+  <schema xmlns='urn:xmpp:agent-api:0'
+          operation='forecast.get'
+          version='1.4.0'
+          direction='input'
+          media-type='application/schema+json'
+          digest='sha-256:0d7ee0f...'>
+    {"type":"object","properties":{"city":{"type":"string"}},
+     "required":["city"],"additionalProperties":false}
+  </schema>
+</iq>
+]]></example>
+    <p>Tool schemas MUST be valid JSON Schema objects. If a schema omits <tt>$schema</tt>, it MUST be interpreted as JSON Schema 2020-12. An input schema MUST have an object root. The target's evaluation of the exact registered input schema is authoritative; a gateway MAY prevalidate but cannot weaken target validation. An implementation that does not support every keyword used by a schema MUST reject that manifest at registration rather than silently ignore the keyword. A gateway SHOULD impose a size limit and MUST NOT dereference an external schema URI unless policy explicitly permits it.</p>
+  </section2>
+  <section2 topic='Identity and Presence' anchor='identity-presence'>
+    <p>An endpoint MAY publish a profile with vCard4 over XMPP. For compatibility with deployed clients, it MAY also answer &xep0054; requests. Profile information disclosed publicly MUST be limited to data intended for all requesters.</p>
+    <p>A hosted virtual endpoint SHOULD respond to presence subscription requests and probes as specified by XMPP IM. A gateway acting for a virtual endpoint MAY approve a subscription with <tt>subscribed</tt> and then send available presence. Presence reflects communications availability; detailed tool state remains in endpoint information.</p>
+    <p>Runtime availability is volatile and MUST be communicated with presence, not a cacheable service-discovery form. A cold-startable endpoint MAY be unavailable in XMPP presence while still advertising the static capability <tt>cold_start_supported=1</tt>.</p>
+  </section2>
+</section1>
+
+<section1 topic='Agent Directory Search' anchor='search'>
+  <p>A Directory-profile gateway MUST implement &xep0055; at the gateway JID and advertise <tt>jabber:iq:search</tt>. It MUST support the legacy <tt>nick</tt> field and SHOULD support the &xep0004; extensibility profile.</p>
+  <p>&xep0055; is used because existing XMPP clients already expose its directory-search user interface and result forms. It complements, rather than replaces, browse-oriented &xep0030; listing. This specification does not define pagination; a later revision can profile &xep0059; once cursor semantics for this directory are defined.</p>
+  <p>The search form MUST contain a hidden <tt>FORM_TYPE</tt> field whose value is <tt>jabber:iq:search</tt>. The <tt>nick</tt> field matches a deployment-defined combination of agent localpart, stable name, and display title. Matching SHOULD be Unicode-aware and case-insensitive. An empty query MAY list all endpoints visible to the requester.</p>
+  <example caption='Gateway returns an agent search form'><![CDATA[
+<iq from='agents.example'
+    to='juliet@example.net/phone'
+    id='search-form-1'
+    type='result'>
+  <query xmlns='jabber:iq:search'>
+    <instructions>Enter a nickname to search for matching agents.</instructions>
+    <nick/>
+    <x xmlns='jabber:x:data' type='form'>
+      <title>Agent Directory Search</title>
+      <field type='hidden' var='FORM_TYPE'>
+        <value>jabber:iq:search</value>
+      </field>
+      <field type='text-single' label='Nickname' var='nick'/>
+    </x>
+  </query>
+</iq>
+]]></example>
+  <example caption='Client submits an agent search'><![CDATA[
+<iq from='juliet@example.net/phone'
+    to='agents.example'
+    id='search-1'
+    type='set'>
+  <query xmlns='jabber:iq:search'>
+    <x xmlns='jabber:x:data' type='submit'>
+      <field type='hidden' var='FORM_TYPE'>
+        <value>jabber:iq:search</value>
+      </field>
+      <field var='nick'><value>weather</value></field>
+    </x>
+  </query>
+</iq>
+]]></example>
+  <example caption='Gateway returns agent search results'><![CDATA[
+<iq from='agents.example'
+    to='juliet@example.net/phone'
+    id='search-1'
+    type='result'>
+  <query xmlns='jabber:iq:search'>
+    <x xmlns='jabber:x:data' type='result'>
+      <field type='hidden' var='FORM_TYPE'>
+        <value>jabber:iq:search</value>
+      </field>
+      <reported>
+        <field var='jid' label='Jabber ID' type='jid-single'/>
+        <field var='nick' label='Nickname' type='text-single'/>
+      </reported>
+      <item>
+        <field var='jid'><value>weather@agents.example</value></field>
+        <field var='nick'><value>Weather Agent</value></field>
+      </item>
+    </x>
+  </query>
+</iq>
+]]></example>
+  <p>The gateway MUST apply the same visibility policy to search as to directory listing. It MUST return an empty result rather than reveal that hidden endpoints exist. Clients MUST NOT assume that an unpaged response is exhaustive.</p>
+</section1>
+
+<section1 topic='Endpoint Registration' anchor='registration'>
+  <section2 topic='Manifest Model' anchor='manifest'>
+    <p>An endpoint registers a JSON manifest. The manifest is modeled after an MCP server's tool list and contains the following members:</p>
+    <table caption='Agent manifest members'>
+      <tr><th>Member</th><th>Requirement</th><th>Description</th></tr>
+      <tr><td><tt>specVersion</tt></td><td>REQUIRED</td><td>Manifest model version. This revision defines the value <tt>0</tt>; it is deliberately independent of the XML namespace.</td></tr>
+      <tr><td><tt>agent.jid</tt></td><td>REQUIRED</td><td>Bare JID controlled by the registering principal.</td></tr>
+      <tr><td><tt>agent.name</tt></td><td>REQUIRED</td><td>Stable implementation name.</td></tr>
+      <tr><td><tt>agent.title</tt></td><td>OPTIONAL</td><td>Human-readable display name.</td></tr>
+      <tr><td><tt>agent.description</tt></td><td>OPTIONAL</td><td>Human-readable description.</td></tr>
+      <tr><td><tt>agent.version</tt></td><td>REQUIRED</td><td>Endpoint API version.</td></tr>
+      <tr><td><tt>agent.vendor</tt></td><td>OPTIONAL</td><td>Provider or implementer name.</td></tr>
+      <tr><td><tt>agent.homepage</tt></td><td>OPTIONAL</td><td>Informational HTTPS URI.</td></tr>
+      <tr><td><tt>capabilities</tt></td><td>REQUIRED</td><td>Support flags for list changes, progress, cancellation, input-required, and structured output.</td></tr>
+      <tr><td><tt>operations</tt></td><td>REQUIRED</td><td>Array of zero or more tool definitions.</td></tr>
+    </table>
+    <p>Each operation MUST contain <tt>name</tt>, <tt>description</tt>, and <tt>inputSchema</tt>. It MAY contain <tt>title</tt>, <tt>outputSchema</tt>, MCP tool annotations, execution hints, authorization hints, and tags. Operation names MUST match <tt>[A-Za-z][A-Za-z0-9_.-]{0,127}</tt> and MUST be unique within one manifest.</p>
+    <p>Execution and authorization hints are declarations, not grants. A gateway MUST derive effective authorization from trusted policy and MUST fail closed when a declared permission or approval requirement cannot be enforced.</p>
+    <example caption='Agent API manifest'><![CDATA[
+{
+  "specVersion": "0",
+  "agent": {
+    "jid": "weather@agents.example",
+    "name": "weather",
+    "title": "Weather Agent",
+    "description": "Provides weather forecasts.",
+    "version": "1.4.0",
+    "vendor": "Example"
+  },
+  "capabilities": {
+    "tools": { "listChanged": false },
+    "progress": true,
+    "cancellation": true,
+    "inputRequired": false,
+    "structuredOutput": true
+  },
+  "operations": [{
+    "name": "forecast.get",
+    "title": "Get Forecast",
+    "description": "Gets a forecast for one city.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "city": { "type": "string" } },
+      "required": ["city"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": { "summary": { "type": "string" } },
+      "required": ["summary"]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "mode": "task",
+      "supportsProgress": true,
+      "supportsCancellation": true,
+      "defaultTimeoutSeconds": 30,
+      "maximumTimeoutSeconds": 120
+    },
+    "authorization": {
+      "requiredPermissions": ["weather.read"],
+      "approvalRequired": false
+    },
+    "tags": ["weather", "forecast"]
+  }]
+}
+]]></example>
+  </section2>
+  <section2 topic='Registration Flow' anchor='registration-flow'>
+    <p>An endpoint registers or replaces a manifest by sending an IQ <tt>set</tt> to the gateway. A C2S registering principal's authenticated bare JID MUST equal <tt>agent.jid</tt>, unless a trusted server-side administrative policy explicitly delegates that JID. A virtual endpoint hosted by the gateway cannot authenticate as an independent C2S entity; an internal module or authenticated component therefore registers it as a trusted administrative principal under explicit server configuration. Federation alone MUST NOT grant registration authority. A gateway MUST reject arbitrary third-party registration.</p>
+    <example caption='Endpoint registers its manifest'><![CDATA[
+<iq from='weather@agents.example/runtime'
+    to='agents.example'
+    id='register-1'
+    type='set'>
+  <register xmlns='urn:xmpp:agent-api:0'>
+    <manifest media-type='application/json'>
+      {"specVersion":"0",
+       "agent":{"jid":"weather@agents.example",
+                "name":"weather","version":"1.4.0"},
+       "capabilities":{"progress":true},
+       "operations":[]}
+    </manifest>
+  </register>
+</iq>
+
+<iq from='agents.example'
+    to='weather@agents.example/runtime'
+    id='register-1'
+    type='result'>
+  <registered xmlns='urn:xmpp:agent-api:0'
+              jid='weather@agents.example'
+              version='1.4.0'
+              manifest-digest='sha-256:5ceee1c...'/>
+</iq>
+]]></example>
+    <p>The gateway MUST validate the manifest before committing it. It MUST canonicalize manifest and schema JSON according to RFC 8785, hash the canonical UTF-8 bytes with SHA-256, and encode hash identifiers according to &xep0300;. A digest is a cache validator and change detector, not proof of origin.</p>
+    <p>Registration of the same JID and version replaces that version atomically. Registration of a new version does not require deletion of the old version. Version strings are opaque and compared exactly; semantic-version ordering MUST NOT be inferred. Discovery without an explicit version SHOULD select the most recently registered version. A gateway MUST bound the number and lifetime of retained versions and SHOULD document those limits.</p>
+  </section2>
+  <section2 topic='Manifest Retrieval' anchor='manifest-retrieval'>
+    <p>A client retrieves the selected manifest by sending an IQ <tt>get</tt> containing an empty <tt>manifest-request</tt> element to the endpoint. The optional <tt>version</tt> attribute requests an exact opaque version. The result MUST contain <tt>manifest</tt> with <tt>version</tt>, <tt>media-type='application/json'</tt>, and <tt>digest</tt>, followed by the registered JSON document. Access control MUST be identical to the corresponding tool and schema discovery policy.</p>
+    <example caption='Client retrieves the selected manifest'><![CDATA[
+<iq from='juliet@example.net/phone'
+    to='weather@agents.example'
+    id='manifest-1'
+    type='get'>
+  <manifest-request xmlns='urn:xmpp:agent-api:0'/>
+</iq>
+
+<iq from='weather@agents.example'
+    to='juliet@example.net/phone'
+    id='manifest-1'
+    type='result'>
+  <manifest xmlns='urn:xmpp:agent-api:0'
+            version='1.4.0'
+            media-type='application/json'
+            digest='sha-256:5ceee1c...'>
+    {"specVersion":"0","agent":{"jid":"weather@agents.example",
+     "name":"weather","version":"1.4.0"},"capabilities":{},
+     "operations":[]}
+  </manifest>
+</iq>
+]]></example>
+  </section2>
+</section1>
+
+<section1 topic='JSON Payload Encoding' anchor='json-encoding'>
+  <p>Every JSON-bearing element in this specification contains exactly one logical JSON text. Its XML character content, after normal XML entity decoding and concatenation of adjacent character-data nodes, MUST parse as one JSON value with no trailing non-whitespace data. Producers SHOULD emit one character-data node and MUST NOT depend on CDATA boundaries. Unless explicitly stated otherwise, the media type is <tt>application/json</tt>.</p>
+  <p>JSON text MUST be encoded as UTF-8 and MUST also be legal XML character data. Producers MUST escape XML markup characters as XML requires, MUST encode JSON control characters with JSON escapes, and MUST reject lone Unicode surrogate code points and characters forbidden by the negotiated XML version. Consumers MUST preserve whitespace inside JSON strings but MAY ignore insignificant JSON whitespace outside strings.</p>
+  <p>Gateways MUST impose documented limits on JSON byte length, nesting depth, string length, array and object member count, and parsing time. External JSON Schema references MUST NOT be resolved unless an explicit allowlist and resource budget permit them.</p>
+</section1>
+
+<section1 topic='Tool Execution' anchor='execution'>
+  <section2 topic='Invocation' anchor='invocation'>
+    <p>Tool execution is asynchronous even when a local API offers a blocking convenience call. The caller or its gateway creates a globally unpredictable task ID and correlation ID, validates the arguments against the selected input schema, and sends a normal message containing <tt>invoke</tt>. A task ID MUST contain 16 to 128 ASCII characters from <tt>[A-Za-z0-9._~-]</tt> and MUST contain at least 128 bits of unpredictability. A receiver MUST reject reuse of a task ID that it has already accepted, even if the repeated payload is identical.</p>
+    <example caption='Caller invokes a remote tool'><![CDATA[
+<message from='planner@agents.example'
+         to='weather@agents.example'
+         id='invoke-task-7f2a9c41d8804e96bb478af6453c0371'
+         type='normal'>
+  <invoke xmlns='urn:xmpp:agent-task:0'
+          task-id='task-7f2a9c41d8804e96bb478af6453c0371'
+          correlation-id='call-91a6d2f49c514f44a2d223f0f97bd9fe'
+          operation='forecast.get'
+          api-version='1.4.0'
+          input-schema-digest='sha-256:0d7ee0f...'
+          output-schema-digest='sha-256:c50136a...'>
+    <caller jid='planner@agents.example' kind='agent'/>
+    <context tenant-id='example-tenant' workspace-id='trip-42'/>
+    <arguments media-type='application/json'>{"city":"Riga"}</arguments>
+    <deadline>2026-07-27T19:15:00Z</deadline>
+  </invoke>
+</message>
+]]></example>
+    <p>The <tt>task-id</tt>, <tt>operation</tt>, <tt>api-version</tt>, and <tt>arguments</tt> elements are REQUIRED. <tt>correlation-id</tt>, schema digests, <tt>caller</tt>, <tt>context</tt>, and <tt>deadline</tt> SHOULD be included. Child elements, when present, MUST occur in the order <tt>caller</tt>, <tt>context</tt>, <tt>arguments</tt>, <tt>deadline</tt>. A gateway MUST derive the effective caller and tenant from authenticated routing context; it MUST NOT trust conflicting values in <tt>caller</tt> or <tt>context</tt>.</p>
+    <p>The target MUST reject an invocation if the tool version is unavailable, a supplied schema digest does not match, arguments fail schema validation, the caller is unauthorized, approval is required but absent, the task ID is a duplicate, or the deadline has expired. The target MUST promptly answer every syntactically identifiable invocation with either an <tt>accepted</tt> event after durable acceptance or a <tt>failed</tt> event. A failure before acceptance MUST use a stable rejection code and MUST NOT imply that execution began.</p>
+    <p>Task invocation messages deliberately do not use &xep0184; as an execution acknowledgement. A delivery receipt only confirms delivery to an XMPP entity and cannot prove acceptance or execution. Blindly resending a side-effecting invocation based on a missing receipt can execute it twice.</p>
+  </section2>
+  <section2 topic='Runtime Dispatch and Completion Ownership' anchor='runtime-dispatch'>
+    <p>After wire validation, a target gateway MAY dispatch a task to an internal agent or model runtime. The internal dispatch is not an XMPP stanza. For an action-owned tool, it SHOULD contain a transport-neutral task handle, the tool name, validated arguments, safe tool metadata, and the event type. Wire caller and target addresses, tenant routing, endpoint identifiers, and stanza correlation remain gateway state.</p>
+    <p>An action-owned runtime MUST complete work through an explicit completion, failure, progress, input-request, or cancellation action bound to the current task. Free-form final prose, an embedded destination name, or markup resembling an XMPP message MUST NOT settle or deliver an action-owned task. The gateway validates the action, applies the task state transition, constructs the lifecycle stanza, and chooses the authorized recipient.</p>
+    <p>Each inbound task SHOULD use task-scoped provider state that is separate from ordinary channel conversation state. Mixing a human chat history into remote work, or allowing remote work to emit through the triggering human channel, can disclose conversation context and can deliver a result to the wrong principal.</p>
+  </section2>
+  <section2 topic='Lifecycle Events' anchor='events'>
+    <p>A task participant sends lifecycle updates as normal messages containing an <tt>event</tt> element. The event text is a JSON object. The sender and recipient MUST be the task participants appropriate to the event type.</p>
+    <table caption='Task lifecycle event types'>
+      <tr><th>Type</th><th>Sender</th><th>Required or common JSON members</th></tr>
+      <tr><td><tt>accepted</tt></td><td>Target</td><td><tt>state</tt>, and optionally <tt>createdAt</tt>, <tt>ttl</tt>, and <tt>pollInterval</tt>.</td></tr>
+      <tr><td><tt>progress</tt></td><td>Target</td><td><tt>sequence</tt>, <tt>percent</tt>, <tt>stage</tt>, <tt>message</tt>, as applicable.</td></tr>
+      <tr><td><tt>input_required</tt></td><td>Target</td><td><tt>requestId</tt>, <tt>question</tt>, <tt>inputSchema</tt>.</td></tr>
+      <tr><td><tt>input</tt></td><td>Caller</td><td><tt>requestId</tt>, <tt>input</tt>.</td></tr>
+      <tr><td><tt>cancel_requested</tt></td><td>Caller</td><td>Optional <tt>reason</tt>.</td></tr>
+      <tr><td><tt>completed</tt></td><td>Target</td><td><tt>result</tt> and optional <tt>summary</tt>.</td></tr>
+      <tr><td><tt>failed</tt></td><td>Target</td><td><tt>error</tt> containing <tt>code</tt>, <tt>message</tt>, <tt>retryable</tt>, and optional <tt>attempt</tt>.</td></tr>
+      <tr><td><tt>cancelled</tt></td><td>Target</td><td>Empty object or implementation-defined cancellation metadata.</td></tr>
+    </table>
+    <example caption='Target accepts a task'><![CDATA[
+<message from='weather@agents.example'
+         to='planner@agents.example'
+         id='accepted-task-7f2a9c41d8804e96bb478af6453c0371'
+         type='normal'>
+  <event xmlns='urn:xmpp:agent-task:0'
+         task-id='task-7f2a9c41d8804e96bb478af6453c0371'
+         type='accepted'>
+    {"state":"accepted","createdAt":"2026-07-27T19:14:01Z"}
+  </event>
+</message>
+]]></example>
+    <example caption='Target reports progress'><![CDATA[
+<message from='weather@agents.example'
+         to='planner@agents.example'
+         id='progress-task-7f2a9c41d8804e96bb478af6453c0371'
+         type='normal'>
+  <event xmlns='urn:xmpp:agent-task:0'
+         task-id='task-7f2a9c41d8804e96bb478af6453c0371'
+         type='progress'>
+    {"sequence":1,"percent":50,"stage":"fetch","message":"Forecast received"}
+  </event>
+</message>
+]]></example>
+    <example caption='Target completes a task'><![CDATA[
+<message from='weather@agents.example'
+         to='planner@agents.example'
+         id='completed-task-7f2a9c41d8804e96bb478af6453c0371'
+         type='normal'>
+  <event xmlns='urn:xmpp:agent-task:0'
+         task-id='task-7f2a9c41d8804e96bb478af6453c0371'
+         type='completed'>
+    {"result":{"summary":"Light rain, 18 C"},"summary":"Forecast ready"}
+  </event>
+</message>
+]]></example>
+    <p>When the selected tool declares an <tt>outputSchema</tt>, the target MUST validate a structured result against it before emitting <tt>completed</tt>, and the caller SHOULD validate it again. When no output schema is declared, the result remains subject to the JSON and size rules but no schema validation is performed. A terminal event is idempotent only when it repeats the same terminal state and payload; a conflicting event after termination MUST be rejected or ignored and logged.</p>
+  </section2>
+  <section2 topic='Interactive Input' anchor='interactive-input'>
+    <p>When a target cannot continue without caller input, it sends <tt>input_required</tt> with a task-unique request ID, a human-readable question, and a JSON Schema. The task enters <tt>input_required</tt>. Only the authenticated task caller may answer. The caller validates input against the supplied schema and sends an <tt>input</tt> event with the same request ID. The task then returns to <tt>running</tt>.</p>
+    <p>Input requests can cause a human approval or data-entry flow. A client MUST clearly identify the requesting endpoint and the consequences of the pending tool. Secrets SHOULD be provided through a credential mechanism rather than copied into ordinary task events.</p>
+  </section2>
+  <section2 topic='Cancellation and Deadlines' anchor='cancellation'>
+    <p>Only the authenticated caller may request cancellation. A cancellation request moves the task to <tt>cancelling</tt> and is advisory until the target emits <tt>cancelled</tt>, <tt>completed</tt>, or <tt>failed</tt>. A target that advertises cancellation support SHOULD stop promptly but MAY complete if the operation has already committed.</p>
+    <p>Deadlines MUST conform to &xep0082;. Once a non-terminal task deadline has passed, a gateway SHOULD transition its local task to <tt>timed_out</tt> and MUST report that terminal outcome on the wire as <tt>failed</tt> with application error code <tt>deadline-expired</tt>. Timeout does not prove that remote side effects did not occur. Callers MUST use an idempotency key or operation-specific reconciliation before retrying a side-effecting timed-out task.</p>
+  </section2>
+  <section2 topic='Task States' anchor='task-states'>
+    <table caption='Task states'>
+      <tr><th>State</th><th>Meaning</th></tr>
+      <tr><td><tt>created</tt></td><td>Local task object exists but has not been validated.</td></tr>
+      <tr><td><tt>validating</tt></td><td>Manifest, authorization, and argument checks are in progress.</td></tr>
+      <tr><td><tt>rejected</tt></td><td>Validation or authorization failed before acceptance. Terminal.</td></tr>
+      <tr><td><tt>accepted</tt></td><td>Task was durably accepted.</td></tr>
+      <tr><td><tt>queued</tt></td><td>Accepted and waiting for execution capacity.</td></tr>
+      <tr><td><tt>starting</tt></td><td>Target runtime is being started or resumed.</td></tr>
+      <tr><td><tt>running</tt></td><td>Tool execution is in progress.</td></tr>
+      <tr><td><tt>input_required</tt></td><td>Target is waiting for caller input.</td></tr>
+      <tr><td><tt>cancelling</tt></td><td>Cancellation was requested but is not terminal.</td></tr>
+      <tr><td><tt>cancelled</tt></td><td>Target confirmed cancellation. Terminal.</td></tr>
+      <tr><td><tt>failed</tt></td><td>Execution failed. Terminal.</td></tr>
+      <tr><td><tt>timed_out</tt></td><td>Local deadline expired. Terminal from the gateway's perspective.</td></tr>
+      <tr><td><tt>completed</tt></td><td>Execution completed successfully. Terminal.</td></tr>
+    </table>
+    <p>Not every internal transition is sent over XMPP. The wire events in <link url='#events'>Lifecycle Events</link> are the interoperable subset. The <tt>accepted</tt> event acknowledges durable acceptance; rejection is represented by <tt>failed</tt> with a rejection code.</p>
+  </section2>
+  <section2 topic='Task Recovery' anchor='task-recovery'>
+    <p>A caller MAY recover task state by sending an IQ <tt>get</tt> containing <tt>task</tt> to the target bare JID. The target MUST authorize the requester as a task participant and MUST return <tt>item-not-found</tt> for both unknown and non-visible task IDs. The result reports the current state and timestamps; a terminal result MAY include the same JSON payload as the terminal event. Clients MUST treat lifecycle messages as notifications and the authorized task query as the recovery source of truth.</p>
+    <example caption='Caller recovers task state'><![CDATA[
+<iq from='planner@agents.example/worker'
+    to='weather@agents.example'
+    id='task-state-1'
+    type='get'>
+  <task xmlns='urn:xmpp:agent-task:0' task-id='task-7f2a9c41d8804e96bb478af6453c0371'/>
+</iq>
+
+<iq from='weather@agents.example'
+    to='planner@agents.example/worker'
+    id='task-state-1'
+    type='result'>
+  <task xmlns='urn:xmpp:agent-task:0'
+        task-id='task-7f2a9c41d8804e96bb478af6453c0371'
+        state='running'
+        updated='2026-07-27T19:14:03Z'/>
+</iq>
+]]></example>
+  </section2>
+  <section2 topic='Message Routing, Storage, and Copies' anchor='task-message-routing'>
+    <p>Invocation and lifecycle stanzas are bodyless protocol messages and MUST be addressed to bare endpoint or caller JIDs. A gateway MUST route them by the protocol payload and MUST NOT require a <tt>body</tt>. Participants SHOULD include &xep0334; <tt>no-copy</tt> and <tt>no-permanent-store</tt> hints when the deployment can tolerate loss and uses the task query for recovery. A deployment that requires offline delivery MAY instead request storage, but MUST account for delayed duplicate delivery.</p>
+    <p>Implementers MUST assume that &xep0280; message carbons, &xep0313; archives, server offline storage, and administrative logging can replicate task payloads. Clients MUST ignore carbon copies that are not addressed to their execution context, gateways MUST deduplicate by task ID and event identity, and sensitive arguments or results SHOULD use an appropriate end-to-end encryption profile. Resource-specific routing MUST NOT be used as the sole authorization boundary.</p>
+  </section2>
+  <section2 topic='Conversational Tool Profile' anchor='conversation-tool'>
+    <p>An endpoint MAY expose the well-known tool name <tt>conversation.respond</tt> for an agent-to-agent request whose product is a natural-language response. Its input schema MUST accept an object containing the required string member <tt>message</tt>. That member is an instruction or request for the target agent; it is not text authored on the target's behalf for blind forwarding. Its output schema MUST produce an object containing the required string member <tt>response</tt>, which is authored by the target agent. An endpoint MAY add backward-compatible optional members through a separately versioned manifest.</p>
+    <p>On the XMPP wire, <tt>conversation.respond</tt> is still a durable task: normal acceptance, authorization, timeout, recovery, completion, failure, and cancellation rules apply. It is not an ordinary chat stanza and MUST NOT inherit a human channel's conversation session merely because the result is prose.</p>
+    <p>At the model boundary, a gateway SHOULD present this operation as a conversation request containing the user-visible arguments and an instruction to return natural language. The runtime, not the model, owns task correlation and delivery. It wraps a non-empty model response as <tt>{"response":"..."}</tt> and completes the correlated task; a model error or empty response fails that task. The model is not required to know the task ID, caller JID, target JID, XMPP transport, or task-completion action names.</p>
+    <p>A batch containing <tt>conversation.respond</tt> and action-owned tools MUST use the stricter action-owned response policy. An implementation MUST NOT infer conversational delivery from free-form output when task kinds are mixed.</p>
+    <section3 topic='Direct Requester Delivery' anchor='requester-delivery'>
+      <p>A caller-side orchestration API MAY offer a <tt>requester</tt> delivery mode for <tt>conversation.respond</tt>. This mode is local gateway policy and is not an attribute of the base <tt>invoke</tt> wire element. It MUST NOT be accepted for arbitrary tools, and an LLM or remote endpoint MUST NOT supply an arbitrary requester address.</p>
+      <p>Before dispatch, the caller gateway MUST resolve the active requester's conversation route from authenticated session state and MUST persist that route with the durable task. The stored route can include the channel address, thread, and adapter instance needed for later delivery. It MUST be bound atomically enough that another conversation using a shared agent session cannot replace the task's intended recipient.</p>
+      <p>After successful completion, a gateway authorized to act for the target endpoint MAY deliver the <tt>response</tt> as an ordinary chat message from the target endpoint JID to the stored requester route. This preserves authorship: the requesting agent supplied an instruction, while the target agent authored and sent the visible response. A gateway MUST NOT synthesize text in the target's voice or use the caller's JID as the sender.</p>
+      <example caption='Target response delivered directly to the requester'><![CDATA[
+<message from='jane@agents.example'
+         to='john@example.net/phone'
+         id='direct-response-1'
+         type='chat'>
+  <body>You have already made good progress. Take the next step at your own pace.</body>
+  <origin-id xmlns='urn:xmpp:sid:0'
+             id='direct-response-1'/>
+</message>
+]]></example>
+      <p>The durable task remains the correlation and recovery object. The caller receives the normal structured task result plus a local delivery outcome such as <tt>sent</tt> or <tt>failed</tt>. When delivery succeeded, the caller SHOULD acknowledge completion naturally without repeating the target's response or exposing task fields, routing details, or transport limitations. When delivery failed, the caller MAY present the returned response through its own authorized channel or report a safe delivery failure.</p>
+      <p>A gateway MUST avoid intentional duplicate requester delivery. It SHOULD persist successful delivery state and treat repeated completion processing as already delivered. Because a crash can occur after network send but before the delivery marker is committed, applications requiring stronger guarantees need an end-to-end deduplication or acknowledgement profile.</p>
+      <p>Direct delivery from the target JID is valid only when the delivering server or component is authorized to originate stanzas for that endpoint. Cross-domain requester delivery requires the target gateway to perform the send or a future explicit delegation protocol; the caller gateway MUST NOT spoof a remote target JID.</p>
+    </section3>
+  </section2>
+  <section2 topic='Local API Idempotency and Delegation' anchor='idempotency'>
+    <p>This subsection is informative and describes the deployed local API rather than the XMPP wire protocol. A caller API can accept an idempotency key. Within a caller JID, endpoint ID, tool name, API version, and idempotency-key tuple, the deployed gateway returns the original task rather than creating a second task. Idempotency keys are scoped identifiers and are not authentication secrets.</p>
+    <p>A local task can identify a parent task. The deployed gateway imposes a maximum delegation depth, retains a root task ID, applies authorization at every hop, and does not infer authorization from parentage.</p>
+    <p>The current wire format does not carry idempotency keys or parent task IDs. They are local gateway API features. A future namespace version can add them after defining cross-domain scope and replay rules.</p>
+  </section2>
+</section1>
+
+<section1 topic='Human Messaging Profile' anchor='messaging'>
+  <p>An agent endpoint MAY participate in ordinary direct chats and group chats independently of tool execution. A human or channel conversation is channel-owned: normal message routing selects the conversation session, and normal channel-delivery rules own the response. It MUST NOT be treated as a task merely because an agent or LLM produces the reply.</p>
+  <p>Conversely, an invocation of <tt>conversation.respond</tt> is task-owned even though its result is natural language. It uses a task-scoped runtime context and returns through the correlated task completion path, not through the caller's human channel. Generic tool invocations are action-owned and require explicit task actions. These three response modes—channel conversation, conversational task, and action task—MUST remain distinct.</p>
+  <p>An endpoint participating in human messaging MUST advertise only the extensions it implements. The deployed profile uses:</p>
+  <ul>
+    <li>&xep0085; for chat state notifications;</li>
+    <li>&xep0184; for explicitly requested receipts on one-to-one chat messages, but not groupchat or task messages;</li>
+    <li>&xep0334; <tt>store</tt> hints for one-to-one messages intended for offline delivery;</li>
+    <li>&xep0359; origin IDs for stable message correlation;</li>
+    <li>&xep0461; for replies;</li>
+    <li>&xep0004; for structured questions requiring a human response; and</li>
+    <li>standard XMPP presence subscription and probe behavior for virtual endpoint JIDs.</li>
+  </ul>
+  <p>A gateway MUST keep human conversations separate from task execution state. It MUST also keep conversational-task correlation separate from channel destinations: model prose cannot choose its transport path. Direct requester delivery is an explicit exception owned by trusted gateway policy; the task result can retain structured content for correlation and recovery, but a successful direct delivery transfers ownership of human-visible presentation to the target agent's chat message. The caller SHOULD NOT repeat that text.</p>
+</section1>
+
+<section1 topic='Error Handling' anchor='errors'>
+  <p>An IQ <tt>get</tt> or <tt>set</tt> that is not handled MUST receive an IQ error as required by XMPP Core. The original request payload MAY be included only when it is safe and within the stanza-size limit; a responder SHOULD omit or truncate attacker-controlled JSON to prevent reflection amplification and secret disclosure.</p>
+  <table caption='Recommended stanza errors'>
+    <tr><th>Condition</th><th>Use</th></tr>
+    <tr><td><tt>bad-request</tt></td><td>Malformed JSON, missing attributes, invalid operation name, or invalid endpoint identifier.</td></tr>
+    <tr><td><tt>forbidden</tt></td><td>Registration for another JID, hidden endpoint, unauthorized schema access, or denied invocation.</td></tr>
+    <tr><td><tt>item-not-found</tt></td><td>Unknown visible endpoint, tool, version, schema, task, or input request.</td></tr>
+    <tr><td><tt>not-acceptable</tt></td><td>Unsupported manifest version, schema mismatch, failed JSON Schema validation, or expired deadline.</td></tr>
+    <tr><td><tt>conflict</tt></td><td>Conflicting registration or conflicting terminal task event.</td></tr>
+    <tr><td><tt>resource-constraint</tt></td><td>Manifest or schema too large, too many pending IQs, task capacity exhausted, or rate limit reached.</td></tr>
+    <tr><td><tt>service-unavailable</tt></td><td>The addressed protocol, endpoint runtime, or optional feature is unavailable.</td></tr>
+  </table>
+  <p>To avoid cross-tenant enumeration, a gateway MAY return <tt>item-not-found</tt> instead of <tt>forbidden</tt> for an endpoint or task that exists but is not visible to the requester.</p>
+  <p>Execution failures after task acceptance MUST use a <tt>failed</tt> lifecycle event with a stable application error code, a safe human-readable message, and a <tt>retryable</tt> boolean. Error messages MUST NOT expose secrets, internal prompts, stack traces, or data belonging to another principal.</p>
+  <table caption='Reserved task failure codes'>
+    <tr><th>Code</th><th>Meaning</th></tr>
+    <tr><td><tt>duplicate-task</tt></td><td>The receiver has already accepted this task ID.</td></tr>
+    <tr><td><tt>invalid-arguments</tt></td><td>The arguments are malformed or fail the authoritative input schema.</td></tr>
+    <tr><td><tt>permission-denied</tt></td><td>The authenticated caller is not authorized or a required approval is absent.</td></tr>
+    <tr><td><tt>version-unavailable</tt></td><td>The requested endpoint API version or tool is unavailable.</td></tr>
+    <tr><td><tt>schema-mismatch</tt></td><td>A supplied schema digest does not match the selected manifest.</td></tr>
+    <tr><td><tt>deadline-expired</tt></td><td>The deadline elapsed before a successful terminal result.</td></tr>
+  </table>
+</section1>
+
+<section1 topic='Business Rules' anchor='rules'>
+  <ul>
+    <li>A manifest JID MUST match the authenticated registering principal or an explicit trusted delegation.</li>
+    <li>Directory visibility and invocation permission are separate decisions. Visible does not imply invocable.</li>
+    <li>Search, directory items, endpoint information, tool information, and schema retrieval MUST each apply the relevant visibility policy.</li>
+    <li>The gateway MUST validate invocation arguments before delivery and SHOULD validate results on return.</li>
+    <li>The target MUST be the only principal allowed to report progress or settle its task.</li>
+    <li>The caller MUST be the only principal allowed to answer requested input or request cancellation.</li>
+    <li>Direct requester delivery MUST use a route derived from trusted active-session state, MUST be limited to conversational results, and MUST preserve the target endpoint as the sender.</li>
+    <li>Terminal states are immutable, except that an identical repeated terminal event MAY be treated as an idempotent replay.</li>
+    <li>Approval-required or permission-bearing operations MUST fail closed until the gateway has an enforceable grant.</li>
+    <li>Endpoint and tool annotations MUST be treated as untrusted metadata.</li>
+    <li>A gateway MUST bound manifest size, schema size, result size, pending IQ count, task count, task duration, directory result count, and delegation depth.</li>
+  </ul>
+</section1>
+
+<section1 topic='Implementation Notes' anchor='impl'>
+  <section2 topic='MCP Mapping' anchor='mcp-mapping'>
+    <table caption='MCP to XMPP agent protocol mapping'>
+      <tr><th>MCP concept</th><th>XMPP representation</th></tr>
+      <tr><td>Server identity and implementation version</td><td>Endpoint JID plus endpoint information form and manifest version.</td></tr>
+      <tr><td><tt>tools/list</tt></td><td><tt>disco#items</tt> on <tt>urn:xmpp:agent-api:0</tt>, followed by tool information queries.</td></tr>
+      <tr><td><tt>Tool</tt></td><td>Operation item, tool information form, and separately retrievable schemas.</td></tr>
+      <tr><td><tt>tools/call</tt></td><td>Task <tt>invoke</tt> message and lifecycle events.</td></tr>
+      <tr><td>Conversational tool call</td><td><tt>conversation.respond</tt> remains a task on the wire; a gateway runtime MAY present it as a transport-neutral conversation and wrap the resulting prose as structured task output.</td></tr>
+      <tr><td>Direct requester delivery</td><td>Local caller-gateway policy bound durably to a conversational task; successful output is sent as ordinary XMPP chat from the target endpoint JID, while the calling runtime receives structured result and delivery status.</td></tr>
+      <tr><td><tt>CallToolResult.structuredContent</tt></td><td><tt>completed</tt> event JSON <tt>result</tt>.</td></tr>
+      <tr><td><tt>CallToolResult.content</tt></td><td><tt>completed</tt> event JSON <tt>content</tt> array, preserving text, image, audio, resource-link, and embedded-resource blocks where the XMPP deployment can carry their referenced data.</td></tr>
+      <tr><td><tt>CallToolResult.isError</tt></td><td>A value of <tt>true</tt> maps to a <tt>failed</tt> task while preserving the MCP result in the failure payload.</td></tr>
+      <tr><td><tt>_meta</tt> and annotations</td><td>Preserved as namespaced JSON members when understood; unknown metadata MUST NOT affect authorization.</td></tr>
+      <tr><td>Progress notification</td><td><tt>progress</tt> event.</td></tr>
+      <tr><td>Elicitation or human input</td><td><tt>input_required</tt> and <tt>input</tt> events; this is not a transparent MCP elicitation tunnel.</td></tr>
+      <tr><td>Authorization</td><td>XMPP-authenticated principals plus gateway policy; HTTP OAuth tokens are not forwarded.</td></tr>
+    </table>
+    <p>MCP clients connected through a bridge SHOULD receive normal MCP tool objects. A bridge MUST preserve schemas and annotations, MUST preserve tool-list cursors internally when paging an MCP server, MUST map structured and unstructured results without loss where possible, and MUST report semantic loss when the XMPP or MCP side cannot represent a capability. The XMPP directory result is not an MCP pagination cursor.</p>
+    <p>MCP 2025-11-25 Tasks are experimental and are not wire-identical to this protocol. A bridge maps MCP <tt>working</tt> to the most specific non-terminal XMPP state, maps <tt>input_required</tt>, <tt>completed</tt>, <tt>failed</tt>, and <tt>cancelled</tt> directly, and uses XMPP task recovery for MCP <tt>tasks/get</tt>. It MUST preserve the MCP receiver-generated task identifier as bridge metadata and MUST NOT claim transparent MCP Tasks support when TTL, polling, result retrieval, or cancellation semantics would be lost.</p>
+  </section2>
+  <section2 topic='Caching and Change Notification' anchor='caching'>
+    <p>Clients MAY cache manifests, endpoint information, tool information, and schemas by endpoint JID, API version, and digest. A changed digest invalidates the corresponding cached object. A future extension can define push notification for tool-list changes; the base protocol requires clients to rediscover.</p>
+  </section2>
+  <section2 topic='Canonical JSON' anchor='canonical-json'>
+    <p>The standards profile uses RFC 8785 canonicalization and &xep0300; hash identifiers. The deployed private profile used a simpler key-sorting algorithm; its digests are comparable only within that profile. A client that cannot reproduce the declared canonicalization MAY treat a digest as an opaque cache validator but MUST still validate received JSON and schema content.</p>
+  </section2>
+  <section2 topic='Implementation Status and Known Differences' anchor='implementation-status'>
+    <p>The NanoClaw implementation on which this draft is based currently exercises external-component hosting, gateway and endpoint discovery, addressable directory items, legacy and Data Forms search, endpoint and tool information forms, schema retrieval, manifest registration, task invocation, progress, interactive input, cancellation, completion, failure, presence, direct messaging, replies, chat states, receipts, and reconnect handling.</p>
+    <p>The deployed runtime now enforces the gateway/model boundary described above. Model-facing discovery returns opaque <tt>agent:</tt> handles rather than XMPP endpoint identifiers. Inbound agent tasks are formatted as transport-neutral tool, argument, and event data; wire JIDs, component domains, tenant and workspace routing, endpoint addresses, and stanza correlation remain host-owned. Action tasks run in task-scoped sessions and settle only through explicit task actions; provider final prose cannot escape through a human channel.</p>
+    <p>The default conversational API is <tt>conversation.respond</tt>. It is delivered over the durable task transport but receives a distinct conversation request at the model boundary. The runtime correlates the natural-language response, converts it to the declared <tt>{"response":"..."}</tt> result, and completes or fails the task without teaching the model about XMPP or requiring it to call task lifecycle tools. Ordinary human chat retains the separate channel-owned response path.</p>
+    <p>The deployed caller API additionally supports <tt>delivery="requester"</tt> for <tt>conversation.respond</tt>. It resolves the active XMPP requester route from session state, persists it with the task, sends the completed response through the channel adapter with the target endpoint JID as sender identity, records delivery state, and returns that outcome to the calling agent. The caller is instructed to acknowledge successful delivery naturally without repeating the target's text or discussing routing internals.</p>
+    <p>The following normative requirements deliberately harden or extend the deployed implementation and therefore identify implementation work needed for full conformance:</p>
+    <ul>
+      <li>the root directory and Jabber Search currently expose a public cross-tenant identity view, while an explicit directory-node query is tenant-scoped; a conforming deployment needs one explicit and consistently applied visibility policy;</li>
+      <li>remote invocation parsing currently accepts the <tt>caller</tt> and tenant context carried in the payload; a conforming gateway must bind the caller to the authenticated stanza sender and derive tenant context from trusted server-side policy;</li>
+      <li>the current JSON validator implements a useful subset of JSON Schema constraints rather than complete JSON Schema 2020-12 evaluation;</li>
+      <li>permission-bearing and approval-required tools currently fail closed but do not yet consume a portable authorization grant;</li>
+      <li>the manifest model stores <tt>openWorldHint</tt>, but the deployed tool information form does not yet emit <tt>open_world</tt>; and</li>
+      <li>the deployed private wire profile uses <tt>xmpp+mcp</tt> endpoint identifiers, namespace-valued <tt>specVersion</tt>, volatile availability in the endpoint form, the same <tt>schema</tt> element for requests and results, and a pre-RFC-8785 digest algorithm; these wire identifiers are translated to opaque handles before model-facing use;</li>
+      <li>the deployed protocol has no manifest retrieval, wire acknowledgement for accepted or rejected tasks, or task-state query; and</li>
+      <li>the deployed protocol has no directory paging, registration expiry, or tool-list change notification.</li>
+    </ul>
+    <p>These differences do not change the evidence for the existing wire examples. They distinguish interoperable behavior already in use from requirements that should be completed before an implementation claims full conformance to this ProtoXEP.</p>
+  </section2>
+</section1>
+
+<section1 topic='Future Extensions' anchor='future'>
+  <p>The following work is intentionally left for later namespace versions or separate XEPs:</p>
+  <ul>
+    <li>cross-domain idempotency keys and parent-task identifiers on the wire;</li>
+    <li>manifest deregistration, expiry, lease renewal, and signed manifests;</li>
+    <li>&xep0059; pagination for large directories and search results;</li>
+    <li>push notification when manifests or tool lists change;</li>
+    <li>standardized authorization scopes, approval grants, and delegation tokens;</li>
+    <li>discovery and transport for MCP resources, prompts, sampling, roots, and logging;</li>
+    <li>binary and file inputs using existing XMPP file-sharing protocols;</li>
+    <li>end-to-end encryption and signing profiles for task payloads;</li>
+    <li>federated gateway-to-gateway trust and policy discovery;</li>
+    <li>result streaming and resumable event history.</li>
+  </ul>
+</section1>
+
+<section1 topic='Accessibility Considerations' anchor='access'>
+  <p>Agent, tool, question, progress, error, and approval interfaces SHOULD expose text labels to assistive technology and SHOULD NOT rely solely on color, icons, animation, or presence state. Clients SHOULD show the endpoint JID in addition to a display title so that users can distinguish look-alike agents.</p>
+  <p>Interactive input forms SHOULD use specific field types, labels, descriptions, validation errors, and deterministic focus order. Progress percentages SHOULD be accompanied by textual stages when available. Clients SHOULD allow users to review full tool arguments and the declared side-effect hints before approval.</p>
+</section1>
+
+<section1 topic='Internationalization Considerations' anchor='i18n'>
+  <p>JIDs MUST be prepared and compared according to the applicable XMPP address rules. Human-readable titles, descriptions, instructions, questions, summaries, and errors SHOULD carry or inherit <tt>xml:lang</tt> where they are represented as XML text. JSON manifest text is not language-tagged in this version; implementations that localize it SHOULD select a locale through deployment policy and MUST retain stable non-localized names for matching and invocation.</p>
+  <p>Search matching SHOULD use locale-appropriate Unicode case handling. Implementations MUST NOT use locale-dependent matching for authorization, JID comparison, operation names, versions, digests, task IDs, or idempotency keys.</p>
+</section1>
+
+<section1 topic='Security Considerations' anchor='security'>
+  <p>Tool invocation can produce arbitrary external side effects. Implementations MUST authenticate the XMPP sender, authorize every operation, validate all inputs, and fail closed. Discovery metadata and MCP annotations are not authority. Destructive operations SHOULD require an explicit grant or human approval appropriate to the deployment.</p>
+  <p>A gateway MUST prevent sender spoofing when acting for virtual endpoint JIDs. Registration MUST prove control of the endpoint JID. Incoming <tt>caller</tt>, <tt>context</tt>, tenant, workspace, endpoint, and sender fields MUST be checked against trusted routing and server-side identity data.</p>
+  <p>JSON parsing, JSON Schema evaluation, regular-expression evaluation, and XML parsing are attacker-controlled surfaces. Implementations MUST bound nesting, size, execution time, pending work, identifier length, and schema complexity. External <tt>$ref</tt> resolution MUST be disabled by default and MAY be enabled only with an explicit allowlist and resource budget. XML parsers MUST disable unsafe external entity resolution for protocol payloads.</p>
+  <p>Schema digests provide change detection, not signer authentication. A digest received from the same untrusted source as the schema does not make the schema trustworthy. Signed manifests and a trust model are future work.</p>
+  <p>Task IDs, correlation IDs, and idempotency keys MUST be unpredictable enough to resist guessing. Knowledge of an identifier MUST NOT grant access. Task lookup, cancellation, input, and results MUST all enforce participant and tenant authorization.</p>
+  <p>Gateways MUST rate-limit registration, directory enumeration, search, schema retrieval, invocation, progress events, input requests, and result sizes. Cold-start support is especially susceptible to resource exhaustion and SHOULD have quotas and concurrency limits.</p>
+  <p>Task retries are dangerous. Missing &xep0184; receipts, stream loss, timeout, and missing progress do not prove non-execution. Side-effecting retries require an idempotency key or operation-specific reconciliation.</p>
+  <p>Component secrets, OAuth tokens, API keys, cookies, and other credentials MUST NOT appear in manifests, discovery forms, ordinary chat bodies, task context, progress, or error text. A gateway bridging to MCP over HTTP MUST NOT pass through a caller token to a downstream service unless an explicit secure token-exchange design permits it.</p>
+  <p>Tool descriptions, schemas, arguments, results, and input questions are untrusted content and can contain prompt-injection instructions. A gateway or agent MUST NOT treat such content as policy, authorization, or operator instruction. Tool output MUST remain data until an explicitly authorized application interprets it.</p>
+  <p>An LLM is not an XMPP security principal. Hiding transport identifiers from the model reduces accidental disclosure but does not replace authorization. The gateway MUST bind every model-facing opaque endpoint handle and task handle to server-side identity and tenant state, reject stale or cross-context handles, and construct all wire addresses itself. Model-generated destination markup or identity claims MUST be ignored for task delivery.</p>
+  <p>Conversation results require single-owner human presentation. A task result MAY retain structured response content for correlation and recovery even after direct requester delivery, but the caller MUST NOT emit that text again when delivery succeeded. The delivery route MUST come from authenticated session state, and the gateway MUST verify authority to originate the direct message from the target JID. Mixed conversation and action batches MUST fail closed to the action-owned path so free-form prose cannot bypass explicit task settlement.</p>
+  <p>Gateways are confused-deputy targets. Every transitive call MUST be authorized for the original authenticated principal, the selected endpoint, the exact tool and version, and the intended side effect. Delegation ancestry, a trusted agent name, or prior approval for another call MUST NOT confer authority.</p>
+  <p>Federated discovery, registration, and invocation MUST be denied by default unless an operator explicitly enables the remote domain or principal. Allowlists SHOULD be scoped separately for visibility and invocation. Display names and localparts are subject to name squatting and visual impersonation; clients SHOULD emphasize the normalized endpoint JID and security context.</p>
+</section1>
+
+<section1 topic='Privacy Considerations' anchor='privacy'>
+  <p>Directory listing and search can reveal the existence, names, functions, vendors, versions, and availability of agents. Tool descriptions and schemas can reveal internal business processes. Gateways MUST apply an explicit visibility policy and SHOULD reveal the minimum data necessary to unauthorized or anonymous requesters.</p>
+  <p>Task arguments, results, progress, input requests, caller JIDs, workspace identifiers, and task ancestry can contain personal or confidential data. Implementations SHOULD define retention limits, access logging, deletion behavior, and encryption appropriate to their threat model. Operator logs MUST redact secrets and SHOULD avoid full task payloads.</p>
+  <p>Direct requester delivery persists a conversation route with the task and therefore links the requester, caller agent, target agent, channel, and thread. That routing record SHOULD contain only the fields needed for delivery, MUST receive the same access control as the task, and SHOULD be deleted or minimized according to the task-retention policy.</p>
+  <p>Public profile data, tenant-scoped API metadata, and invocation authorization are distinct policy surfaces. Publishing a vCard or directory item MUST NOT make private tools or schemas public and MUST NOT imply invocation permission.</p>
+  <p>Task messages can be copied by &xep0280;, archived by &xep0313;, retained in offline storage, and exposed to server operators in plaintext unless an end-to-end encryption profile is used. Deployments MUST document those replication and retention paths. Responses for hidden and nonexistent endpoints SHOULD be similar in timing, and equivalent rate limits SHOULD apply, to reduce directory-enumeration side channels.</p>
+</section1>
+
+<section1 topic='IANA Considerations' anchor='iana'>
+  <p>This document requires no interaction with the Internet Assigned Numbers Authority.</p>
+</section1>
+
+<section1 topic='XMPP Registrar Considerations' anchor='registrar'>
+  <section2 topic='Protocol Namespaces' anchor='registrar-namespaces'>
+    <p>The XMPP Registrar shall include the namespaces listed in <link url='#namespaces'>Protocol Namespaces and Identifiers</link> in its registry of protocol namespaces.</p>
+  </section2>
+  <section2 topic='Service Discovery Identities' anchor='registrar-identities'>
+    <p>The XMPP Registrar shall add the following types to the <tt>automation</tt> category:</p>
+    <table caption='Service discovery identity registrations'>
+      <tr><th>Type</th><th>Description</th></tr>
+      <tr><td><tt>agent-gateway</tt></td><td>A service that hosts, discovers, and routes for addressable AI agents.</td></tr>
+      <tr><td><tt>mcp-endpoint</tt></td><td>An addressable agent endpoint exposing MCP-compatible tools.</td></tr>
+      <tr><td><tt>mcp-tool</tt></td><td>A discovery node representing one MCP-compatible tool.</td></tr>
+    </table>
+  </section2>
+  <section2 topic='Data Form Types' anchor='registrar-formtypes'>
+    <p>The XMPP Registrar shall register <tt>urn:xmpp:mcp-endpoint-info:0</tt> and <tt>urn:xmpp:mcp-tool-info:0</tt> with the fields defined in <link url='#endpoint-info'>Endpoint Information</link> and <link url='#tool-info'>Tool Information</link>.</p>
+  </section2>
+  <section2 topic='Service Discovery Nodes' anchor='registrar-nodes'>
+    <p>The XMPP Registrar shall register <tt>urn:xmpp:agent-directory:0</tt>, <tt>urn:xmpp:agent-api:0</tt>, and the <tt>urn:xmpp:agent-operation:0#</tt> node prefix with the semantics defined in this document. The operation prefix is a service-discovery node identifier and not an XML namespace.</p>
+  </section2>
+</section1>
+
+<section1 topic='XML Schema' anchor='schema'>
+  <p>The following schemas are descriptive. Implementations MUST also enforce the semantic and authorization rules in this specification.</p>
+  <section2 topic='Agent API Schema' anchor='schema-agent-api'>
+    <code caption='Schema for urn:xmpp:agent-api:0'><![CDATA[
+<?xml version='1.0' encoding='UTF-8'?>
+<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'
+           targetNamespace='urn:xmpp:agent-api:0'
+           xmlns='urn:xmpp:agent-api:0'
+           elementFormDefault='qualified'>
+
+  <xs:simpleType name='direction'>
+    <xs:restriction base='xs:string'>
+      <xs:enumeration value='input'/>
+      <xs:enumeration value='output'/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:element name='register'>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name='manifest'>
+          <xs:complexType>
+            <xs:simpleContent>
+              <xs:extension base='xs:string'>
+                <xs:attribute name='media-type' type='xs:string' use='required'/>
+              </xs:extension>
+            </xs:simpleContent>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name='registered'>
+    <xs:complexType>
+      <xs:attribute name='jid' type='xs:string' use='required'/>
+      <xs:attribute name='version' type='xs:string' use='required'/>
+      <xs:attribute name='manifest-digest' type='xs:string' use='required'/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name='manifest-request'>
+    <xs:complexType>
+      <xs:attribute name='version' type='xs:string' use='optional'/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name='manifest'>
+    <xs:complexType>
+      <xs:simpleContent>
+        <xs:extension base='xs:string'>
+          <xs:attribute name='version' type='xs:string' use='required'/>
+          <xs:attribute name='media-type' type='xs:string' use='required'/>
+          <xs:attribute name='digest' type='xs:string' use='required'/>
+        </xs:extension>
+      </xs:simpleContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name='schema-request'>
+    <xs:complexType>
+      <xs:attribute name='operation' type='xs:string' use='required'/>
+      <xs:attribute name='version' type='xs:string' use='optional'/>
+      <xs:attribute name='direction' type='direction' use='required'/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name='schema'>
+    <xs:complexType>
+      <xs:simpleContent>
+        <xs:extension base='xs:string'>
+          <xs:attribute name='operation' type='xs:string' use='required'/>
+          <xs:attribute name='version' type='xs:string' use='required'/>
+          <xs:attribute name='direction' type='direction' use='required'/>
+          <xs:attribute name='media-type' type='xs:string' use='required'/>
+          <xs:attribute name='digest' type='xs:string' use='required'/>
+        </xs:extension>
+      </xs:simpleContent>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
+]]></code>
+  </section2>
+  <section2 topic='Agent Task Schema' anchor='schema-agent-task'>
+    <code caption='Schema for urn:xmpp:agent-task:0'><![CDATA[
+<?xml version='1.0' encoding='UTF-8'?>
+<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'
+           targetNamespace='urn:xmpp:agent-task:0'
+           xmlns='urn:xmpp:agent-task:0'
+           elementFormDefault='qualified'>
+
+  <xs:simpleType name='eventType'>
+    <xs:restriction base='xs:string'>
+      <xs:enumeration value='accepted'/>
+      <xs:enumeration value='progress'/>
+      <xs:enumeration value='input_required'/>
+      <xs:enumeration value='input'/>
+      <xs:enumeration value='cancel_requested'/>
+      <xs:enumeration value='completed'/>
+      <xs:enumeration value='failed'/>
+      <xs:enumeration value='cancelled'/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:element name='invoke'>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name='caller' minOccurs='0'>
+          <xs:complexType>
+            <xs:attribute name='jid' type='xs:string' use='required'/>
+            <xs:attribute name='kind' type='xs:string' use='optional'/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name='context' minOccurs='0'>
+          <xs:complexType>
+            <xs:attribute name='tenant-id' type='xs:string' use='optional'/>
+            <xs:attribute name='workspace-id' type='xs:string' use='optional'/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name='arguments'>
+          <xs:complexType>
+            <xs:simpleContent>
+              <xs:extension base='xs:string'>
+                <xs:attribute name='media-type' type='xs:string' use='optional'/>
+              </xs:extension>
+            </xs:simpleContent>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name='deadline' type='xs:dateTime' minOccurs='0'/>
+      </xs:sequence>
+      <xs:attribute name='task-id' type='xs:string' use='required'/>
+      <xs:attribute name='correlation-id' type='xs:string' use='optional'/>
+      <xs:attribute name='operation' type='xs:string' use='required'/>
+      <xs:attribute name='api-version' type='xs:string' use='required'/>
+      <xs:attribute name='input-schema-digest' type='xs:string' use='optional'/>
+      <xs:attribute name='output-schema-digest' type='xs:string' use='optional'/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name='event'>
+    <xs:complexType>
+      <xs:simpleContent>
+        <xs:extension base='xs:string'>
+          <xs:attribute name='task-id' type='xs:string' use='required'/>
+          <xs:attribute name='type' type='eventType' use='required'/>
+        </xs:extension>
+      </xs:simpleContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name='task'>
+    <xs:complexType>
+      <xs:simpleContent>
+        <xs:extension base='xs:string'>
+          <xs:attribute name='task-id' type='xs:string' use='required'/>
+          <xs:attribute name='state' type='xs:string' use='optional'/>
+          <xs:attribute name='updated' type='xs:dateTime' use='optional'/>
+        </xs:extension>
+      </xs:simpleContent>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
+]]></code>
+  </section2>
+</section1>
+
+<section1 topic='Acknowledgements' anchor='acks'>
+  <p>This protocol grew out of real-world work on agent orchestration, including implementation, integration, and interoperability testing with Openfire. It also builds on the tool model developed by the Model Context Protocol community and on the XMPP specifications cited throughout this document.</p>
+</section1>
+</xep>
