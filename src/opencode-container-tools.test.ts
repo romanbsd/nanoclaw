@@ -10,9 +10,9 @@ describe('OpenCode container tools', () => {
       name: string;
       version: string;
     }>;
-    const runner = JSON.parse(
-      fs.readFileSync(path.join(root, 'container/agent-runner/package.json'), 'utf8'),
-    ) as { dependencies: Record<string, string> };
+    const runner = JSON.parse(fs.readFileSync(path.join(root, 'container/agent-runner/package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
     const cli = tools.find((tool) => tool.name === 'opencode-ai');
 
     expect(cli?.version).toBe('1.4.17');

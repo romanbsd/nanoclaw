@@ -107,8 +107,12 @@ export class XmppAgentGatewayStore {
     const rows = getDb()
       .prepare(
         `SELECT a.* FROM xmpp_agent_apis a
-         WHERE a.tenant_id = ? AND a.registered_at = (
-           SELECT MAX(b.registered_at) FROM xmpp_agent_apis b WHERE b.jid = a.jid
+         WHERE a.tenant_id = ? AND NOT EXISTS (
+           SELECT 1 FROM xmpp_agent_apis b
+           WHERE b.jid = a.jid AND (
+             b.registered_at > a.registered_at OR
+             (b.registered_at = a.registered_at AND b.rowid > a.rowid)
+           )
          ) ORDER BY a.jid`,
       )
       .all(tenantId) as ApiRow[];

@@ -114,11 +114,10 @@ describe('poll loop integration', () => {
     await loopPromise.catch(() => {});
   });
 
-  it('bare text produces no outbound messages (scratchpad only)', async () => {
+  it('routes bare final text back to the triggering channel', async () => {
     insertMessage('m1', { sender: 'Alice', text: 'hello' }, { platformId: 'chan-1', channelType: 'discord' });
 
-    // Agent responds with bare text — no <message to="..."> wrapping
-    const provider = new MockProvider({}, () => 'I am thinking about this...');
+    const provider = new MockProvider({}, () => 'Hello Alice');
     const controller = new AbortController();
     const loopPromise = runPollLoopWithTimeout(provider, controller.signal, 2000);
 
@@ -127,7 +126,10 @@ describe('poll loop integration', () => {
     controller.abort();
 
     const out = getUndeliveredMessages();
-    expect(out).toHaveLength(0);
+    expect(out).toHaveLength(1);
+    expect(JSON.parse(out[0].content).text).toBe('Hello Alice');
+    expect(out[0].platform_id).toBe('chan-1');
+    expect(out[0].in_reply_to).toBe('m1');
 
     await loopPromise.catch(() => {});
   });
@@ -360,14 +362,16 @@ describe('poll loop — exchange hook (onExchangeComplete)', () => {
     await loopPromise.catch(() => {});
   });
 
-  it('does not report the internal wrapping-retry nudge as a user prompt', async () => {
+  it('does not report an explicit-address correction as a user prompt', async () => {
     insertMessage('m1', { sender: 'Alice', text: 'wrap this later' }, { platformId: 'chan-1', channelType: 'discord' });
 
     let calls = 0;
     const provider = new HookedMockProvider({}, () => {
       calls += 1;
-      // First result is unwrapped (triggers the retry nudge), second is wrapped.
-      return calls === 1 ? 'unwrapped text' : '<message to="discord-test">wrapped now</message>';
+      // First result targets an unknown destination; the correction succeeds.
+      return calls === 1
+        ? '<message to="missing">not deliverable</message>'
+        : '<message to="discord-test">wrapped now</message>';
     });
     const controller = new AbortController();
     const loopPromise = runPollLoopWithTimeout(provider, controller.signal, 3000);

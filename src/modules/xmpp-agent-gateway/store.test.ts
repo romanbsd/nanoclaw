@@ -51,6 +51,40 @@ describe('XMPP agent gateway store', () => {
     expect(store.discover('other', 'git')).toEqual([]);
   });
 
+  it('keeps directory identities tenant-scoped', () => {
+    const store = new XmppAgentGatewayStore();
+    store.registerManifest(manifest, 'acme');
+    store.registerManifest(
+      {
+        ...manifest,
+        agent: { ...manifest.agent, jid: 'writer@agents.test', name: 'writer', title: 'Writer' },
+      },
+      'other',
+    );
+
+    expect(store.listAgents('acme').map((agent) => agent.manifest.agent.jid)).toEqual(['reviewer@agents.test']);
+    expect(store.listAgents('other').map((agent) => agent.manifest.agent.jid)).toEqual(['writer@agents.test']);
+  });
+
+  it('returns one version per JID when registrations share a timestamp', () => {
+    const store = new XmppAgentGatewayStore();
+    store.registerManifest(manifest, 'acme');
+    store.registerManifest(
+      {
+        ...manifest,
+        agent: { ...manifest.agent, version: '2.0.0' },
+      },
+      'acme',
+    );
+    getDb()
+      .prepare('UPDATE xmpp_agent_apis SET registered_at = ? WHERE jid = ?')
+      .run('2026-07-27T00:00:00.000Z', manifest.agent.jid);
+
+    const listed = store.listAgents('acme');
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.manifest.agent.version).toBe('2.0.0');
+  });
+
   it('deduplicates task creation by caller and idempotency scope', () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'acme');

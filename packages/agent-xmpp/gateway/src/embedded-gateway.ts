@@ -195,4 +195,5 @@ export * from './agent-api-disco.js';
 export * from './task-stanza-codec.js';
 export * from './xep-plugins/ping.js';
 export * from './xep-plugins/presence.js';
+export * from './xep-plugins/search.js';
 export * from './xep-plugins/vcard.js';

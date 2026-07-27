@@ -12,6 +12,7 @@ import {
   EmbeddedXmppGateway,
   IqResponseError,
   PING_NS,
+  SEARCH_NS,
   VCARD_TEMP_NS,
   buildTaskInvocation,
   operationFromNode,
@@ -211,7 +212,7 @@ async function main(): Promise<void> {
   const mailbox = new MailboxSpy();
   const iqHandler = createXmppAgentIqHandler({
     componentJid,
-    tenantForSender: () => 'integration-tenant',
+    tenantForSender: (sender) => (sender.startsWith('peer-agent@') ? 'integration-tenant' : 'default'),
     store,
   });
   const gateway = new EmbeddedXmppGateway(
@@ -483,11 +484,7 @@ async function main(): Promise<void> {
       const serverItemsId = `server-items-${Date.now()}-${attempt}`;
       const serverItems = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === serverItemsId);
       await peer.send(
-        xml(
-          'iq',
-          { type: 'get', id: serverItemsId, to: config.xmppDomain },
-          xml('query', { xmlns: DISCO_ITEMS_NS }),
-        ),
+        xml('iq', { type: 'get', id: serverItemsId, to: config.xmppDomain }, xml('query', { xmlns: DISCO_ITEMS_NS })),
       );
       serverItemJids =
         child(await serverItems, 'query', DISCO_ITEMS_NS)
@@ -510,6 +507,7 @@ async function main(): Promise<void> {
     assert.equal(AGENT_API_NS, 'urn:solstice:agent-api:1');
     assert.ok(gatewayFeatures.includes(AGENT_API_NS));
     assert.ok(gatewayFeatures.includes(AGENT_DIRECTORY_NS));
+    assert.ok(gatewayFeatures.includes(SEARCH_NS));
     assert.ok(!gatewayFeatures.includes('urn:xmpp:chat-markers:0'), 'gateway must not advertise unsupported XEP-0333');
 
     const directory = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === directoryId);
@@ -524,6 +522,64 @@ async function main(): Promise<void> {
     assert.deepEqual(
       items.map((item) => item.attrs.jid),
       agents.map((agent) => agent.manifest.agent.jid),
+    );
+    assert.ok(
+      items.every((item) => item.attrs.node == null),
+      'addressable agent items must not include a node',
+    );
+
+    const standardDirectoryId = `standard-directory-${Date.now()}`;
+    const standardDirectory = user.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === standardDirectoryId,
+    );
+    await user.send(
+      xml('iq', { type: 'get', id: standardDirectoryId, to: componentJid }, xml('query', { xmlns: DISCO_ITEMS_NS })),
+    );
+    assert.deepEqual(
+      child(await standardDirectory, 'query', DISCO_ITEMS_NS)
+        ?.getChildren('item')
+        .map((item) => item.attrs.jid),
+      [],
+    );
+
+    const searchFieldsId = `search-fields-${Date.now()}`;
+    const searchFields = user.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === searchFieldsId);
+    await user.send(
+      xml('iq', { type: 'get', id: searchFieldsId, to: componentJid }, xml('query', { xmlns: SEARCH_NS })),
+    );
+    const searchFieldsQuery = child(await searchFields, 'query', SEARCH_NS);
+    assert.ok(searchFieldsQuery?.getChild('nick'), 'XEP-0055 search form omitted the supported nick field');
+
+    const searchId = `search-${Date.now()}`;
+    const search = user.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === searchId);
+    await user.send(
+      xml(
+        'iq',
+        { type: 'set', id: searchId, to: componentJid },
+        xml('query', { xmlns: SEARCH_NS }, xml('nick', {}, 'BETA')),
+      ),
+    );
+    assert.deepEqual(
+      child(await search, 'query', SEARCH_NS)
+        ?.getChildren('item')
+        .map((item) => item.attrs.jid),
+      [],
+    );
+
+    const peerSearchId = `peer-search-${Date.now()}`;
+    const peerSearch = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === peerSearchId);
+    await peer.send(
+      xml(
+        'iq',
+        { type: 'set', id: peerSearchId, to: componentJid },
+        xml('query', { xmlns: SEARCH_NS }, xml('nick', {}, 'BETA')),
+      ),
+    );
+    assert.deepEqual(
+      child(await peerSearch, 'query', SEARCH_NS)
+        ?.getChildren('item')
+        .map((item) => item.attrs.jid),
+      [agents[1].manifest.agent.jid],
     );
 
     const infoId = `info-${Date.now()}`;

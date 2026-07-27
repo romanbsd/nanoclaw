@@ -13,6 +13,7 @@ import { VCARD_TEMP_NS } from './xep-plugins/vcard.js';
 export const DISCO_INFO_NS = 'http://jabber.org/protocol/disco#info';
 export const DISCO_ITEMS_NS = 'http://jabber.org/protocol/disco#items';
 export const DATA_FORMS_NS = 'jabber:x:data';
+export const SEARCH_NS = 'jabber:iq:search';
 import {
   AGENT_DIRECTORY_NS,
   AGENT_API_NS,
@@ -65,9 +66,11 @@ export function buildGatewayInfo(
       'query',
       { xmlns: DISCO_INFO_NS },
       xml('identity', { category: 'automation', type: 'agent-gateway', name: 'NanoClaw XMPP Agent Gateway' }),
+      xml('identity', { category: 'directory', type: 'user', name: 'NanoClaw Agent Directory' }),
       ...features(
         DISCO_INFO_NS,
         DISCO_ITEMS_NS,
+        SEARCH_NS,
         namespaces.directory,
         namespaces.api,
         namespaces.task,
@@ -84,16 +87,16 @@ export function buildAgentDirectory(
   agents: RegisteredAgent[],
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): Element {
+  const requestedNode = request.getChild('query', DISCO_ITEMS_NS)?.attrs.node;
   return resultIq(
     request,
     componentJid,
     xml(
       'query',
-      { xmlns: DISCO_ITEMS_NS, node: namespaces.directory },
+      { xmlns: DISCO_ITEMS_NS, ...(requestedNode ? { node: requestedNode } : {}) },
       ...agents.map((agent) =>
         xml('item', {
           jid: agent.manifest.agent.jid,
-          node: namespaces.endpoint,
           name: agent.manifest.agent.title ?? agent.manifest.agent.name,
         }),
       ),

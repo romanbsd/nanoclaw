@@ -9,6 +9,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.NANOCLAW_SYSTEM_PROMPT_ADDENDUM;
+  delete process.env.NANOCLAW_MCP_TOOL_ALLOWLIST;
   closeSessionDb();
 });
 
@@ -21,26 +22,27 @@ function seedDestination(name: string, displayName: string, channelType: string,
     .run(name, displayName, channelType, platformId);
 }
 
-describe('buildSystemPromptAddendum — multi-destination routing guidance', () => {
-  it('includes default-routing nudge when there are >1 destinations', () => {
-    seedDestination('casa', 'Casa', 'whatsapp', 'group-1@g.us');
-    seedDestination('whatsapp-mg-17780', 'whatsapp-mg-17780', 'whatsapp', 'phone-2@s.whatsapp.net');
+describe('buildSystemPromptAddendum — transport-neutral delivery guidance', () => {
+  it('lists logical destinations without exposing their channel protocol', () => {
+    seedDestination('john', 'John', 'xmpp', 'john@example.org');
+    seedDestination('family', 'Family', 'whatsapp', 'group-1@g.us');
 
     const prompt = buildSystemPromptAddendum('Casa');
 
-    expect(prompt).toContain('default to addressing the destination it came `from`');
-    expect(prompt).toContain('from="name"');
-    expect(prompt).toContain('`casa`');
-    expect(prompt).toContain('`whatsapp-mg-17780`');
+    expect(prompt).toContain('`john`');
+    expect(prompt).toContain('`family`');
+    expect(prompt.toLowerCase()).not.toContain('xmpp');
+    expect(prompt.toLowerCase()).not.toContain('whatsapp');
+    expect(prompt).not.toContain('john@example.org');
   });
 
-  it('describes message wrapping for a single destination', () => {
+  it('states that plain final text is routed by the runtime', () => {
     seedDestination('casa', 'Casa', 'whatsapp', 'group-1@g.us');
 
     const prompt = buildSystemPromptAddendum('Casa');
 
-    expect(prompt).toContain('Wrap each delivered message');
-    expect(prompt).toContain('<message to="name">');
+    expect(prompt).toContain('plain final response automatically replies');
+    expect(prompt).toContain('transport selection, addressing, and reply correlation are handled outside the model');
     expect(prompt).toContain('`casa`');
   });
 
@@ -48,17 +50,18 @@ describe('buildSystemPromptAddendum — multi-destination routing guidance', () 
     const prompt = buildSystemPromptAddendum('Casa');
 
     expect(prompt).toContain('no configured human destinations');
-    expect(prompt).not.toContain('default to addressing');
+    expect(prompt).toContain('plain final response automatically replies');
   });
 
-  it('includes default-routing and wrapping instructions for single destination', () => {
+  it('reserves explicit destination selection for deliberate sends', () => {
+    process.env.NANOCLAW_MCP_TOOL_ALLOWLIST = 'send_message';
     seedDestination('casa', 'Casa', 'whatsapp', 'group-1@g.us');
 
     const prompt = buildSystemPromptAddendum('Casa');
 
-    expect(prompt).toContain('Wrap each delivered message');
-    expect(prompt).toContain('<message to="name">');
-    expect(prompt).toContain('default to addressing the destination it came `from`');
+    expect(prompt).toContain('Use `send_message');
+    expect(prompt).toContain('deliberate send to another named destination');
+    expect(prompt).not.toContain('<message to="name">');
     expect(prompt).toContain('`casa`');
   });
 

@@ -20,8 +20,8 @@ export function buildCompactInstructions(names: string[], taskId: string | null)
         `   Available destinations: ${formatDestinationNames(names)}."`,
       ]
     : [
-        '   "You MUST wrap all responses in <message to="name">...</message> blocks.',
-        `   Available destinations: ${formatDestinationNames(names)}."`,
+        '   "A plain final response automatically replies to the triggering conversation; transport and addressing are handled by the runtime.',
+        `   Use send_message only for a deliberate send to another named destination. Available destinations: ${formatDestinationNames(names)}."`,
       ];
 
   return [

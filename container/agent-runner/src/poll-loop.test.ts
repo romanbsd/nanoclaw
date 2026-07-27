@@ -488,7 +488,7 @@ const ERR_ROUTING = {
   responsePolicy: 'channel' as const,
 };
 
-describe('error result with no <message> envelope', () => {
+describe('direct result routing', () => {
   it('delivers a budget/billing error to the triggering channel and does not nudge', async () => {
     const budgetText = 'Spending limit reached. Add your own key at https://example.com/keys';
     const { query, pushes } = makeResultQuery({ type: 'result', text: budgetText, isError: true });
@@ -504,10 +504,35 @@ describe('error result with no <message> envelope', () => {
     expect(pushes).toHaveLength(0);
   });
 
-  it('still nudges (and does not deliver) a normal unwrapped result', async () => {
+  it('routes a normal plain-text result to the triggering channel without a nudge', async () => {
     const { query, pushes } = makeResultQuery({ type: 'result', text: 'bare text, no envelope' });
 
     await processQuery(query, ERR_ROUTING, ['m1'], 'claude', undefined, 'prompt', undefined);
+
+    const out = getUndeliveredMessages();
+    expect(out).toHaveLength(1);
+    expect(JSON.parse(out[0].content).text).toBe('bare text, no envelope');
+    expect(out[0].platform_id).toBe('chan-1');
+    expect(out[0].in_reply_to).toBe('m1');
+    expect(pushes).toHaveLength(0);
+  });
+
+  it('does not expose an internal-only result', async () => {
+    const { query, pushes } = makeResultQuery({ type: 'result', text: '<internal>private reasoning</internal>' });
+
+    await processQuery(query, ERR_ROUTING, ['m1'], 'opencode', undefined, 'prompt', undefined);
+
+    expect(getUndeliveredMessages()).toHaveLength(0);
+    expect(pushes).toHaveLength(0);
+  });
+
+  it('still nudges an explicitly addressed result with an unknown destination', async () => {
+    const { query, pushes } = makeResultQuery({
+      type: 'result',
+      text: '<message to="missing">do not guess where this goes</message>',
+    });
+
+    await processQuery(query, ERR_ROUTING, ['m1'], 'opencode', undefined, 'prompt', undefined);
 
     expect(getUndeliveredMessages()).toHaveLength(0);
     expect(pushes).toHaveLength(1);

@@ -627,8 +627,7 @@ function handleEvent(event: ProviderEvent, _routing: RoutingContext): void {
  * This is the same user-facing write the outer catch block does, minus the
  * `Error:` prefix — the provider's text is already a user-facing message.
  */
-function deliverErrorResult(text: string, routing: RoutingContext): void {
-  log('Error result with no <message> envelope — delivering to channel');
+function deliverDirectResult(text: string, routing: RoutingContext): void {
   writeMessageOut({
     id: generateId(),
     in_reply_to: routing.inReplyTo,
@@ -640,13 +639,16 @@ function deliverErrorResult(text: string, routing: RoutingContext): void {
   });
 }
 
+function deliverErrorResult(text: string, routing: RoutingContext): void {
+  log('Error result with no <message> envelope — delivering to channel');
+  deliverDirectResult(text, routing);
+}
+
 /**
- * Parse the agent's final text for <message to="name">...</message> blocks
- * and dispatch each one to its resolved destination. Text outside of blocks
- * (including <internal>...</internal>) is scratchpad — logged but not sent.
- *
- * The agent must always wrap output in <message to="name">...</message>
- * blocks, even with a single destination. Bare text is scratchpad only.
+ * Route plain final text back to the channel that triggered the turn. Explicit
+ * <message to="name">...</message> blocks remain available for deliberate
+ * sends to named destinations. Text alongside explicit blocks is scratchpad;
+ * <internal>...</internal> is never delivered.
  */
 export interface TaskMessageBlock {
   to: string;
@@ -669,6 +671,7 @@ export function dispatchResultText(
 
   let match: RegExpExecArray | null;
   let sent = 0;
+  let sawMessageBlock = false;
   // <message to> blocks left inert in a task run — drives the same-turn
   // "use send_message" nudge in processQuery.
   const taskBlocks: TaskMessageBlock[] = [];
@@ -676,6 +679,7 @@ export function dispatchResultText(
   const scratchpadParts: string[] = [];
 
   while ((match = MESSAGE_RE.exec(text)) !== null) {
+    sawMessageBlock = true;
     if (match.index > lastIndex) {
       scratchpadParts.push(text.slice(lastIndex, match.index));
     }
@@ -710,13 +714,20 @@ export function dispatchResultText(
 
   const scratchpad = stripInternalTags(scratchpadParts.join(''));
 
-  if (scratchpad) {
+  const routedPlain = routing.responsePolicy === 'channel' && sent === 0 && !sawMessageBlock && !!scratchpad;
+  if (routedPlain) {
+    log('Routing plain final response to triggering channel');
+    deliverDirectResult(scratchpad, routing);
+    sent++;
+  }
+
+  if (scratchpad && !routedPlain) {
     log(`[scratchpad] ${scratchpad.slice(0, 500)}${scratchpad.length > 500 ? '…' : ''}`);
   }
 
   // In a task run, plain final text is the NORMAL ending (it becomes the run
   // log) — never treat it as an undelivered reply or nudge the agent to wrap it.
-  const hasUnwrapped = routing.responsePolicy === 'channel' && sent === 0 && !!scratchpad;
+  const hasUnwrapped = routing.responsePolicy === 'channel' && sent === 0 && sawMessageBlock && !!scratchpad;
   if (hasUnwrapped) {
     log(`WARNING: agent output had no <message to="..."> blocks — nothing was sent`);
   }

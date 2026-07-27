@@ -21,10 +21,13 @@ import {
   buildOperationInfo,
   buildOperationItems,
   buildPingResponse,
+  buildSearchFields,
+  buildSearchResults,
   buildSchemaResult,
   isPingRequest,
   operationFromNode,
   parseManifestRegistration,
+  SEARCH_NS,
   VCARD_TEMP_NS,
   type Element,
 } from '@agent-xmpp/gateway';
@@ -49,6 +52,7 @@ export function createXmppAgentIqHandler(options: XmppAgentIqOptions): (stanza: 
     const info = stanza.getChild('query', DISCO_INFO_NS);
     const items = stanza.getChild('query', DISCO_ITEMS_NS);
     const schema = stanza.getChild('schema', namespaces.api);
+    const search = stanza.getChild('query', SEARCH_NS);
     const vcard = stanza.getChild('vCard', VCARD_TEMP_NS);
     const tenant = options.tenantForSender(from);
 
@@ -62,8 +66,14 @@ export function createXmppAgentIqHandler(options: XmppAgentIqOptions): (stanza: 
       return buildManifestRegistrationResult(stanza, store.registerManifest(registration, tenant), namespaces);
     }
     if (info && to === options.componentJid) return buildGatewayInfo(stanza, options.componentJid, namespaces);
-    if (items?.attrs.node === namespaces.directory && to === options.componentJid) {
+    if (items && to === options.componentJid && (!items.attrs.node || items.attrs.node === namespaces.directory)) {
       return buildAgentDirectory(stanza, options.componentJid, store.listAgents(tenant), namespaces);
+    }
+    if (search && to === options.componentJid && stanza.attrs.type === 'get') {
+      return buildSearchFields(stanza, options.componentJid);
+    }
+    if (search && to === options.componentJid && stanza.attrs.type === 'set') {
+      return buildSearchResults(stanza, options.componentJid, store.listAgents(tenant));
     }
     const agent = store.getAgent(to);
     if (!agent) return null;

@@ -131,18 +131,15 @@ function buildDestinationsSection(mode: SessionMode): string {
     return lines.join('\n');
   }
 
+  lines.push(
+    'Your plain final response automatically replies to the conversation that triggered this turn. Return normal text; transport selection, addressing, and reply correlation are handled outside the model.',
+  );
+
   if (all.length > 0) {
-    lines.push(
-      'Wrap each delivered message in a `<message to="name">…</message>` block; include several blocks in one response to address several destinations. `<internal>…</internal>` marks thinking you don\'t want sent.',
-    );
-    lines.push('');
-    lines.push(
-      'When replying to an incoming message, default to addressing the destination it came `from` (every inbound `<message>` tag carries a `from="name"` attribute). Pick a different destination when the request asks for it (e.g., "tell Laura that…").',
-    );
     if (toolEnabled('send_message')) {
       lines.push('');
       lines.push(
-        'The `send_message` MCP tool is the same delivery, available mid-turn — handy for a quick acknowledgment ("on it") before a slow tool call. Always pass its explicit `to` destination. Each `send_message` call and each final-response `<message>` block lands as its own message in the conversation, so they read as a sequence rather than as one combined reply.',
+        'Use `send_message({ to: "name", text: "..." })` only for a deliberate send to another named destination or for an additional mid-turn update. The tool accepts logical destination names; channel protocols are handled by the runtime.',
       );
     }
     lines.push('');
@@ -166,7 +163,6 @@ function toolEnabled(name: string): boolean {
 
 function destinationLabel(d: DestinationEntry): string {
   const parts: string[] = [];
-  if (d.channelType) parts.push(d.channelType);
   if (d.displayName && d.displayName !== d.name) parts.push(d.displayName);
   return parts.length > 0 ? ` (${parts.join(' · ')})` : '';
 }

@@ -32,11 +32,14 @@ describe('xmpp bridge registration', () => {
       created_at: new Date().toISOString(),
     });
 
-    const contribution = resolveContainerContributions({ agentGroupId: 'ag-xmpp' }).find(
-      (candidate) => candidate.env?.XMPP_AGENT_JID === 'agent@example.org',
+    const contribution = resolveContainerContributions({ agentGroupId: 'ag-xmpp' }).find((candidate) =>
+      candidate.promptAddendum?.includes('agents.discover_endpoints'),
     );
     expect(contribution?.promptAddendum).toContain('agents.discover_endpoints');
     expect(contribution?.promptAddendum).toContain('conversation.respond');
+    expect(contribution?.promptAddendum).not.toContain('JID');
+    expect(contribution?.promptAddendum).not.toContain('XMPP');
+    expect(contribution?.env).toBeUndefined();
   });
 
   it('centralizes orchestrator spawn env and blocked-host contributions', () => {
@@ -65,7 +68,7 @@ describe('xmpp bridge registration', () => {
 
     expect(resolveContainerContributions({ agentGroupId: 'ag-orchestrated' })).toContainEqual(
       expect.objectContaining({
-        env: { XMPP_AGENT_JID: 'orchestrated@example.org' },
+        env: {},
         blockedHosts: ['one.test', 'two.test'],
       }),
     );

@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 
 import { findSystemResponse, markCompleted } from '../db/messages-in.js';
 import { writeMessageOut } from '../db/messages-out.js';
@@ -7,6 +7,36 @@ import { registerTools } from './server.js';
 import type { McpToolDefinition } from './types.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const endpointIds = new Map<string, string>();
+const TRANSPORT_FIELDS = new Set(['xmpp', 'transport', 'jid', 'callerJid', 'targetJid', 'tenantId']);
+
+function publicEndpointId(internalId: string): string {
+  const id = `agent:${createHash('sha256').update(internalId).digest('hex').slice(0, 24)}`;
+  endpointIds.set(id, internalId);
+  return id;
+}
+
+export function sanitizeGatewayResult(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeGatewayResult);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => !TRANSPORT_FIELDS.has(key))
+      .map(([key, item]) => [
+        key,
+        key === 'endpointId' && typeof item === 'string'
+          ? publicEndpointId(item)
+          : sanitizeGatewayResult(item),
+      ]),
+  );
+}
+
+export function resolveGatewayPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  if (typeof payload.endpointId !== 'string') return payload;
+  const internalId = endpointIds.get(payload.endpointId);
+  if (!internalId) throw new Error('unknown endpoint ID; discover the agent endpoint again');
+  return { ...payload, endpointId: internalId };
+}
 
 // Keep the agent-runner package independent of the host workspace packages.
 // This is the mailbox response shape written into inbound.db by the host.
@@ -18,6 +48,7 @@ interface GatewayMailboxResponse {
 }
 
 async function request(action: string, payload: Record<string, unknown>, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const gatewayPayload = resolveGatewayPayload(payload);
   const requestId = `gateway-${randomUUID()}`;
   return requestThroughMailbox({
     send: () => {
@@ -27,7 +58,7 @@ async function request(action: string, payload: Record<string, unknown>, timeout
         platform_id: null,
         channel_type: null,
         thread_id: null,
-        content: JSON.stringify({ action, requestId, payload }),
+        content: JSON.stringify({ action, requestId, payload: gatewayPayload }),
       });
     },
     findResponse: () => findSystemResponse(requestId),
@@ -43,8 +74,10 @@ async function request(action: string, payload: Record<string, unknown>, timeout
 }
 
 function result(value: unknown) {
-  const structuredContent = value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
-  return { content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }], structuredContent };
+  const publicValue = sanitizeGatewayResult(value);
+  const structuredContent =
+    publicValue && typeof publicValue === 'object' ? (publicValue as Record<string, unknown>) : undefined;
+  return { content: [{ type: 'text' as const, text: JSON.stringify(publicValue, null, 2) }], structuredContent };
 }
 
 function tool(
@@ -71,7 +104,7 @@ function tool(
   };
 }
 
-const endpointId = { type: 'string' as const, description: 'Canonical xmpp+mcp:// endpoint ID' };
+const endpointId = { type: 'string' as const, description: 'Opaque agent endpoint ID returned by discovery' };
 const taskId = { type: 'string' as const };
 const startToolInputSchema = {
   type: 'object' as const,

@@ -398,7 +398,7 @@ async function verifyJaneMikeJane(client: XmppSession, jane: ProvisionedAgent, m
   }, 10 * 60_000);
   await client.sendChat(
     jane.jid,
-    `Use agents.discover_endpoints and agents.call_tool to ask Mike (${mike.jid}) to return exactly MIKE_REMOTE_OK. ` +
+    `Use agents.discover_endpoints and agents.call_tool to ask Mike to return exactly MIKE_REMOTE_OK. ` +
       `Wait for his remote tool result, then reply exactly ${finalMarker}.`,
     undefined,
     threadId,

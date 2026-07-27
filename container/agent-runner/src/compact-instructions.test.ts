@@ -3,10 +3,11 @@ import { describe, expect, it } from 'bun:test';
 import { buildCompactInstructions } from './compact-instructions.js';
 
 describe('compaction delivery reminder', () => {
-  it('preserves final-output addressing in chat sessions', () => {
+  it('preserves transport-neutral reply routing in chat sessions', () => {
     const instructions = buildCompactInstructions(['family'], null);
 
-    expect(instructions).toContain('<message to="name">');
+    expect(instructions).toContain('plain final response automatically replies');
+    expect(instructions).toContain('transport and addressing are handled by the runtime');
     expect(instructions).toContain('`family`');
   });
 
