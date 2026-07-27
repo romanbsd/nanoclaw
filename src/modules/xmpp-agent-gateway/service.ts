@@ -390,7 +390,10 @@ export class XmppAgentGatewayService {
         outputSchema: operation.outputSchema,
       },
       arguments: task.arguments,
-      caller: { jid: task.callerJid, kind: 'agent' },
+      caller: {
+        name: this.store.getAgent(task.callerJid)?.manifest.agent.name ?? 'agent',
+        kind: 'agent',
+      },
     });
     this.store.transition(task.taskId, 'running', { startedAt: new Date().toISOString() });
     return wait

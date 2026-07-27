@@ -44,6 +44,7 @@ export class XmppAgentTaskTransport implements AgentTaskTransport {
     // Agent tasks are action-owned work, not channel conversations. Reuse the
     // task-session boundary so human chat and remote work never share provider state.
     const { session } = resolveTaskSession(target.id, task.taskId);
+    const conversation = task.operation === 'conversation.respond';
     await deliverAgentInbound({
       session,
       wake: true,
@@ -57,9 +58,11 @@ export class XmppAgentTaskTransport implements AgentTaskTransport {
         content: JSON.stringify({
           prompt:
             event === 'task_invoke'
-              ? `Execute registered operation ${task.operation} with the arguments in Task data. ` +
-                `Return only to the calling agent: do not send a channel message or use a <message> block. ` +
-                `Finish with task.complete, task.fail, task.report_progress, or task.request_input using taskId ${task.taskId}.`
+              ? conversation
+                ? 'Respond naturally to the conversational request. The runtime owns correlation and delivery.'
+                : `Execute registered operation ${task.operation} with the arguments in Task data. ` +
+                  `Return only to the calling agent: do not send a channel message or use a <message> block. ` +
+                  `Finish with task.complete, task.fail, task.report_progress, or task.request_input using taskId ${task.taskId}.`
               : `Task ${task.taskId} received ${event}.`,
           task,
           event,

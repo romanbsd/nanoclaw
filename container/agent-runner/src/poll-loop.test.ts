@@ -526,6 +526,38 @@ describe('direct result routing', () => {
     expect(pushes).toHaveLength(0);
   });
 
+  it('turns a conversational agent result into a correlated task completion', async () => {
+    const { query, pushes } = makeResultQuery({ type: 'result', text: "I'm doing well, thanks!" });
+
+    await processQuery(
+      query,
+      {
+        ...ERR_ROUTING,
+        platformId: null,
+        channelType: null,
+        responsePolicy: 'conversation',
+        conversationTaskId: 'conversation-1',
+      },
+      ['m1'],
+      'opencode',
+      undefined,
+      'prompt',
+      undefined,
+    );
+
+    const out = getUndeliveredMessages();
+    expect(out).toHaveLength(1);
+    expect(JSON.parse(out[0].content)).toMatchObject({
+      action: 'task.complete',
+      payload: {
+        taskId: 'conversation-1',
+        result: { response: "I'm doing well, thanks!" },
+      },
+    });
+    expect(out[0].kind).toBe('system');
+    expect(pushes).toHaveLength(0);
+  });
+
   it('still nudges an explicitly addressed result with an unknown destination', async () => {
     const { query, pushes } = makeResultQuery({
       type: 'result',

@@ -509,6 +509,18 @@ export async function processQuery(
         // (send_message) mid-turn, or the message may not need a response
         // at all — either way the turn is finished.
         markCompleted(initialBatchIds);
+        if (resultRouting.responsePolicy === 'conversation') {
+          completeConversationResult(event.text, event.isError === true, resultRouting);
+          notifyExchangeComplete(onExchangeComplete, {
+            prompt: archivePrompts[0] ?? initialPrompt,
+            result: event.text ?? '',
+            continuation: queryContinuation ?? initialContinuation,
+            status: event.isError === true ? 'error' : 'completed',
+          });
+          archivePrompts.shift();
+          resultRoutes.shift();
+          continue;
+        }
         if (event.text) {
           const { sent, hasUnwrapped, taskBlocks } = dispatchResultText(event.text, resultRouting);
           const willRetryTaskBlocks = shouldNudgeTaskBlocks(resultRouting.responsePolicy, taskBlocks, taskBlockNudged);
@@ -637,6 +649,31 @@ function deliverDirectResult(text: string, routing: RoutingContext): void {
     thread_id: routing.threadId,
     content: JSON.stringify({ text }),
   });
+}
+
+function completeConversationResult(text: string | null, isError: boolean, routing: RoutingContext): void {
+  if (!routing.conversationTaskId) throw new Error('conversation result is missing its task correlation');
+  const requestId = generateId();
+  const response = stripInternalTags(text ?? '').trim();
+  const payload =
+    isError || !response
+      ? {
+          taskId: routing.conversationTaskId,
+          code: isError ? 'conversation-model-error' : 'empty-conversation-response',
+          message: response || 'The conversational agent returned no response.',
+          retryable: false,
+        }
+      : { taskId: routing.conversationTaskId, result: { response } };
+  writeMessageOut({
+    id: requestId,
+    kind: 'system',
+    content: JSON.stringify({
+      action: isError || !response ? 'task.fail' : 'task.complete',
+      requestId,
+      payload,
+    }),
+  });
+  log(`${isError || !response ? 'Failed' : 'Completed'} conversational agent call through runtime correlation`);
 }
 
 function deliverErrorResult(text: string, routing: RoutingContext): void {

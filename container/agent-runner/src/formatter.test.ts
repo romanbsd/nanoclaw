@@ -145,10 +145,10 @@ describe('task timestamps', () => {
 
   it('includes structured remote task arguments and schemas', () => {
     insertMessage('t1', 'agent-task', {
-      prompt: 'Execute registered operation conversation.respond.',
+      prompt: 'Execute registered operation research.summarize.',
       task: {
         taskId: 'task-1',
-        operation: 'conversation.respond',
+        operation: 'research.summarize',
         arguments: { message: 'How are you?' },
       },
       event: 'task_invoke',
@@ -169,6 +169,44 @@ describe('task timestamps', () => {
     expect(result).toContain('"message": "How are you?"');
     expect(result).toContain('"response"');
     expect(result.match(/Execute registered operation/g)?.length).toBe(1);
+  });
+
+  it('formats conversation.respond as a transport-neutral conversation', () => {
+    insertMessage('t1', 'agent-task', {
+      prompt: 'Finish with task.complete using taskId task-1.',
+      task: {
+        taskId: 'task-1',
+        operation: 'conversation.respond',
+        callerJid: 'mike@agents.test',
+        targetJid: 'jane@agents.test',
+        endpointId: 'xmpp+mcp://jane@agents.test',
+        arguments: { message: 'How are you?' },
+      },
+      event: 'task_invoke',
+      payload: {
+        arguments: { message: 'How are you?' },
+        caller: { jid: 'mike@agents.test', kind: 'agent' },
+      },
+    });
+
+    const result = formatMessages(getPendingMessages());
+    expect(result).toContain('<conversation_request');
+    expect(result).toContain('"message": "How are you?"');
+    expect(result).toContain('runtime will correlate');
+    expect(result).not.toContain('task.complete');
+    expect(result).not.toContain('xmpp');
+    expect(result).not.toContain('@agents.test');
+  });
+
+  it('gives conversation.respond a distinct runtime-owned response policy', () => {
+    insertMessage('t1', 'agent-task', {
+      task: { taskId: 'conversation-1', operation: 'conversation.respond' },
+    });
+
+    expect(extractRouting(getPendingMessages())).toMatchObject({
+      responsePolicy: 'conversation',
+      conversationTaskId: 'conversation-1',
+    });
   });
 
   it('derives result ownership from the explicit message kind', () => {

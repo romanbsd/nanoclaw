@@ -108,7 +108,9 @@ export interface RoutingContext {
   threadId: string | null;
   inReplyTo: string | null;
   /** Defines who owns the provider result for this batch. */
-  responsePolicy: 'channel' | 'task-log' | 'action';
+  responsePolicy: 'channel' | 'task-log' | 'action' | 'conversation';
+  /** Present only for a conversational remote operation returned by the runtime. */
+  conversationTaskId?: string;
 }
 
 function hasChatText(row: MessageInRow): boolean {
@@ -124,6 +126,14 @@ function hasChatText(row: MessageInRow): boolean {
  */
 export function extractRouting(messages: MessageInRow[]): RoutingContext {
   const routed = [...messages].reverse().find((m) => m.platform_id && hasChatText(m)) ?? messages[0];
+  const agentTasks = messages
+    .filter((m) => m.kind === 'agent-task')
+    .map((m) => parseContent(m.content))
+    .map((content) => ({
+      taskId: typeof content.task?.taskId === 'string' ? content.task.taskId : undefined,
+      operation: typeof content.task?.operation === 'string' ? content.task.operation : undefined,
+    }));
+  const conversation = agentTasks.length > 0 && agentTasks.every((task) => task.operation === 'conversation.respond');
   return {
     platformId: routed?.platform_id ?? null,
     platformKey: routed?.platform_key ?? routed?.platform_id ?? null,
@@ -133,11 +143,15 @@ export function extractRouting(messages: MessageInRow[]): RoutingContext {
     // Action-owned work must never fall back to a human channel if a malformed
     // mixed batch reaches the runner. Task sessions normally prevent mixing;
     // this precedence is the final protocol-truthfulness guard.
-    responsePolicy: messages.some((m) => m.kind === 'agent-task')
-      ? 'action'
-      : messages.some((m) => m.kind === 'task')
-        ? 'task-log'
-        : 'channel',
+    responsePolicy:
+      agentTasks.length > 0
+        ? conversation
+          ? 'conversation'
+          : 'action'
+        : messages.some((m) => m.kind === 'task')
+          ? 'task-log'
+          : 'channel',
+    ...(conversation ? { conversationTaskId: agentTasks[0]?.taskId } : {}),
   };
 }
 
@@ -224,20 +238,36 @@ function originAttr(msg: MessageInRow): string {
 
 function formatTaskMessage(msg: MessageInRow): string {
   const content = parseContent(msg.content);
-  const from = originAttr(msg);
   const time = formatLocalTime(msg.timestamp, TIMEZONE);
+  const operation = content.task?.operation;
+  if (msg.kind === 'agent-task' && operation === 'conversation.respond') {
+    const argumentsValue = content.payload?.arguments ?? content.task?.arguments ?? {};
+    return `<conversation_request time="${escapeXml(time)}">\n${JSON.stringify(
+      { operation, arguments: argumentsValue },
+      null,
+      2,
+    )}\n\nReturn a natural-language response. The runtime will correlate it with the caller and handle delivery.\n</conversation_request>`;
+  }
+
+  const from = msg.kind === 'agent-task' ? '' : originAttr(msg);
   const parts: string[] = [];
   if (content.scriptOutput) {
     parts.push('Script output:', JSON.stringify(content.scriptOutput, null, 2), '');
   }
   parts.push('Instructions:', stripLegacyTaskContract(content.prompt || ''));
-  // A remote-agent task carries its operation arguments and pinned schemas in
-  // the structured envelope. Dropping that envelope left the model knowing
-  // only the operation name, so it could neither execute the request nor form
-  // a valid task.complete result. Keep the human-readable instruction first,
-  // then expose every remaining task field without duplicating formatter logic
-  // for individual gateway event types.
-  const taskData = { ...content };
+  // Expose only the transport-neutral execution contract. Wire identities,
+  // endpoint addresses, tenants, and correlation details remain host-owned.
+  const taskData =
+    msg.kind === 'agent-task'
+      ? {
+          taskId: content.task?.taskId,
+          operation: content.task?.operation,
+          arguments: content.payload?.arguments ?? content.task?.arguments,
+          event: content.event,
+          operationSpec: content.payload?.operation,
+          payload: content.event === 'task_invoke' ? undefined : content.payload,
+        }
+      : { ...content };
   delete taskData.prompt;
   delete taskData.scriptOutput;
   if (Object.keys(taskData).length > 0) {
