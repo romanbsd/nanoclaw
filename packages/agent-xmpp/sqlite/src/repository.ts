@@ -487,8 +487,25 @@ export class SqliteGatewayRepository implements GatewayRepository {
           (task_id, revision, event_id, type, state, canonical_payload, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(transition.taskId, revision, transition.eventId, transition.type, nextState, payload, now);
+      if (transition.inputAnswer) {
+        const answered = db
+          .prepare(
+            `UPDATE xmpp_agent_pending_inputs
+             SET answered_json = ?, answered_at = ?
+             WHERE task_id = ? AND request_id = ? AND answered_at IS NULL`,
+          )
+          .run(
+            canonicalJson(transition.inputAnswer.input),
+            transition.inputAnswer.answeredAt,
+            transition.taskId,
+            transition.inputAnswer.requestId,
+          );
+        if (answered.changes !== 1) throw new GatewayError('conflict', 'input request conflict');
+      }
       if (transition.pendingInput === null || nextState !== 'input_required') {
-        db.prepare('DELETE FROM xmpp_agent_pending_inputs WHERE task_id = ?').run(transition.taskId);
+        db.prepare('DELETE FROM xmpp_agent_pending_inputs WHERE task_id = ? AND answered_at IS NULL').run(
+          transition.taskId,
+        );
       } else if (transition.pendingInput) {
         this.insertPendingInput(transition.taskId, transition.pendingInput);
       }
@@ -790,7 +807,15 @@ export class SqliteGatewayRepository implements GatewayRepository {
       .prepare(
         `INSERT INTO xmpp_agent_pending_inputs
           (task_id, request_id, question, schema_json, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(task_id) DO UPDATE SET
+           request_id = excluded.request_id,
+           question = excluded.question,
+           schema_json = excluded.schema_json,
+           created_at = excluded.created_at,
+           expires_at = excluded.expires_at,
+           answered_json = NULL,
+           answered_at = NULL`,
       )
       .run(
         taskId,

@@ -10,13 +10,27 @@ import './interactive.js';
 import './agents.js';
 import './self-mod.js';
 import './xmpp-agent-gateway.js';
+import { isAgentTaskSession } from '../db/session-routing.js';
 import { startMcpServer } from './server.js';
+import { registerRemoteAgentTools } from './xmpp-agent-gateway.js';
 
 function log(msg: string): void {
   console.error(`[mcp-tools] ${msg}`);
 }
 
-startMcpServer().catch((err) => {
+async function main(): Promise<void> {
+  if (!isAgentTaskSession()) {
+    try {
+      const count = await registerRemoteAgentTools();
+      if (count > 0) log(`Projected ${count} authorized remote agent tools`);
+    } catch (err) {
+      log(`Remote agent tool projection unavailable: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  await startMcpServer();
+}
+
+main().catch((err) => {
   log(`MCP server error: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 });

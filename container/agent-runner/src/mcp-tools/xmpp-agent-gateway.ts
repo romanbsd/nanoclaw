@@ -7,8 +7,29 @@ import { registerTools } from './server.js';
 import type { McpToolDefinition } from './types.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const REMOTE_TOOL_TIMEOUT_MS = 10 * 60_000;
 const endpointIds = new Map<string, string>();
 const TRANSPORT_FIELDS = new Set(['xmpp', 'transport', 'jid', 'callerJid', 'targetJid', 'tenantId']);
+
+interface RemoteTool {
+  name: string;
+  title?: string;
+  description?: string;
+  inputSchema: McpToolDefinition['tool']['inputSchema'];
+  outputSchema?: McpToolDefinition['tool']['outputSchema'];
+}
+
+interface RemoteEndpoint {
+  endpointId: string;
+  server: {
+    name: string;
+    title?: string;
+    description?: string;
+  };
+  tools: RemoteTool[];
+}
+
+type RemoteToolInvoker = (endpointId: string, tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
 function publicEndpointId(internalId: string): string {
   const id = `agent:${createHash('sha256').update(internalId).digest('hex').slice(0, 24)}`;
@@ -60,6 +81,8 @@ async function request(action: string, payload: Record<string, unknown>, timeout
       });
     },
     findResponse: () => findSystemResponse(requestId),
+    retryReadError: (error) =>
+      error instanceof Error && /database (?:disk image is malformed|is locked|is busy)/i.test(error.message),
     complete: (responseId) => markCompleted([responseId]),
     parse: (content) => {
       const parsed = JSON.parse(content) as { response: GatewayMailboxResponse };
@@ -78,6 +101,13 @@ function result(value: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(publicValue, null, 2) }], structuredContent };
 }
 
+function errorResult(error: unknown) {
+  return {
+    content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
+    isError: true,
+  };
+}
+
 function tool(
   name: string,
   description: string,
@@ -91,15 +121,69 @@ function tool(
       try {
         return result(await request(action, args, timeout?.(args) ?? DEFAULT_TIMEOUT_MS));
       } catch (error) {
-        return {
-          content: [
-            { type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` },
-          ],
-          isError: true,
-        };
+        return errorResult(error);
       }
     },
   };
+}
+
+function toolNamePart(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+}
+
+export function createRemoteAgentTools(endpoints: RemoteEndpoint[], invoke: RemoteToolInvoker): McpToolDefinition[] {
+  const usedNames = new Set<string>();
+  const definitions: McpToolDefinition[] = [];
+  for (const endpoint of endpoints) {
+    for (const remoteTool of endpoint.tools) {
+      const baseName = `agent.${toolNamePart(endpoint.server.name) || 'remote'}.${toolNamePart(remoteTool.name) || 'tool'}`;
+      let name = baseName;
+      let suffix = 2;
+      while (usedNames.has(name)) name = `${baseName}.${suffix++}`;
+      usedNames.add(name);
+      definitions.push({
+        tool: {
+          name,
+          title: remoteTool.title ?? `${endpoint.server.title ?? endpoint.server.name}: ${remoteTool.name}`,
+          description: `[${endpoint.server.title ?? endpoint.server.name}] ${remoteTool.description ?? remoteTool.name}`,
+          inputSchema: remoteTool.inputSchema,
+          outputSchema: remoteTool.outputSchema,
+        },
+        async handler(args) {
+          try {
+            const invoked = await invoke(endpoint.endpointId, remoteTool.name, args);
+            const output =
+              invoked &&
+              typeof invoked === 'object' &&
+              'structuredContent' in invoked &&
+              (invoked as { structuredContent?: unknown }).structuredContent !== undefined
+                ? (invoked as { structuredContent: unknown }).structuredContent
+                : invoked;
+            return result(output);
+          } catch (error) {
+            return errorResult(error);
+          }
+        },
+      });
+    }
+  }
+  return definitions;
+}
+
+export async function registerRemoteAgentTools(): Promise<number> {
+  if (process.env.NANOCLAW_AGENT_GATEWAY !== '1') return 0;
+  const discovered = sanitizeGatewayResult(await request('agents.discover_endpoints', { query: '', limit: 50 })) as {
+    endpoints?: RemoteEndpoint[];
+  };
+  const definitions = createRemoteAgentTools(discovered.endpoints ?? [], (endpointId, remoteTool, args) =>
+    request('agents.call_tool', { endpointId, tool: remoteTool, arguments: args }, REMOTE_TOOL_TIMEOUT_MS),
+  );
+  registerTools(definitions);
+  return definitions.length;
 }
 
 const endpointId = { type: 'string' as const, description: 'Opaque agent endpoint ID returned by discovery' };
@@ -206,7 +290,14 @@ export const xmppAgentGatewayTools: McpToolDefinition[] = [
   }),
   tool('task.complete', 'Complete the current task with a result matching its pinned output schema.', {
     type: 'object',
-    properties: { taskId, result: {}, summary: { type: 'string' } },
+    properties: {
+      taskId,
+      result: {
+        type: 'object',
+        description: 'Structured JSON object. Pass the object itself, never a JSON-encoded string.',
+      },
+      summary: { type: 'string' },
+    },
     required: ['taskId', 'result'],
     additionalProperties: false,
   }),

@@ -53,4 +53,26 @@ describe('requestThroughMailbox', () => {
     ).rejects.toThrow();
     expect(completed).toEqual(['malformed']);
   });
+
+  it('retries an explicitly transient mailbox read without sending twice', async () => {
+    let sends = 0;
+    let polls = 0;
+    const result = await requestThroughMailbox({
+      send: () => sends++,
+      findResponse: () => {
+        if (++polls === 1) throw new Error('database disk image is malformed');
+        return { id: 'response-1', content: '{"ok":true}' };
+      },
+      retryReadError: (error) => error instanceof Error && error.message.includes('database disk image is malformed'),
+      complete: () => {},
+      parse: (content) => (JSON.parse(content) as { ok: boolean }).ok,
+      timeoutMs: 100,
+      pollIntervalMs: 1,
+      timeoutMessage: 'timed out',
+    });
+
+    expect(result).toBe(true);
+    expect(sends).toBe(1);
+    expect(polls).toBe(2);
+  });
 });

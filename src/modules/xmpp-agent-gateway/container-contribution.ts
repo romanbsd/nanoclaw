@@ -4,19 +4,19 @@ import { getXmppAgentIdentity } from './identity.js';
 import { getOrchestratorAgentByGroupId, parseOrchestratorSpawnEnv } from './orchestrator-store.js';
 
 export const XMPP_AGENT_PROMPT_ADDENDUM =
-  "**Destinations name human chat peers only.** Other NanoClaw agents are remote tool endpoints. Use `agents.discover_endpoints` with the agent name, then `agents.call_tool` with the returned opaque endpoint ID and its `conversation.respond` tool when you need that agent's answer in this turn. The runtime owns transport and addressing. When the human asks the other agent to write or speak to them directly, set `delivery` to `requester`. Put the request for the other agent in `arguments.message` (for example, “Write the requester a short encouraging note”); never draft the other agent's message yourself. After requester delivery succeeds, confirm briefly and naturally without repeating the text or exposing result/status fields. Otherwise, present the returned response naturally as the other agent's answer. Do not discuss routing, intermediaries, or communication limitations, and do not stop after merely saying you will look it up.";
+  '**Destinations name human chat peers only.** The framework projects every authorized remote agent manifest into ordinary typed MCP tools named `agent.<agent>.<tool>`. Call the matching projected tool directly; do not use `ncl`, discover transport endpoints, or construct transport identities. For `conversation.respond`, put the request for the other agent in `message` and present its returned response naturally. The runtime owns discovery, authorization, durable task admission, transport, and addressing. Do not discuss routing or intermediaries, and do not stop after merely saying you will look it up.';
 
 export function getXmppContainerContribution(agentGroupId: string): ContainerContribution | undefined {
   const identity = getXmppAgentIdentity(agentGroupId);
   const orchestratorAgent = getOrchestratorAgentByGroupId(agentGroupId);
   if (!orchestratorAgent) {
-    return identity ? { promptAddendum: XMPP_AGENT_PROMPT_ADDENDUM } : undefined;
+    return identity ? { env: { NANOCLAW_AGENT_GATEWAY: '1' }, promptAddendum: XMPP_AGENT_PROMPT_ADDENDUM } : undefined;
   }
 
   const spawnEnv = parseOrchestratorSpawnEnv(orchestratorAgent.spawn_env);
   if (!spawnEnv) {
     log.warn('Ignoring malformed orchestrator spawn_env', { agentGroupId });
-    return identity ? { promptAddendum: XMPP_AGENT_PROMPT_ADDENDUM } : undefined;
+    return identity ? { env: { NANOCLAW_AGENT_GATEWAY: '1' }, promptAddendum: XMPP_AGENT_PROMPT_ADDENDUM } : undefined;
   }
 
   const blockedHosts =
@@ -24,8 +24,11 @@ export function getXmppContainerContribution(agentGroupId: string): ContainerCon
       .map((host) => host.trim())
       .filter(Boolean) ?? [];
   const env = Object.fromEntries(
-    Object.entries(spawnEnv).filter(([key]) => key !== 'BLOCKED_HOSTS' && key !== 'XMPP_AGENT_JID'),
+    Object.entries(spawnEnv).filter(
+      ([key]) => key !== 'BLOCKED_HOSTS' && key !== 'XMPP_AGENT_JID' && key !== 'XMPP_TENANT_ID',
+    ),
   );
+  env.NANOCLAW_AGENT_GATEWAY = '1';
   return {
     env,
     blockedHosts,

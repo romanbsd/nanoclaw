@@ -42,6 +42,7 @@ import { presenceResponses, type VirtualAgentIdentity } from './xep-plugins/pres
 export type SendStanzaFn = (stanza: Element) => Promise<void>;
 export type SendForAgentFn = (agentJid: string, stanza: Element) => Promise<void>;
 export type ResolveVirtualAgentFn = (jid: string) => VirtualAgentIdentity | null;
+export type ObservePresencePeerFn = (agent: VirtualAgentIdentity, peer: string, reachable: boolean) => void;
 
 export class StanzaRouter {
   constructor(
@@ -50,6 +51,7 @@ export class StanzaRouter {
     private sendForAgent: SendForAgentFn,
     private resolveVirtualAgent?: ResolveVirtualAgentFn,
     private onReceipt?: (ackedId: string) => void,
+    private observePresencePeer?: ObservePresencePeerFn,
   ) {}
 
   async handleIncoming(stanza: Element): Promise<void> {
@@ -57,6 +59,13 @@ export class StanzaRouter {
       const to = bareJid(String(stanza.attrs.to ?? ''));
       const agent = this.resolveVirtualAgent?.(to);
       if (agent) {
+        const peer = String(stanza.attrs.from ?? '');
+        const type = String(stanza.attrs.type ?? '');
+        if (peer && ['subscribe', 'probe', ''].includes(type)) {
+          this.observePresencePeer?.(agent, peer, true);
+        } else if (peer && ['unsubscribe', 'unsubscribed', 'unavailable'].includes(type)) {
+          this.observePresencePeer?.(agent, peer, false);
+        }
         for (const response of presenceResponses(stanza, agent)) {
           await this.sendForAgent(agent.jid, response);
         }

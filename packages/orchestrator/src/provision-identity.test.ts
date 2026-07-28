@@ -9,6 +9,10 @@ describe('resolveAgentJid', () => {
     expect(resolveAgentJid('example.org', 'crm', 'example.org')).toBe('crm@example.org');
   });
 
+  it('maps the default tenant to the configured base domain', () => {
+    expect(resolveAgentJid('default', 'crm', 'agents.example.org')).toBe('crm@agents.example.org');
+  });
+
   it('multi-tenant subdomain', () => {
     expect(resolveAgentJid('acme', 'crm', 'example.com')).toBe('crm@acme.example.com');
   });
@@ -47,12 +51,7 @@ describe('provisionAgentIdentity', () => {
 
     expect(result.jid).toBe('crm@example.org');
     expect(result.password.length).toBeGreaterThan(20);
-    expect(mockClient.createUser).toHaveBeenCalledWith(
-      'crm',
-      result.password,
-      'CRM Agent',
-      'crm@example.org',
-    );
+    expect(mockClient.createUser).toHaveBeenCalledWith('crm', result.password, 'CRM Agent', 'crm@example.org');
     expect(mockClient.setVcard).toHaveBeenCalled();
     expect(mockClient.ensureSharedGroup).toHaveBeenCalledTimes(2);
     expect(mockClient.addUserToGroup).toHaveBeenCalledWith('crm', 'Agents');

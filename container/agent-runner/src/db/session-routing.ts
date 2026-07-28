@@ -33,3 +33,12 @@ export function getTaskSeriesId(): string | null {
   const threadId = getSessionRouting().thread_id;
   return threadId?.startsWith(TASK_THREAD_PREFIX) ? threadId.slice(TASK_THREAD_PREFIX.length) : null;
 }
+
+/** Whether this isolated session was created to execute a gateway agent task. */
+export function isAgentTaskSession(): boolean {
+  try {
+    return Boolean(getInboundDb().prepare("SELECT 1 FROM messages_in WHERE kind = 'agent-task' LIMIT 1").get());
+  } catch {
+    return false;
+  }
+}

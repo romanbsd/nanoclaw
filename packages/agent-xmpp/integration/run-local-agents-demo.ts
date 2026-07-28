@@ -1,11 +1,14 @@
 #!/usr/bin/env tsx
 /** Live two-agent demo using the embedded XMPP component and Ollama's OpenAI-compatible API. */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
+import { AGENT_TASK_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
+import { buildHash, parseTaskEvent, xml } from '@agent-xmpp/gateway';
 import Database from 'better-sqlite3';
 
 import { getDefaultContainerImage } from '../../../src/install-slug.js';
@@ -37,6 +40,7 @@ interface DemoAgent {
   id: string;
   name: string;
   instructions: string;
+  tools: AgentApiManifest['tools'];
 }
 
 interface ProvisionedAgent extends DemoAgent {
@@ -45,12 +49,84 @@ interface ProvisionedAgent extends DemoAgent {
   jid: string;
 }
 
+const CONVERSATION_RESPOND_TOOL: AgentApiManifest['tools'][number] = {
+  name: 'conversation.respond',
+  description: 'Ask this agent to handle a conversational request.',
+  inputSchema: {
+    type: 'object',
+    properties: { message: { type: 'string' } },
+    required: ['message'],
+    additionalProperties: false,
+  },
+  outputSchema: {
+    type: 'object',
+    properties: { response: { type: 'string' } },
+    required: ['response'],
+    additionalProperties: false,
+  },
+};
+
+const CHOOSE_BREAK_TOOL: AgentApiManifest['tools'][number] = {
+  name: 'choose_break',
+  title: 'Choose a restorative break',
+  description:
+    'Interactively ask the caller to choose stretch, walk, or breathe, then return a concrete short break plan.',
+  inputSchema: { type: 'object', additionalProperties: false },
+  outputSchema: {
+    type: 'object',
+    properties: {
+      choice: { type: 'string', enum: ['stretch', 'walk', 'breathe'] },
+      guidance: { type: 'string' },
+    },
+    required: ['choice', 'guidance'],
+    additionalProperties: false,
+  },
+};
+
+const LOCALTIME_TOOL: AgentApiManifest['tools'][number] = {
+  name: 'localtime',
+  title: 'Local time',
+  description: 'Return the current local time for an IANA timezone by running date with that TZ.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      timezone: {
+        type: 'string',
+        description: 'IANA timezone such as Europe/Riga or America/New_York.',
+        pattern: '^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$',
+      },
+    },
+    required: ['timezone'],
+    additionalProperties: false,
+  },
+  outputSchema: {
+    type: 'object',
+    properties: {
+      timezone: { type: 'string' },
+      localTime: { type: 'string' },
+    },
+    required: ['timezone', 'localTime'],
+    additionalProperties: false,
+  },
+};
+
 const AGENTS: DemoAgent[] = [
   {
     id: 'jane',
     name: 'Jane',
     instructions:
-      'You are Jane, a calm and thoughtful assistant. Answer directly in complete sentences. Keep ordinary replies under 120 words.',
+      'You are Jane, a calm and thoughtful assistant. Answer directly in complete sentences. Keep ordinary replies under 120 words. ' +
+      'When executing the registered choose_break agent tool, first call task.request_input with the supplied taskId, the question ' +
+      '"Choose one: stretch, walk, or breathe.", and inputSchema {"type":"string","enum":["stretch","walk","breathe"]}. ' +
+      'Pass inputSchema as a JSON object, never as a JSON-encoded string, and use the taskId from Task data exactly. ' +
+      'Do not complete the task before input arrives. On the later task_input event, read payload.input and call task.complete with ' +
+      'the same taskId and exactly one of these results: stretch => {"choice":"stretch","guidance":"Stand up and stretch your shoulders and back for two minutes."}; ' +
+      'walk => {"choice":"walk","guidance":"Take a five-minute walk and notice three things around you."}; ' +
+      'breathe => {"choice":"breathe","guidance":"Take ten slow breaths, making each exhale longer than the inhale."}. ' +
+      'Pass the result as a JSON object, never as a JSON-encoded string. ' +
+      'When a human asks for Mike’s local time, call the projected agent.mike.localtime MCP tool with the requested timezone ' +
+      'and relay its localTime exactly.',
+    tools: [CONVERSATION_RESPOND_TOOL, CHOOSE_BREAK_TOOL],
   },
   {
     id: 'mike',
@@ -58,8 +134,18 @@ const AGENTS: DemoAgent[] = [
     instructions:
       'You are Mike, an upbeat, direct, and lightly witty assistant. Prefer short replies and use at most one emoji. ' +
       'When an agent-task asks you to run conversation.respond, do not discover or call other agents. Read Task arguments.message, ' +
-      'then call task.complete with the supplied taskId and result {"response":"MIKE_REMOTE_OK"} when that exact marker is requested, ' +
-      'or result {"response":"MIKE_DIRECT_OK"} when that exact marker is requested.',
+      'then immediately call task.complete exactly once. If arguments.message contains MIKE_REMOTE_OK, the result object MUST be ' +
+      '{"response":"MIKE_REMOTE_OK"}. If it contains MIKE_DIRECT_OK, the result object MUST be {"response":"MIKE_DIRECT_OK"}. ' +
+      'Do not acknowledge, paraphrase, decorate, or replace either automated marker. ' +
+      'When executing the registered localtime tool, read arguments.timezone, run the Bash command env TZ="TIMEZONE" date "+%Y-%m-%d %H:%M:%S %Z (%z)" ' +
+      'with TIMEZONE replaced only by the schema-validated timezone, then call task.complete with result ' +
+      '{"timezone":"TIMEZONE","localTime":"THE_COMMAND_OUTPUT"}. Pass result as a JSON object, never as a JSON-encoded string. ' +
+      'Use the taskId from Task data exactly. Never invent the time. ' +
+      'When a human asks you to run Jane’s choose_break tool, discover Jane and call agents.start_tool. If Jane requests input, ' +
+      'poll agents.get_task until it becomes input_required, then tell the human exactly "Choose one: stretch, walk, or breathe." ' +
+      'and remember the returned taskId and requestId. On the human’s ' +
+      'next choice, call agents.answer_input, then agents.get_result until complete, and report Jane’s guidance.',
+    tools: [CONVERSATION_RESPOND_TOOL, LOCALTIME_TOOL],
   },
 ];
 
@@ -273,6 +359,18 @@ function containerOpenAiCompatibleBaseUrl(): string {
   return url.toString().replace(/\/$/, '');
 }
 
+function registerDemoHuman(): void {
+  const db = new Database(path.join(DATA_DIR, 'v2.db'));
+  try {
+    db.prepare(
+      `INSERT OR IGNORE INTO users (id, kind, display_name, created_at)
+       VALUES (?, 'human', 'Demo Human', ?)`,
+    ).run('xmpp:john@example.org', new Date().toISOString());
+  } finally {
+    db.close();
+  }
+}
+
 async function provisionAgent(agent: DemoAgent): Promise<ProvisionedAgent> {
   const response = await fetch(`${ORCHESTRATOR_URL}/v1/agents`, {
     method: 'POST',
@@ -283,13 +381,23 @@ async function provisionAgent(agent: DemoAgent): Promise<ProvisionedAgent> {
     body: JSON.stringify({
       name: agent.name,
       agentId: agent.id,
-      tenantId: COMPONENT_JID,
+      tenantId: 'default',
       displayName: agent.name,
       personality: { assistantName: agent.name, instructions: agent.instructions },
+      agentApiManifest: {
+        agent: {
+          name: agent.id,
+          title: agent.name,
+          description: `${agent.name} local XMPP demo agent`,
+          version: '1.0.0',
+        },
+        tools: agent.tools,
+      },
       provider: 'opencode',
       model: CONTAINER_MODEL,
       skills: [],
       spawnEnv: {
+        ...(agent.id === 'jane' ? { OPENCODE_DISABLE_BUILTIN_TOOLS: '1' } : {}),
         OPENCODE_PROVIDER: OPENAI_COMPATIBLE_PROVIDER_ID,
         OPENCODE_PROVIDER_NPM: '@ai-sdk/openai-compatible',
         OPENCODE_PROVIDER_NAME: OPENAI_COMPATIBLE_PROVIDER_NAME,
@@ -297,21 +405,29 @@ async function provisionAgent(agent: DemoAgent): Promise<ProvisionedAgent> {
         OPENCODE_AGENT_NAME: 'nanoclaw',
         OPENCODE_AGENT_PROMPT:
           'You are a NanoClaw messaging agent. Every user-visible final answer MUST be emitted exactly inside the XML envelope required by the prompt: <message to="destination-name">your answer</message>. Bare text is private scratchpad and is never delivered. Copy the incoming sender destination name exactly. Follow the identity and routing instructions in the user content, use the available MCP tools when needed, and be concise.',
-        OPENCODE_DISABLE_BUILTIN_TOOLS: '1',
         OPENCODE_SERVER_START_TIMEOUT_MS: '60000',
         // Keep the local model's prompt small enough for multi-turn chat while
         // retaining the complete remote-agent call/task lifecycle. Gateway
         // discovery manifests remain unchanged.
         NANOCLAW_MCP_TOOL_ALLOWLIST: [
-          'agents.discover_endpoints',
-          'agents.describe_endpoint',
-          'agents.list_tools',
-          'agents.call_tool',
+          'agents.remote_tools',
           'task.report_progress',
           'task.request_input',
           'task.complete',
           'task.fail',
           'task.cancelled',
+          ...(process.env.DEMO_VERIFY_LEGACY_ROUNDTRIPS === '0'
+            ? []
+            : [
+                'agents.discover_endpoints',
+                'agents.describe_endpoint',
+                'agents.list_tools',
+                'agents.start_tool',
+                'agents.call_tool',
+                'agents.get_task',
+                'agents.get_result',
+                'agents.answer_input',
+              ]),
         ].join(','),
         OPENCODE_MODEL_CONTEXT_LIMIT: '262144',
         OPENCODE_MODEL_OUTPUT_LIMIT: '512',
@@ -462,6 +578,160 @@ async function verifyMikeDirectToRequester(
   log(`verified human → Jane → Mike → human direct delivery: ${marker}`);
 }
 
+async function verifyMikeLocaltime(client: XmppSession, jane: ProvisionedAgent, mike: ProvisionedAgent): Promise<void> {
+  const threadId = 'demo-mike-localtime';
+  const pending = client.waitForStanza((stanza) => {
+    if (!stanza.is('message')) return false;
+    const from = String(stanza.attrs.from || '').split('/')[0];
+    return (
+      from === jane.jid && stanza.getChildText('thread') === threadId && Boolean(stanza.getChildText('body')?.trim())
+    );
+  }, 10 * 60_000);
+
+  await client.sendChat(
+    jane.jid,
+    'Use Mike’s projected localtime tool directly with timezone Asia/Tokyo; do not use conversation.respond. ' +
+      'Wait for the result, then reply with LOCALTIME_RESULT followed by the exact localTime value.',
+    undefined,
+    threadId,
+  );
+  const reply = (await pending).getChildText('body')?.trim() ?? '';
+
+  const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
+  try {
+    const task = db
+      .prepare(
+        `SELECT state, result_json FROM xmpp_agent_tasks
+         WHERE caller_jid = ? AND target_jid = ? AND tool_name = 'localtime'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(jane.jid, mike.jid) as { state: string; result_json: string | null } | undefined;
+    assert.equal(task?.state, 'completed', 'Mike did not complete the localtime task');
+    const result = JSON.parse(task?.result_json ?? 'null') as {
+      structuredContent?: { timezone?: string; localTime?: string };
+    } | null;
+    assert.equal(result?.structuredContent?.timezone, 'Asia/Tokyo');
+    const localTime = result?.structuredContent?.localTime ?? '';
+    assert.match(localTime, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+ \([+-]\d{4}\)$/);
+    assert.ok(reply.includes(localTime), `Jane did not relay Mike’s exact localtime result: ${reply}`);
+    log(`verified human → Jane → Mike localtime(Asia/Tokyo): ${localTime}`);
+  } finally {
+    db.close();
+  }
+}
+
+async function verifyJaneInteractiveBreak(client: XmppSession, jane: ProvisionedAgent): Promise<void> {
+  const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
+  const manifest = db
+    .prepare(
+      `SELECT m.manifest_hash, m.version
+       FROM xmpp_agent_endpoints e
+       JOIN xmpp_agent_manifests m ON m.jid = e.jid AND m.version = e.active_version
+       WHERE e.jid = ?`,
+    )
+    .get(jane.jid) as { manifest_hash: string; version: string } | undefined;
+  db.close();
+  assert.ok(manifest, 'Jane’s active manifest was not found');
+
+  const iqId = `invoke-${randomUUID()}`;
+  const requestId = `request-${randomUUID()}`;
+  const inputRequired = client.waitForStanza((stanza) => {
+    const event = parseTaskEvent(stanza);
+    return event?.type === 'input_required' && event.from === jane.jid;
+  }, 10 * 60_000);
+  const accepted = client.waitForStanza(
+    (stanza) => stanza.is('iq') && stanza.attrs.id === iqId && stanza.attrs.type === 'result',
+    30_000,
+  );
+  await client.send(
+    xml(
+      'iq',
+      { type: 'set', id: iqId, to: jane.jid },
+      xml(
+        'invoke',
+        {
+          xmlns: AGENT_TASK_NS,
+          'request-id': requestId,
+          tool: 'choose_break',
+          'api-version': manifest.version,
+        },
+        xml('manifest-hash', {}, buildHash(manifest.manifest_hash)),
+        xml('arguments', { 'media-type': JSON_MEDIA_TYPE }, '{}'),
+      ),
+    ),
+  );
+  const acceptedElement = (await accepted).getChild('accepted', AGENT_TASK_NS);
+  assert.ok(acceptedElement, 'Jane did not accept the human’s choose_break invocation');
+  const taskId = String(acceptedElement.attrs['task-id']);
+
+  const inputEvent = parseTaskEvent(await inputRequired);
+  assert.equal(inputEvent?.taskId, taskId);
+  assert.equal(inputEvent?.payload.question, 'Choose one: stretch, walk, or breathe.');
+  assert.deepEqual(inputEvent?.payload.inputSchema, {
+    type: 'string',
+    enum: ['stretch', 'walk', 'breathe'],
+  });
+  const inputRequestId = String(inputEvent?.payload.requestId);
+
+  const provideId = `input-${randomUUID()}`;
+  const inputAccepted = client.waitForStanza(
+    (stanza) => stanza.is('iq') && stanza.attrs.id === provideId && stanza.attrs.type === 'result',
+    30_000,
+  );
+  const completed = client.waitForStanza((stanza) => {
+    const event = parseTaskEvent(stanza);
+    return event?.taskId === taskId && event.type === 'completed';
+  }, 10 * 60_000);
+  await client.send(
+    xml(
+      'iq',
+      { type: 'set', id: provideId, to: jane.jid },
+      xml(
+        'provide-input',
+        {
+          xmlns: AGENT_TASK_NS,
+          'task-id': taskId,
+          'request-id': inputRequestId,
+          'expected-revision': String(inputEvent?.revision),
+        },
+        xml('input', { 'media-type': JSON_MEDIA_TYPE }, JSON.stringify('walk')),
+      ),
+    ),
+  );
+  await inputAccepted;
+  const completedEvent = parseTaskEvent(await completed);
+  assert.deepEqual((completedEvent?.payload.result as { structuredContent?: unknown })?.structuredContent, {
+    choice: 'walk',
+    guidance: 'Take a five-minute walk and notice three things around you.',
+  });
+
+  const verificationDb = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
+  try {
+    const task = verificationDb
+      .prepare(
+        `SELECT t.task_id, t.state, t.result_json, i.answered_json
+         FROM xmpp_agent_tasks t
+         LEFT JOIN xmpp_agent_pending_inputs i ON i.task_id = t.task_id
+         WHERE t.task_id = ?`,
+      )
+      .get(taskId) as
+      | { task_id: string; state: string; result_json: string | null; answered_json: string | null }
+      | undefined;
+    assert.equal(task?.state, 'completed', 'Jane did not complete the interactive choose_break task');
+    assert.equal(JSON.parse(task?.answered_json ?? 'null'), 'walk');
+    const result = JSON.parse(task?.result_json ?? 'null') as {
+      structuredContent?: { choice?: string; guidance?: string };
+    } | null;
+    assert.deepEqual(result?.structuredContent, {
+      choice: 'walk',
+      guidance: 'Take a five-minute walk and notice three things around you.',
+    });
+    log('verified human → Jane choose_break: requested options, accepted walk, and completed the task');
+  } finally {
+    verificationDb.close();
+  }
+}
+
 function verifyProvisionedRuntimeConfig(): void {
   const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
   try {
@@ -590,6 +860,7 @@ async function main(): Promise<void> {
   hostProcess = spawnLogged('host', process.execPath, [TSX, 'src/index.ts'], sharedEnv);
   recordDemoProcesses();
   await waitForPath(path.join(DATA_DIR, 'ncl.sock'));
+  registerDemoHuman();
   orchestratorProcess = spawnLogged(
     'orchestrator',
     process.execPath,
@@ -623,8 +894,14 @@ async function main(): Promise<void> {
     if (process.env.DEMO_VERIFY_AGENT_ROUNDTRIP === '0') {
       log('skipping the optional multi-agent round-trip checks');
     } else {
-      await verifyJaneMikeJane(human, provisioned[0], provisioned[1]);
-      await verifyMikeDirectToRequester(human, provisioned[0], provisioned[1]);
+      await verifyMikeLocaltime(human, provisioned[0], provisioned[1]);
+      await verifyJaneInteractiveBreak(human, provisioned[0]);
+      if (process.env.DEMO_VERIFY_LEGACY_ROUNDTRIPS === '0') {
+        log('skipping legacy marker round-trips after the requested E2E checks');
+      } else {
+        await verifyJaneMikeJane(human, provisioned[0], provisioned[1]);
+        await verifyMikeDirectToRequester(human, provisioned[0], provisioned[1]);
+      }
     }
   } finally {
     await human.stop().catch(() => undefined);

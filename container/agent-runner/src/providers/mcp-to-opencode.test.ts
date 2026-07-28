@@ -31,6 +31,7 @@ describe('mcpServersToOpenCodeConfig', () => {
         SESSION_OUTBOUND_DB_PATH: '/workspace/outbound.db',
         SESSION_HEARTBEAT_PATH: '/workspace/.heartbeat',
       },
+      timeout: 600000,
       enabled: true,
     });
 

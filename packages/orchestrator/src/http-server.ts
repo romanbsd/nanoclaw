@@ -12,6 +12,7 @@ export interface OrchestratorServerOptions {
   host?: string;
   apiSecret?: string;
   openfireClient?: OpenfireClient;
+  baseDomain?: string;
   protocolNamespaces?: AgentXmppNamespaces;
 }
 
@@ -76,7 +77,7 @@ export async function createOrchestratorServer(options: OrchestratorServerOption
       const result = await provisionNanoclawAgent(req.body, {
         host: options.nanoclawHost,
         openfireClient: options.openfireClient,
-        baseDomain: req.body.tenantId,
+        baseDomain: options.baseDomain,
         protocolNamespaces: options.protocolNamespaces,
       });
       return reply.status(201).send({

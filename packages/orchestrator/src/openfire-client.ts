@@ -90,7 +90,12 @@ export class OpenfireClient {
     // Secret auth broke but admin creds exist: retry via Basic. Without this a false
     // negative here makes provision try to (re)create an existing user, whose failure
     // then triggers a compensating delete that nukes the pre-existing account.
-    if (this.isAuthRedirect(res, text) && this.config.restSecret && this.config.adminUser && this.config.adminPassword) {
+    if (
+      this.isAuthRedirect(res, text) &&
+      this.config.restSecret &&
+      this.config.adminUser &&
+      this.config.adminPassword
+    ) {
       const fallback = new OpenfireClient({
         baseUrl: this.config.baseUrl,
         adminUser: this.config.adminUser,
@@ -109,12 +114,7 @@ export class OpenfireClient {
   }
 
   async createUser(username: string, password: string, name: string, email: string): Promise<void> {
-    await this.requestOk(
-      'POST',
-      '/users',
-      JSON.stringify({ username, password, name, email }),
-      'application/json',
-    );
+    await this.requestOk('POST', '/users', JSON.stringify({ username, password, name, email }), 'application/json');
   }
 
   async deleteUser(username: string): Promise<void> {
@@ -173,19 +173,12 @@ export class OpenfireClient {
   }
 
   async addUserToGroup(username: string, groupName: string): Promise<void> {
-    await this.requestOk(
-      'POST',
-      `/users/${encodeURIComponent(username)}/groups/${encodeURIComponent(groupName)}`,
-    );
+    await this.requestOk('POST', `/users/${encodeURIComponent(username)}/groups/${encodeURIComponent(groupName)}`);
   }
 }
 
 export function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 export function loadOpenfireConfigFromEnv(): OpenfireClientConfig {
@@ -200,7 +193,7 @@ export function loadOpenfireConfigFromEnv(): OpenfireClientConfig {
 /** Resolve bare JID. Flat E2E: tenantId `example.org` → agent@example.org; multi-tenant: acme + example.com → agent@acme.example.com */
 export function resolveAgentJid(tenantId: string, agentId: string, baseDomain?: string): string {
   const base = baseDomain || process.env.OPENFIRE_XMPP_BASE_DOMAIN || 'example.org';
-  if (tenantId === base || tenantId.includes('.')) {
+  if (tenantId === 'default' || tenantId === base || tenantId.includes('.')) {
     const host = tenantId.includes('.') ? tenantId : base;
     return `${agentId}@${host}`;
   }

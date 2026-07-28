@@ -1,6 +1,12 @@
-import { DEFAULT_PROTOCOL_NAMESPACES, type OutboundDeliverRequest } from '@agent-xmpp/protocol';
+import {
+  DEFAULT_PROTOCOL_NAMESPACES,
+  bareJid,
+  type AgentXmppNamespaces,
+  type OutboundDeliverRequest,
+} from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
 
+import { buildGatewayInfo, DISCO_INFO_NS } from './agent-api-disco.js';
 import type { GatewayConfig } from './config.js';
 export { loadConfig } from './config.js';
 export type { GatewayConfig } from './config.js';
@@ -20,6 +26,27 @@ import { RECEIPTS_NS } from './xep-plugins/receipts.js';
 import { ReceiptTracker } from './receipt-tracker.js';
 import { PING_NS } from './xep-plugins/ping.js';
 import { XmppKeepalive } from './xmpp-keepalive.js';
+import { buildAvailablePresence, buildUnavailablePresence, type VirtualAgentIdentity } from './xep-plugins/presence.js';
+
+export interface EmbeddedIqHandlerOptions {
+  componentJid: string;
+  protocolNamespaces?: AgentXmppNamespaces;
+}
+
+/**
+ * Root service identity belongs to the reusable gateway itself. Host handlers
+ * extend this surface with directory, endpoint, task, and administrative IQs.
+ */
+export function createEmbeddedIqHandler(options: EmbeddedIqHandlerOptions, downstream?: IqGetHandler): IqGetHandler {
+  return async (stanza) => {
+    const to = bareJid(String(stanza.attrs.to ?? ''));
+    const info = stanza.getChild('query', DISCO_INFO_NS);
+    if (stanza.attrs.type === 'get' && to === bareJid(options.componentJid) && info && !info.attrs.node) {
+      return buildGatewayInfo(stanza, options.componentJid, options.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES);
+    }
+    return (await downstream?.(stanza)) ?? null;
+  };
+}
 
 /** In-process XMPP channel runtime. All agent IO crosses GatewayRuntimeMailbox. */
 export class EmbeddedXmppGateway {
@@ -29,6 +56,7 @@ export class EmbeddedXmppGateway {
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private keepalive: XmppKeepalive | null = null;
   private connectionState: ReturnType<XmppComponentSession['getState']> = 'offline';
+  private readonly presencePeers = new Map<string, { agent: VirtualAgentIdentity; peers: Set<string> }>();
 
   constructor(
     private readonly config: GatewayConfig,
@@ -44,14 +72,23 @@ export class EmbeddedXmppGateway {
 
   async start(): Promise<void> {
     if (this.session) return;
-    const session = createComponentSession(this.config, this.onIqGet);
+    const session = createComponentSession(this.config, createEmbeddedIqHandler(this.config, this.onIqGet));
     const sendForAgent = async (_agentJid: string, stanza: Element) => session.send(stanza);
-    const router = new StanzaRouter(this.config, this.mailbox, sendForAgent, this.resolveVirtualAgent, (id) =>
-      this.receipts.ack(id),
+    const router = new StanzaRouter(
+      this.config,
+      this.mailbox,
+      sendForAgent,
+      this.resolveVirtualAgent,
+      (id) => this.receipts.ack(id),
+      (agent, peer, reachable) => this.observePresencePeer(agent, peer, reachable),
     );
     session.onStanza((stanza) => void router.handleIncoming(stanza));
     session.onStateChange((state) => {
+      const wasOnline = this.connectionState === 'online';
       this.connectionState = state;
+      if (state === 'online' && !wasOnline) {
+        void this.publishPresence(session, true);
+      }
     });
     this.session = session;
     this.router = router;
@@ -82,9 +119,10 @@ export class EmbeddedXmppGateway {
 
   async stop(): Promise<void> {
     const session = this.session;
+    this.connectionState = 'stopping';
+    if (session) await this.publishPresence(session, false);
     this.session = null;
     this.router = null;
-    this.connectionState = 'stopping';
     this.keepalive?.stop();
     this.keepalive = null;
     if (this.sweepTimer) {
@@ -95,6 +133,27 @@ export class EmbeddedXmppGateway {
     this.receipts.clear();
     if (session) await session.stop();
     this.connectionState = 'offline';
+  }
+
+  private observePresencePeer(agent: VirtualAgentIdentity, peer: string, reachable: boolean): void {
+    const agentJid = agent.jid.toLowerCase();
+    const route = this.presencePeers.get(agentJid) ?? { agent, peers: new Set<string>() };
+    route.agent = agent;
+    if (reachable) route.peers.add(peer);
+    else route.peers.delete(peer);
+    if (route.peers.size === 0) this.presencePeers.delete(agentJid);
+    else this.presencePeers.set(agentJid, route);
+  }
+
+  private async publishPresence(session: XmppComponentSession, available: boolean): Promise<void> {
+    for (const { agent, peers } of this.presencePeers.values()) {
+      for (const peer of peers) {
+        const stanza = available ? buildAvailablePresence(agent, peer) : buildUnavailablePresence(agent, peer);
+        await session.send(stanza).catch((err) => {
+          console.error(`[xmpp-gateway] ${available ? 'available' : 'unavailable'} presence send failed:`, err);
+        });
+      }
+    }
   }
 
   /**

@@ -11,6 +11,7 @@ export interface MailboxRequestOptions<T> {
   timeoutMs: number;
   pollIntervalMs?: number;
   timeoutMessage: string;
+  retryReadError?: (error: unknown) => boolean;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -22,7 +23,14 @@ export async function requestThroughMailbox<T>(options: MailboxRequestOptions<T>
   const pollIntervalMs = options.pollIntervalMs ?? 250;
 
   while (Date.now() < deadline) {
-    const response = options.findResponse();
+    let response: MailboxResponseRow | undefined;
+    try {
+      response = options.findResponse();
+    } catch (error) {
+      if (!options.retryReadError?.(error)) throw error;
+      await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
+      continue;
+    }
     if (response) {
       options.complete(response.id);
       return options.parse(response.content);

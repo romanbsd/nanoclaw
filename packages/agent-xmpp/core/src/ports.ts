@@ -238,6 +238,11 @@ export interface TaskTransition {
   error?: AgentTaskError;
   summary?: string;
   pendingInput?: PendingTaskInput | null;
+  inputAnswer?: {
+    requestId: string;
+    input: unknown;
+    answeredAt: string;
+  };
 }
 
 export interface RemoteTaskSnapshot {

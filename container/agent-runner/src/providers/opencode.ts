@@ -115,6 +115,22 @@ function buildOpenCodeConfig(options: ProviderOptions): Record<string, unknown> 
         };
 
   const mcp = mcpServersToOpenCodeConfig(options.mcpServers);
+  const tools =
+    process.env.OPENCODE_DISABLE_BUILTIN_TOOLS === '1'
+      ? {
+          bash: false,
+          edit: false,
+          glob: false,
+          grep: false,
+          question: false,
+          read: false,
+          skill: false,
+          task: false,
+          todowrite: false,
+          webfetch: false,
+          write: false,
+        }
+      : undefined;
 
   // Load shared base + per-group fragments + per-group memory through OpenCode's
   // native instructions pipeline (session/instruction.ts). Absolute paths with
@@ -136,6 +152,8 @@ function buildOpenCodeConfig(options: ProviderOptions): Record<string, unknown> 
     provider: providerOptions,
     instructions,
     mcp,
+    ...(tools ? { tools } : {}),
+    ...(tools ? { agent: { build: { tools } } } : {}),
   };
 }
 

@@ -73,6 +73,36 @@ afterEach(() => closeDb());
 afterAll(async () => closeSchemaWorkers());
 
 describe('ProtoXEP XMPP agent IQ handler', () => {
+  it('answers a client root disco#info query with the required gateway identity and features', async () => {
+    const response = await iqHandler(new XmppAgentGatewayStore())(
+      xml(
+        'iq',
+        {
+          to: componentJid,
+          from: 'john@example.org/solstice-flutter',
+          id: 'disco7',
+          type: 'get',
+        },
+        xml('query', { xmlns: 'http://jabber.org/protocol/disco#info' }),
+      ),
+    );
+
+    expect(response?.attrs).toMatchObject({
+      to: 'john@example.org/solstice-flutter',
+      from: componentJid,
+      id: 'disco7',
+      type: 'result',
+    });
+    const query = response?.getChild('query', 'http://jabber.org/protocol/disco#info');
+    expect(query?.getChild('identity')?.attrs).toMatchObject({
+      category: 'automation',
+      type: 'agent-gateway',
+    });
+    expect(
+      query?.getChildren('feature').map((feature: { attrs: Record<string, string> }) => feature.attrs.var),
+    ).toContain('urn:xmpp:agent-directory:0');
+  });
+
   it('self-registers immutably and requires explicit administrative activation', async () => {
     const store = new XmppAgentGatewayStore();
     const handle = iqHandler(store);

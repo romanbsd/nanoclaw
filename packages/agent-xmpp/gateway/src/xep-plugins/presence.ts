@@ -30,6 +30,14 @@ export function buildAvailablePresence(agent: VirtualAgentIdentity, to: string):
   );
 }
 
+export function buildUnavailablePresence(agent: VirtualAgentIdentity, to: string): Element {
+  return xml('presence', {
+    type: 'unavailable',
+    from: bareJid(agent.jid),
+    to,
+  });
+}
+
 export function buildSubscriptionAccepted(agent: VirtualAgentIdentity, to: string): Element {
   return xml('presence', { type: 'subscribed', from: bareJid(agent.jid), to });
 }

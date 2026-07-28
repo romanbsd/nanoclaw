@@ -79,7 +79,8 @@ describe('ProtoXEP task mailbox transport', () => {
     installLocalAgent('ag-mike', 'mike@agents.test');
     const runtime = new NanoclawAgentRuntime();
     const record = task();
-    const payload = { arguments: record.arguments };
+    const modelTaskId = 'task:model-facing-handle';
+    const payload = { arguments: record.arguments, task: { ...record, taskId: modelTaskId } };
     await runtime.dispatch(record, 'task_invoke', payload, 'stable-invoke-1');
     await runtime.dispatch(record, 'task_invoke', payload, 'stable-invoke-1');
 
@@ -101,10 +102,13 @@ describe('ProtoXEP task mailbox transport', () => {
         channel_type: 'xmpp',
         thread_id: record.taskId,
       });
-      expect(JSON.parse(rows[0]!.content)).toMatchObject({
-        task: { taskId: record.taskId, tool: 'echo' },
+      const content = JSON.parse(rows[0]!.content) as { prompt: string; task: AgentTaskRecord; event: string };
+      expect(content).toMatchObject({
+        task: { taskId: modelTaskId, tool: 'echo' },
         event: 'task_invoke',
       });
+      expect(content.prompt).toContain('session-bound taskId from Task data');
+      expect(content.prompt).not.toContain(record.taskId);
     } finally {
       inbound.close();
     }

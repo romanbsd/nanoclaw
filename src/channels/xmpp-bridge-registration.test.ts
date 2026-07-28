@@ -33,17 +33,14 @@ describe('xmpp bridge registration', () => {
     });
 
     const contribution = resolveContainerContributions({ agentGroupId: 'ag-xmpp' }).find((candidate) =>
-      candidate.promptAddendum?.includes('agents.discover_endpoints'),
+      candidate.promptAddendum?.includes('agent.<agent>.<tool>'),
     );
-    expect(contribution?.promptAddendum).toContain('agents.discover_endpoints');
+    expect(contribution?.promptAddendum).toContain('agent.<agent>.<tool>');
     expect(contribution?.promptAddendum).toContain('conversation.respond');
-    expect(contribution?.promptAddendum).toContain('delivery');
-    expect(contribution?.promptAddendum).toContain('requester');
-    expect(contribution?.promptAddendum).toContain("never draft the other agent's message");
-    expect(contribution?.promptAddendum).toContain('without repeating the text or exposing result/status fields');
+    expect(contribution?.promptAddendum).toContain('Call the matching projected tool directly');
     expect(contribution?.promptAddendum).not.toContain('JID');
     expect(contribution?.promptAddendum).not.toContain('XMPP');
-    expect(contribution?.env).toBeUndefined();
+    expect(contribution?.env).toEqual({ NANOCLAW_AGENT_GATEWAY: '1' });
   });
 
   it('centralizes orchestrator spawn env and blocked-host contributions', () => {
@@ -72,7 +69,7 @@ describe('xmpp bridge registration', () => {
 
     expect(resolveContainerContributions({ agentGroupId: 'ag-orchestrated' })).toContainEqual(
       expect.objectContaining({
-        env: {},
+        env: { NANOCLAW_AGENT_GATEWAY: '1' },
         blockedHosts: ['one.test', 'two.test'],
       }),
     );

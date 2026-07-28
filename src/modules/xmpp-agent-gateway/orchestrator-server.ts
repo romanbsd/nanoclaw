@@ -14,6 +14,7 @@ async function main(): Promise<void> {
 
   await startOrchestratorServer({
     nanoclawHost: new NanoclawXmppAgentHost(),
+    baseDomain: process.env.XMPP_AGENT_DOMAIN,
     protocolNamespaces: DEFAULT_PROTOCOL_NAMESPACES,
   });
   console.log('[orchestrator] listening');

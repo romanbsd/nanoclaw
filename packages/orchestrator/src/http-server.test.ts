@@ -53,6 +53,7 @@ describe('orchestrator http server', () => {
       nanoclawHost: host,
       openfireClient,
       apiSecret: 'test-secret',
+      baseDomain: 'agents.example.org',
     });
     const response = await app.inject({
       method: 'POST',
@@ -61,7 +62,7 @@ describe('orchestrator http server', () => {
       payload: {
         name: 'Research Agent',
         agentId: 'research',
-        tenantId: 'agents.example.org',
+        tenantId: 'default',
         displayName: 'Research',
         provider: 'mock',
       },
@@ -81,9 +82,9 @@ describe('orchestrator http server', () => {
     const previous = process.env.ORCHESTRATOR_API_SECRET;
     delete process.env.ORCHESTRATOR_API_SECRET;
     try {
-      await expect(
-        startOrchestratorServer({ nanoclawHost: createHost(), port: 0, host: '0.0.0.0' }),
-      ).rejects.toThrow(/non-loopback/);
+      await expect(startOrchestratorServer({ nanoclawHost: createHost(), port: 0, host: '0.0.0.0' })).rejects.toThrow(
+        /non-loopback/,
+      );
     } finally {
       if (previous !== undefined) process.env.ORCHESTRATOR_API_SECRET = previous;
     }

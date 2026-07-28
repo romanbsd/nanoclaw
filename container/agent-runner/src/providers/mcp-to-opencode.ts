@@ -5,6 +5,7 @@ export type OpenCodeMcpLocal = {
   type: 'local';
   command: string[];
   environment?: Record<string, string>;
+  timeout?: number;
   enabled: true;
 };
 
@@ -32,6 +33,7 @@ export function mcpServersToOpenCodeConfig(
       type: 'local',
       command: [cfg.command, ...cfg.args],
       ...(Object.keys(cfg.env).length > 0 ? { environment: cfg.env } : {}),
+      ...(name === 'nanoclaw' ? { timeout: 10 * 60_000 } : {}),
       enabled: true,
     };
   }

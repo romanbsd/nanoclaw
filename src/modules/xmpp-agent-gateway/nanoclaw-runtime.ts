@@ -75,7 +75,8 @@ export class NanoclawAgentRuntime implements AgentRuntime {
                   ? 'Respond naturally to the conversational request. The runtime owns correlation and delivery.'
                   : `Execute registered tool ${task.tool} with the arguments in Task data. ` +
                     `Return only to the calling agent: do not send a channel message or use a <message> block. ` +
-                    `Finish with task.complete, task.fail, task.report_progress, or task.request_input using taskId ${task.taskId}.`
+                    'Finish with task.complete, task.fail, task.report_progress, or task.request_input. ' +
+                    'Use the session-bound taskId from Task data exactly; never use the transport task ID from the thread or prompt.'
                 : `Task ${task.taskId} received ${event}.`,
             task: payload.task ?? task,
             event,

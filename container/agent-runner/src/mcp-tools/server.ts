@@ -12,6 +12,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
+import { isAgentTaskSession } from '../db/session-routing.js';
 import type { McpToolDefinition } from './types.js';
 
 function log(msg: string): void {
@@ -21,11 +22,25 @@ function log(msg: string): void {
 const allTools: McpToolDefinition[] = [];
 const toolMap = new Map<string, McpToolDefinition>();
 
+export function toolsForSession(tools: McpToolDefinition[], taskSession: boolean): McpToolDefinition[] {
+  return taskSession ? tools : tools.filter((definition) => !definition.tool.name.startsWith('task.'));
+}
+
 function enabledTools(): McpToolDefinition[] {
   const configured = process.env.NANOCLAW_MCP_TOOL_ALLOWLIST;
-  if (!configured) return allTools;
-  const allowed = new Set(configured.split(',').map((name) => name.trim()).filter(Boolean));
-  return allTools.filter((definition) => allowed.has(definition.tool.name));
+  const relevantTools = toolsForSession(allTools, isAgentTaskSession());
+  if (!configured) return relevantTools;
+  const allowed = new Set(
+    configured
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean),
+  );
+  return relevantTools.filter(
+    (definition) =>
+      allowed.has(definition.tool.name) ||
+      (allowed.has('agents.remote_tools') && definition.tool.name.startsWith('agent.')),
+  );
 }
 
 export function registerTools(tools: McpToolDefinition[]): void {

@@ -31,6 +31,7 @@ import {
   type RemoteTaskEvent,
   type RemoteTaskState,
   type RequesterDeliveryExtension,
+  type RuntimeCommandKind,
   type RuntimeEndpoint,
   type StartAgentToolInput,
   type TaskInvocation,
@@ -279,6 +280,16 @@ export class XmppAgentGatewayService {
   }
 
   private async dispatchLocal(row: DispatchRow, task: AgentTaskRecord, target: RuntimeEndpoint): Promise<void> {
+    await this.dispatchToLocalRuntime(task, target, row.kind, row.payload, row.stableMessageId);
+  }
+
+  private async dispatchToLocalRuntime(
+    task: AgentTaskRecord,
+    target: RuntimeEndpoint,
+    kind: RuntimeCommandKind,
+    payload: Record<string, unknown>,
+    stableMessageId?: string,
+  ): Promise<void> {
     const session = await this.runtime.resolveTaskSession(target, task.taskId);
     const taskHandle = this.store.issueHandle(
       'task',
@@ -294,7 +305,7 @@ export class XmppAgentGatewayService {
       targetJid: undefined,
       tenantId: undefined,
     };
-    await this.runtime.dispatch(task, row.kind, { ...row.payload, task: modelTask }, row.stableMessageId);
+    await this.runtime.dispatch(task, kind, { ...payload, task: modelTask }, stableMessageId);
   }
 
   private async markRunning(task: AgentTaskRecord): Promise<void> {
@@ -382,6 +393,7 @@ export class XmppAgentGatewayService {
     return {
       endpoints: this.store
         .discover(principal.tenantId, String(payload.query ?? ''), Number(payload.limit ?? 10))
+        .filter((endpoint) => endpoint.xmpp.jid !== principal.bareJid)
         .map((endpoint) => ({
           ...endpoint,
           endpointId: this.store.issueHandle(
@@ -550,12 +562,13 @@ export class XmppAgentGatewayService {
   private async runtimeInput(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
     const now = this.clock.now().toISOString();
+    const expiresAt = optionalString(payload.expiresAt);
     const pending = {
       requestId: this.ids.create('input'),
       question: String(payload.question ?? ''),
       inputSchema: payload.inputSchema as Record<string, unknown>,
       createdAt: now,
-      expiresAt: optionalString(payload.expiresAt),
+      ...(expiresAt ? { expiresAt } : {}),
     };
     await validateJsonBounded(pending.inputSchema, {});
     return this.commitRuntimeEvent(task, String(payload.taskId), {
@@ -620,7 +633,8 @@ export class XmppAgentGatewayService {
     kind: 'task_cancel' | 'task_input',
     payload: Record<string, unknown>,
   ): Promise<AgentTaskRecord> {
-    const eventPayload = { state, updatedAt: this.clock.now().toISOString() };
+    const updatedAt = this.clock.now().toISOString();
+    const eventPayload = { state, updatedAt };
     await assertEventPayload('status', eventPayload);
     const updated = this.commitTaskTransition(
       task,
@@ -629,10 +643,20 @@ export class XmppAgentGatewayService {
         state,
         payload: eventPayload,
         pendingInput: state === 'running' ? null : undefined,
+        inputAnswer:
+          kind === 'task_input'
+            ? {
+                requestId: String(payload.requestId),
+                input: payload.input,
+                answeredAt: updatedAt,
+              }
+            : undefined,
       },
       { expectedRevision },
     );
-    await this.runtime.dispatch(updated, kind, payload);
+    const target = this.runtime.resolveLocalEndpoint(updated.targetJid);
+    if (!target) throw new Error('local task endpoint disappeared');
+    await this.dispatchToLocalRuntime(updated, target, kind, payload);
     return updated;
   }
 
