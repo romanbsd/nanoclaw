@@ -78,4 +78,15 @@ describe('gateway authorization policy', () => {
       new DefaultGatewayAuthorizationPolicy(new Set(), { mayRun: () => true }).mayRunTool(principal, privilegedTool),
     ).toBe(true);
   });
+
+  it('allows local principals to read public profiles without tenant match', () => {
+    const policy = new DefaultGatewayAuthorizationPolicy(new Set(['example.org', 'demo-gateway.example.org']));
+    const unknownLocal = policy.principal('john@example.org/solstice-flutter');
+    expect(unknownLocal).toMatchObject({ locality: 'local', known: false });
+    expect(policy.maySee(unknownLocal, 'demo-gateway.example.org')).toBe(false);
+    expect(policy.mayReadPublicProfile(unknownLocal, 'demo-gateway.example.org')).toBe(true);
+
+    const remote = policy.principal('peer@remote.test/device');
+    expect(policy.mayReadPublicProfile(remote, 'demo-gateway.example.org')).toBe(false);
+  });
 });

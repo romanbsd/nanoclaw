@@ -1,4 +1,5 @@
 /** XMPP channel plugin backed directly by NanoClaw session mailboxes. */
+import { XmppAgentGatewayService } from '@agent-xmpp/core';
 import { EmbeddedXmppGateway, loadConfig, type GatewayRuntimeMailbox } from '@agent-xmpp/gateway';
 import {
   agentMessageFromNanoclawContent,
@@ -13,11 +14,12 @@ import {
 import { getAskQuestionRender } from '../db/sessions.js';
 import { log } from '../log.js';
 import '../modules/xmpp-agent-gateway/index.js';
-import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
-import { XmppAgentGatewayService } from '../modules/xmpp-agent-gateway/service.js';
-import { DefaultGatewayAuthorizationPolicy } from '../modules/xmpp-agent-gateway/policy.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
+import { NanoclawAgentRuntime, NanoclawRequesterDelivery } from '../modules/xmpp-agent-gateway/nanoclaw-runtime.js';
 import { ensureXmppPeerDestination } from '../modules/xmpp-agent-gateway/peer-destination.js';
+import { DefaultGatewayAuthorizationPolicy } from '../modules/xmpp-agent-gateway/policy.js';
+import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
+import { XmppPeerTaskTransport } from '../modules/xmpp-agent-gateway/xmpp-peer-transport.js';
 import { resolveAskQuestionSelection } from './ask-question.js';
 import type { ChannelAdapter, ChannelSetup, OutboundMessage } from './adapter.js';
 import { registerChannelAdapter } from './channel-registry.js';
@@ -34,9 +36,16 @@ function createAdapter(): ChannelAdapter | null {
   const policy = new DefaultGatewayAuthorizationPolicy(
     new Set([gatewayConfig.agentDomain, gatewayConfig.serverDomain, gatewayConfig.componentJid]),
   );
-  const taskService = new XmppAgentGatewayService(store, undefined, policy, undefined, (stanza) => {
-    if (!gateway) throw new Error('XMPP gateway is not connected');
-    return gateway.requestIq(stanza);
+  const runtime = new NanoclawAgentRuntime();
+  const taskService = new XmppAgentGatewayService({
+    repository: store,
+    runtime,
+    authorization: policy,
+    requesterDelivery: new NanoclawRequesterDelivery(),
+    peerTransport: new XmppPeerTaskTransport((stanza) => {
+      if (!gateway) throw new Error('XMPP gateway is not connected');
+      return gateway.requestIq(stanza);
+    }),
   });
 
   const handleIq = createXmppAgentIqHandler({

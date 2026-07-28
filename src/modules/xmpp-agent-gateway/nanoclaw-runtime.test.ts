@@ -6,7 +6,7 @@ import type { AgentTaskEvent, AgentTaskRecord } from '@agent-xmpp/protocol';
 import { closeDb, createAgentGroup, getDb, initTestDb, runMigrations } from '../../db/index.js';
 import { openInboundDb } from '../../session-manager.js';
 import { createXmppAgentIdentity } from './identity.js';
-import { XmppAgentTaskTransport } from './task-transport.js';
+import { NanoclawAgentRuntime, NanoclawRequesterDelivery } from './nanoclaw-runtime.js';
 
 const TEST_DIR = '/tmp/nanoclaw-test-xmpp-task-transport';
 const wakeContainer = vi.hoisted(() => vi.fn().mockResolvedValue(true));
@@ -77,11 +77,11 @@ afterEach(() => {
 describe('ProtoXEP task mailbox transport', () => {
   it('delivers once into the dedicated local task session using a stable message ID', async () => {
     installLocalAgent('ag-mike', 'mike@agents.test');
-    const transport = new XmppAgentTaskTransport();
+    const runtime = new NanoclawAgentRuntime();
     const record = task();
     const payload = { arguments: record.arguments };
-    await transport.deliver(record, 'task_invoke', payload, 'stable-invoke-1');
-    await transport.deliver(record, 'task_invoke', payload, 'stable-invoke-1');
+    await runtime.dispatch(record, 'task_invoke', payload, 'stable-invoke-1');
+    await runtime.dispatch(record, 'task_invoke', payload, 'stable-invoke-1');
 
     const session = getDb().prepare('SELECT id, thread_id FROM sessions WHERE agent_group_id = ?').get('ag-mike') as {
       id: string;
@@ -112,9 +112,9 @@ describe('ProtoXEP task mailbox transport', () => {
   });
 
   it('keeps remote commands on the IQ path and emits revisioned remote events', async () => {
-    const transport = new XmppAgentTaskTransport();
+    const runtime = new NanoclawAgentRuntime();
     const record = task({ targetJid: 'remote@example.net' });
-    await expect(transport.deliver(record, 'task_cancel', { reason: 'stop' })).rejects.toThrow('IQ transport');
+    await expect(runtime.dispatch(record, 'task_cancel', { reason: 'stop' })).rejects.toThrow('IQ transport');
 
     const event: AgentTaskEvent = {
       taskId: record.taskId,
@@ -124,7 +124,7 @@ describe('ProtoXEP task mailbox transport', () => {
       payload: { result: { content: [{ type: 'text', text: 'done' }], isError: false } },
       createdAt: new Date().toISOString(),
     };
-    await transport.emit(record, event);
+    await runtime.emit(record, event);
     expect(deliver).toHaveBeenCalledWith(
       expect.objectContaining({
         platformId: record.notificationJid,
@@ -139,7 +139,7 @@ describe('ProtoXEP task mailbox transport', () => {
 
   it('keeps requester delivery as an explicit human-message extension', async () => {
     const record = task({ tool: 'conversation.respond' });
-    await new XmppAgentTaskTransport().deliverResultToRequester(
+    await new NanoclawRequesterDelivery().deliver(
       record,
       {
         channelType: 'xmpp',

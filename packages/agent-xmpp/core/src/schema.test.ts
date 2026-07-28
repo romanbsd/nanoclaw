@@ -20,6 +20,7 @@ describe('ProtoXEP JSON contract', () => {
     expect(
       canonicalJson({
         literals: [null, true, false],
+        // eslint-disable-next-line no-loss-of-precision -- exact RFC 8785 canonicalization vector
         numbers: [333333333.33333329, 1e30, 4.5, 0.002, 1e-27, -0],
         string: '€$\u000f\nA\'B"\\\\/',
       }),

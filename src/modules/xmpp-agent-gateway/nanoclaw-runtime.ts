@@ -1,36 +1,50 @@
+import type {
+  AgentRuntime,
+  GatewayMailboxResponse,
+  GatewayPrincipal,
+  GatewaySession,
+  RequesterDeliveryExtension,
+  RequesterDeliveryRoute,
+  RuntimeCommandKind,
+  RuntimeEndpoint,
+} from '@agent-xmpp/core';
 import type { AgentTaskEvent, AgentTaskRecord } from '@agent-xmpp/protocol';
-import type { TaskWireEvent } from '@agent-xmpp/gateway';
 
 import { deliverAgentInbound } from '../../agent-inbound/index.js';
 import { getDeliveryAdapter } from '../../delivery.js';
-import { resolveTaskSession } from '../../session-manager.js';
-import { getAgentGroupByXmppJid } from './identity.js';
+import { readSessionRouting, resolveTaskSession } from '../../session-manager.js';
+import type { Session } from '../../types.js';
+import { GatewayError } from '@agent-xmpp/core';
+import { getAgentGroupByXmppJid, getXmppAgentIdentity } from './identity.js';
+import { getOrchestratorAgentByGroupId } from './orchestrator-store.js';
 
-export type TaskMailboxEvent = 'task_invoke' | 'task_cancel' | 'task_input';
+/** NanoClaw's mailbox-backed implementation of the generic agent runtime port. */
+export class NanoclawAgentRuntime implements AgentRuntime {
+  principal(session: GatewaySession): GatewayPrincipal {
+    const identity = getXmppAgentIdentity(session.ownerId);
+    if (!identity) throw new GatewayError('forbidden', 'calling agent has no XMPP identity');
+    return {
+      bareJid: identity.jid,
+      fullJid: identity.jid,
+      tenantId: getOrchestratorAgentByGroupId(session.ownerId)?.tenant_id ?? 'default',
+      locality: 'local',
+      known: true,
+    };
+  }
 
-export interface RequesterDeliveryRoute {
-  channelType: string;
-  platformId: string;
-  threadId: string | null;
-  instance: string;
-}
+  resolveLocalEndpoint(jid: string): RuntimeEndpoint | undefined {
+    const group = getAgentGroupByXmppJid(jid);
+    return group ? { id: group.id } : undefined;
+  }
 
-export interface AgentTaskTransport {
-  deliver(
+  async resolveTaskSession(endpoint: RuntimeEndpoint, taskId: string): Promise<GatewaySession> {
+    const { session } = resolveTaskSession(endpoint.id, taskId);
+    return { ownerId: session.agent_group_id, contextId: session.id };
+  }
+
+  async dispatch(
     task: AgentTaskRecord,
-    event: TaskMailboxEvent,
-    payload: Record<string, unknown>,
-    stableMessageId?: string,
-  ): Promise<void>;
-  deliverResultToRequester(task: AgentTaskRecord, route: RequesterDeliveryRoute, text: string): Promise<void>;
-  emit(task: AgentTaskRecord, event: AgentTaskEvent): Promise<void>;
-}
-
-/** NanoClaw mailbox transport with XMPP wire fallback for remote agents. */
-export class XmppAgentTaskTransport implements AgentTaskTransport {
-  async deliver(
-    task: AgentTaskRecord,
-    event: TaskMailboxEvent,
+    event: RuntimeCommandKind,
     payload: Record<string, unknown>,
     stableMessageId?: string,
   ): Promise<void> {
@@ -77,20 +91,6 @@ export class XmppAgentTaskTransport implements AgentTaskTransport {
     }
   }
 
-  async deliverResultToRequester(task: AgentTaskRecord, route: RequesterDeliveryRoute, text: string): Promise<void> {
-    const adapter = getDeliveryAdapter();
-    if (!adapter) throw new Error('delivery adapter is unavailable');
-    await adapter.deliver({
-      channelType: route.channelType,
-      platformId: route.platformId,
-      threadId: route.threadId,
-      kind: 'chat',
-      content: JSON.stringify({ text }),
-      instance: route.instance,
-      senderIdentity: task.targetJid,
-    });
-  }
-
   async emit(task: AgentTaskRecord, event: AgentTaskEvent): Promise<void> {
     if (getAgentGroupByXmppJid(task.callerJid)) return;
     await this.deliverWire(task.notificationJid || task.callerJid, task.targetJid, task.taskId, 'agent-task-event', {
@@ -104,6 +104,28 @@ export class XmppAgentTaskTransport implements AgentTaskTransport {
         payload: event.payload,
       },
     });
+  }
+
+  async respond(session: GatewaySession, response: GatewayMailboxResponse): Promise<void> {
+    const requestId = response.requestId;
+    try {
+      await deliverAgentInbound({
+        session: { id: session.contextId, agent_group_id: session.ownerId } as Session,
+        wake: false,
+        message: {
+          id: `gateway-response-${requestId}`,
+          kind: 'system',
+          timestamp: new Date().toISOString(),
+          platformId: null,
+          channelType: null,
+          threadId: null,
+          content: JSON.stringify({ action: 'xmpp_agent_gateway_response', requestId, response }),
+          trigger: 0,
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('UNIQUE constraint failed: messages_in.id')) throw error;
+    }
   }
 
   private async deliverWire(
@@ -123,6 +145,28 @@ export class XmppAgentTaskTransport implements AgentTaskTransport {
       content: JSON.stringify(body),
       instance: 'xmpp',
       senderIdentity: from,
+    });
+  }
+}
+
+/** Optional NanoClaw human-channel extension; not part of ProtoXEP conformance. */
+export class NanoclawRequesterDelivery implements RequesterDeliveryExtension {
+  resolveRoute(session: GatewaySession): RequesterDeliveryRoute | undefined {
+    const route = readSessionRouting(session.ownerId, session.contextId);
+    return route ? { ...route, instance: route.channelType } : undefined;
+  }
+
+  async deliver(task: AgentTaskRecord, route: RequesterDeliveryRoute, text: string): Promise<void> {
+    const adapter = getDeliveryAdapter();
+    if (!adapter) throw new Error('delivery adapter is unavailable');
+    await adapter.deliver({
+      channelType: route.channelType,
+      platformId: route.platformId,
+      threadId: route.threadId,
+      kind: 'chat',
+      content: JSON.stringify({ text }),
+      instance: route.instance,
+      senderIdentity: task.targetJid,
     });
   }
 }

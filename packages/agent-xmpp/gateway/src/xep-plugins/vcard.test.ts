@@ -15,6 +15,7 @@ describe('virtual-agent vCard', () => {
           title: 'Jane',
           description: 'Thoughtful assistant',
           homepage: 'https://example.test/jane',
+          avatarUrl: 'https://cdn.example.test/jane.png',
         },
       },
     } as RegisteredAgent;
@@ -27,5 +28,6 @@ describe('virtual-agent vCard', () => {
     expect(card?.getChildText('FN')).toBe('Jane');
     expect(card?.getChildText('DESC')).toBe('Thoughtful assistant');
     expect(card?.getChildText('URL')).toBe('https://example.test/jane');
+    expect(card?.getChild('PHOTO')?.getChildText('EXTVAL')).toBe('https://cdn.example.test/jane.png');
   });
 });

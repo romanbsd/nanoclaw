@@ -18,8 +18,8 @@ const artifacts = new Map([
   [resolve(outputDir, 'event.schema.json'), eventSchema],
   [resolve(outputDir, 'agent-api.xsd'), `${extractCdata('Schema for urn:xmpp:agent-api:0').trim()}\n`],
   [resolve(outputDir, 'agent-task.xsd'), `${extractCdata('Schema for urn:xmpp:agent-task:0').trim()}\n`],
-  [resolve(root, 'src/modules/xmpp-agent-gateway/manifest.schema.json'), manifestSchema],
-  [resolve(root, 'src/modules/xmpp-agent-gateway/event.schema.json'), eventSchema],
+  [resolve(root, 'packages/agent-xmpp/core/src/manifest.schema.json'), manifestSchema],
+  [resolve(root, 'packages/agent-xmpp/core/src/event.schema.json'), eventSchema],
 ]);
 
 const namespaces = [

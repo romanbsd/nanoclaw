@@ -1,7 +1,7 @@
 {
   "name": "@agent-xmpp/gateway",
   "version": "0.1.0",
-  "description": "Always-on XMPP component gateway for NanoClaw agents",
+  "description": "XMPP component and ProtoXEP wire codecs for agent gateways",
   "type": "module",
   "main": "./dist/embedded-gateway.js",
   "types": "./dist/embedded-gateway.d.ts",

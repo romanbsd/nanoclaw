@@ -9,47 +9,38 @@ import {
   type AgentTaskError,
   type AgentTaskRecord,
   type AgentTaskState,
-  type GatewayMailboxRequest,
-  type GatewayMailboxResponse,
   type McpToolResult,
-  type StartAgentToolInput,
 } from '@agent-xmpp/protocol';
-import {
-  buildTaskCancellation,
-  buildTaskInput,
-  buildTaskInvocation,
-  buildTaskResultRequest,
-  buildTaskStateRequest,
-  isOpaqueId,
-  parseAcceptedResult,
-  parseTaskActionResult,
-  parseTaskResult,
-  parseTaskStateResult,
-  type Element,
-  type ParsedTaskInvocation,
-  type TaskStateSnapshot,
-  type TaskWireEvent,
-} from '@agent-xmpp/gateway';
-
-import { deliverAgentInbound } from '../../agent-inbound/index.js';
-import { readSessionRouting, type SessionRouting } from '../../session-manager.js';
-import type { Session } from '../../types.js';
 import { GatewayError, normalizeGatewayError } from './errors.js';
-import { getAgentGroupByXmppJid, getXmppAgentIdentity } from './identity.js';
-import { getOrchestratorAgentByGroupId } from './orchestrator-store.js';
-import type { GatewayAuthorizationPolicy, GatewayPrincipal } from './policy.js';
 import { canonicalJson, digestJson, validateJsonBounded, validateTaskEventPayload } from './schema.js';
 import {
-  randomId,
+  type AgentRuntime,
   type DispatchRow,
+  type GatewayAuthorization,
+  type GatewayClock,
+  type GatewayEngineOptions,
+  type GatewayIdGenerator,
+  type GatewayLimits,
+  type GatewayMailboxRequest,
+  type GatewayMailboxResponse,
+  type GatewayPrincipal,
+  type GatewayRepository,
+  type GatewaySession,
+  type PeerTaskTransport,
   type RemoteTaskSnapshot,
+  type RemoteTaskEvent,
+  type RemoteTaskState,
+  type RequesterDeliveryExtension,
+  type RuntimeEndpoint,
+  type StartAgentToolInput,
+  type TaskInvocation,
   type TaskTransition,
-  XmppAgentGatewayStore,
-} from './store.js';
-import { type AgentTaskTransport, XmppAgentTaskTransport } from './task-transport.js';
+} from './ports.js';
 
-const RETENTION_MS = 24 * 60 * 60 * 1_000;
-const MAX_ACTIVE_TASKS_PER_ENDPOINT = 100;
+const DEFAULT_LIMITS: GatewayLimits = {
+  retentionMs: 24 * 60 * 60 * 1_000,
+  maxActiveTasksPerEndpoint: 100,
+};
 const DEFERRED = Symbol('deferred gateway response');
 const EVENT_STATES: Partial<Record<AgentTaskEventType, AgentTaskState>> = {
   input_required: 'input_required',
@@ -60,25 +51,36 @@ const EVENT_STATES: Partial<Record<AgentTaskEventType, AgentTaskState>> = {
 type TaskTransitionContent = Omit<TaskTransition, 'taskId' | 'expectedRevision' | 'eventId'>;
 
 export class XmppAgentGatewayService {
-  constructor(
-    readonly store = new XmppAgentGatewayStore(),
-    private readonly transport: AgentTaskTransport = new XmppAgentTaskTransport(),
-    private readonly policy?: GatewayAuthorizationPolicy,
-    private readonly resolveRequesterRoute: (
-      agentGroupId: string,
-      sessionId: string,
-    ) => SessionRouting | undefined = readSessionRouting,
-    private readonly remoteIq?: (stanza: Element) => Promise<Element>,
-  ) {}
+  readonly store: GatewayRepository;
+  private readonly runtime: AgentRuntime;
+  private readonly policy?: GatewayAuthorization;
+  private readonly peer?: PeerTaskTransport;
+  private readonly requesterDelivery?: RequesterDeliveryExtension;
+  private readonly clock: GatewayClock;
+  private readonly ids: GatewayIdGenerator;
+  private readonly limits: GatewayLimits;
 
-  async handle(request: GatewayMailboxRequest, session: Session): Promise<void> {
+  constructor(options: GatewayEngineOptions) {
+    this.store = options.repository;
+    this.runtime = options.runtime;
+    this.policy = options.authorization;
+    this.peer = options.peerTransport;
+    this.requesterDelivery = options.requesterDelivery;
+    this.clock = options.clock ?? { now: () => new Date() };
+    this.ids = options.ids ?? {
+      create: (prefix) => `${prefix}-${randomBytes(16).toString('base64url')}`,
+    };
+    this.limits = { ...DEFAULT_LIMITS, ...options.limits };
+  }
+
+  async handle(request: GatewayMailboxRequest, session: GatewaySession): Promise<void> {
     try {
       const result = await this.executeMailbox(request, session);
       if (result === DEFERRED) return;
-      await this.respond(session, request.requestId, { requestId: request.requestId, ok: true, result });
+      await this.respond(session, { requestId: request.requestId, ok: true, result });
     } catch (error) {
       const failure = normalizeGatewayError(error);
-      await this.respond(session, request.requestId, {
+      await this.respond(session, {
         requestId: request.requestId,
         ok: false,
         error: { code: failure.code, message: failure.message },
@@ -86,7 +88,7 @@ export class XmppAgentGatewayService {
     }
   }
 
-  async acceptInvocation(input: ParsedTaskInvocation, principal: GatewayPrincipal): Promise<AgentTaskRecord> {
+  async acceptInvocation(input: TaskInvocation, principal: GatewayPrincipal): Promise<AgentTaskRecord> {
     if (!isOpaqueId(input.requestId)) throw new GatewayError('invalid-arguments', 'invalid request ID');
     const agent = this.store.getAgent(input.toJid, input.apiVersion, true);
     const mayInvoke = this.policy
@@ -105,9 +107,9 @@ export class XmppAgentGatewayService {
     if (input.deadline) {
       const deadline = new Date(input.deadline).getTime();
       if (!Number.isFinite(deadline)) throw new GatewayError('invalid-arguments', 'deadline is invalid');
-      if (deadline <= Date.now()) throw new GatewayError('invalid-arguments', 'deadline is expired');
+      if (deadline <= this.clock.now().getTime()) throw new GatewayError('invalid-arguments', 'deadline is expired');
       const maximum = tool.xmpp?.maximumTimeoutSeconds;
-      if (maximum && deadline > Date.now() + maximum * 1_000) {
+      if (maximum && deadline > this.clock.now().getTime() + maximum * 1_000) {
         throw new GatewayError('invalid-arguments', 'deadline exceeds the tool maximum');
       }
     }
@@ -116,10 +118,10 @@ export class XmppAgentGatewayService {
       throw new GatewayError('invalid-arguments', `argument schema validation failed: ${errors.join('; ')}`);
     }
     const active = this.activeTaskCount(input.toJid);
-    if (active >= MAX_ACTIVE_TASKS_PER_ENDPOINT) {
+    if (active >= this.limits.maxActiveTasksPerEndpoint) {
       throw new GatewayError('capacity', 'endpoint task capacity exhausted');
     }
-    const retainUntil = new Date(Date.now() + RETENTION_MS).toISOString();
+    const retainUntil = new Date(this.clock.now().getTime() + this.limits.retentionMs).toISOString();
     const fingerprint = digestJson({
       caller: principal.bareJid,
       target: input.toJid,
@@ -177,7 +179,7 @@ export class XmppAgentGatewayService {
     if (!task || task.pendingInput?.requestId !== requestId) {
       throw new GatewayError('not-found', 'input request not found');
     }
-    if (task.pendingInput.expiresAt && new Date(task.pendingInput.expiresAt).getTime() <= Date.now()) {
+    if (task.pendingInput.expiresAt && new Date(task.pendingInput.expiresAt).getTime() <= this.clock.now().getTime()) {
       throw new GatewayError('conflict', 'input request conflict');
     }
     const errors = await validateJsonBounded(task.pendingInput.inputSchema, input);
@@ -187,14 +189,14 @@ export class XmppAgentGatewayService {
     return this.transitionAndDeliver(task, expectedRevision, 'running', 'task_input', { requestId, input });
   }
 
-  async acceptRemoteEvent(event: TaskWireEvent): Promise<void> {
+  async acceptRemoteEvent(event: RemoteTaskEvent): Promise<void> {
     const task = await this.admitRemoteEvent(event);
     if (!task) return;
     await this.validateRemoteEventPayload(task, event);
     await this.commitWireEvent(task, event);
   }
 
-  private async admitRemoteEvent(event: TaskWireEvent): Promise<AgentTaskRecord | undefined> {
+  private async admitRemoteEvent(event: RemoteTaskEvent): Promise<AgentTaskRecord | undefined> {
     let task = this.store.getTaskByWireId(event.taskId);
     if (!task || bareJid(event.from) !== task.targetJid || bareJid(event.to) !== task.callerJid) {
       throw new GatewayError('not-found', 'task event not found');
@@ -221,7 +223,7 @@ export class XmppAgentGatewayService {
     return task;
   }
 
-  private async validateRemoteEventPayload(task: AgentTaskRecord, event: TaskWireEvent): Promise<void> {
+  private async validateRemoteEventPayload(task: AgentTaskRecord, event: RemoteTaskEvent): Promise<void> {
     const errors = await validateTaskEventPayload(event.type, event.payload);
     if (errors.length) {
       throw new GatewayError('invalid-arguments', `task event schema validation failed: ${errors.join('; ')}`);
@@ -239,11 +241,11 @@ export class XmppAgentGatewayService {
         continue;
       }
       try {
-        const targetGroup = getAgentGroupId(task.targetJid);
-        if (targetGroup) await this.dispatchLocal(row, task, targetGroup);
+        const target = this.runtime.resolveLocalEndpoint(task.targetJid);
+        if (target) await this.dispatchLocal(row, task, target);
         else await this.dispatchRemote(row, task);
         this.store.acknowledgeDispatch(row.dispatchId);
-        if (targetGroup && task.state === 'accepted') await this.markRunning(task);
+        if (target && task.state === 'accepted') await this.markRunning(task);
       } catch (error) {
         this.store.retryDispatch(row.dispatchId, row.attempts, error instanceof Error ? error.message : String(error));
       }
@@ -251,42 +253,40 @@ export class XmppAgentGatewayService {
   }
 
   private async dispatchRemote(row: DispatchRow, task: AgentTaskRecord): Promise<void> {
-    if (!this.remoteIq) throw new Error('remote IQ dispatch is unavailable');
+    if (!this.peer) throw new Error('remote task transport is unavailable');
     if (row.kind === 'task_invoke') {
-      const response = await this.remoteIq(buildTaskInvocation(task));
-      const accepted = parseAcceptedResult(response);
-      if (!accepted || accepted.requestId !== task.requestId) throw new Error('invalid remote task acceptance');
+      const accepted = await this.peer.invoke(task);
+      if (accepted.requestId !== task.requestId) throw new Error('invalid remote task acceptance');
       this.store.setRemoteTaskId(task.taskId, accepted.taskId, accepted.retainUntil);
       return;
     }
     const remoteTaskId = this.store.getRemoteTaskId(task.taskId);
     if (!remoteTaskId) throw new Error('remote task has not been accepted');
     const expectedRevision = Number(row.payload.expectedRevision);
-    const response =
+    const revision =
       row.kind === 'task_cancel'
-        ? await this.remoteIq(
-            buildTaskCancellation(task, remoteTaskId, expectedRevision, optionalString(row.payload.reason)),
-          )
-        : await this.remoteIq(
-            buildTaskInput(
-              task,
-              remoteTaskId,
-              String(row.payload.requestId ?? ''),
-              expectedRevision,
-              row.payload.input,
-            ),
+        ? await this.peer.cancel(task, remoteTaskId, expectedRevision, optionalString(row.payload.reason))
+        : await this.peer.provideInput(
+            task,
+            remoteTaskId,
+            String(row.payload.requestId ?? ''),
+            expectedRevision,
+            row.payload.input,
           );
-    const accepted = parseTaskActionResult(response, row.kind === 'task_cancel' ? 'cancel-accepted' : 'input-accepted');
-    if (!accepted || accepted.taskId !== remoteTaskId || accepted.revision !== expectedRevision + 1) {
+    if (revision !== expectedRevision + 1) {
       throw new Error('invalid remote task action acceptance');
     }
   }
 
-  private async dispatchLocal(row: DispatchRow, task: AgentTaskRecord, targetGroup: string): Promise<void> {
-    const { session } = await import('../../session-manager.js').then(({ resolveTaskSession }) =>
-      resolveTaskSession(targetGroup, task.taskId),
+  private async dispatchLocal(row: DispatchRow, task: AgentTaskRecord, target: RuntimeEndpoint): Promise<void> {
+    const session = await this.runtime.resolveTaskSession(target, task.taskId);
+    const taskHandle = this.store.issueHandle(
+      'task',
+      task.taskId,
+      session.ownerId,
+      session.contextId,
+      task.retainUntil,
     );
-    const taskHandle = this.store.issueHandle('task', task.taskId, targetGroup, session.id, task.retainUntil);
     const modelTask = {
       ...task,
       taskId: taskHandle,
@@ -294,11 +294,11 @@ export class XmppAgentGatewayService {
       targetJid: undefined,
       tenantId: undefined,
     };
-    await this.transport.deliver(task, row.kind, { ...row.payload, task: modelTask }, row.stableMessageId);
+    await this.runtime.dispatch(task, row.kind, { ...row.payload, task: modelTask }, row.stableMessageId);
   }
 
   private async markRunning(task: AgentTaskRecord): Promise<void> {
-    const payload = { state: 'running', updatedAt: new Date().toISOString() };
+    const payload = { state: 'running', updatedAt: this.clock.now().toISOString() };
     await assertEventPayload('status', payload);
     const running = this.commitTaskTransition(task, {
       type: 'status',
@@ -312,7 +312,10 @@ export class XmppAgentGatewayService {
     this.store.sweep();
   }
 
-  private async executeMailbox(request: GatewayMailboxRequest, session: Session): Promise<unknown | typeof DEFERRED> {
+  private async executeMailbox(
+    request: GatewayMailboxRequest,
+    session: GatewaySession,
+  ): Promise<unknown | typeof DEFERRED> {
     const principal = this.sessionPrincipal(session);
     switch (request.action) {
       case 'agent_api.register':
@@ -373,9 +376,9 @@ export class XmppAgentGatewayService {
   private discoverFromMailbox(
     payload: Record<string, unknown>,
     principal: GatewayPrincipal,
-    session: Session,
+    session: GatewaySession,
   ): { endpoints: Record<string, unknown>[] } {
-    const retainUntil = new Date(Date.now() + RETENTION_MS).toISOString();
+    const retainUntil = new Date(this.clock.now().getTime() + this.limits.retentionMs).toISOString();
     return {
       endpoints: this.store
         .discover(principal.tenantId, String(payload.query ?? ''), Number(payload.limit ?? 10))
@@ -384,8 +387,8 @@ export class XmppAgentGatewayService {
           endpointId: this.store.issueHandle(
             'agent',
             endpoint.xmpp.jid,
-            session.agent_group_id,
-            session.id,
+            session.ownerId,
+            session.contextId,
             retainUntil,
           ),
           xmpp: undefined,
@@ -396,7 +399,7 @@ export class XmppAgentGatewayService {
   private describeFromMailbox(
     payload: Record<string, unknown>,
     principal: GatewayPrincipal,
-    session: Session,
+    session: GatewaySession,
   ): Record<string, unknown> {
     const agent = this.endpointFromMailbox(payload, principal, session);
     return {
@@ -413,13 +416,13 @@ export class XmppAgentGatewayService {
   private listToolsFromMailbox(
     payload: Record<string, unknown>,
     principal: GatewayPrincipal,
-    session: Session,
+    session: GatewaySession,
   ): Record<string, unknown> {
     const agent = this.endpointFromMailbox(payload, principal, session);
     return { tools: agent.tools.map(safeToolForModel) };
   }
 
-  private endpointFromMailbox(payload: Record<string, unknown>, principal: GatewayPrincipal, session: Session) {
+  private endpointFromMailbox(payload: Record<string, unknown>, principal: GatewayPrincipal, session: GatewaySession) {
     const jid = this.resolveAgentHandle(String(payload.endpointId ?? ''), session);
     const agent = this.store.getAgent(jid, optionalString(payload.apiVersion));
     if (!agent || agent.tenantId !== principal.tenantId) {
@@ -428,15 +431,15 @@ export class XmppAgentGatewayService {
     return agent;
   }
 
-  private readTaskFromMailbox(payload: Record<string, unknown>, session: Session): Record<string, unknown> {
+  private readTaskFromMailbox(payload: Record<string, unknown>, session: GatewaySession): Record<string, unknown> {
     const taskHandle = String(payload.taskId ?? '');
     const task = this.resolveTaskHandle(taskHandle, session);
     return taskForModel(task, taskHandle);
   }
 
-  private async cancelFromMailbox(payload: Record<string, unknown>, session: Session): Promise<unknown> {
+  private async cancelFromMailbox(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const { task, taskHandle } = this.callerTaskFromMailbox(payload, session);
-    if (!getAgentGroupId(task.targetJid) && !this.store.getRemoteTaskId(task.taskId)) {
+    if (!this.runtime.resolveLocalEndpoint(task.targetJid) && !this.store.getRemoteTaskId(task.taskId)) {
       throw new Error('remote task has not been accepted');
     }
     return this.forwardCallerTaskAction(task, taskHandle, 'cancelling', 'task_cancel', {
@@ -444,7 +447,7 @@ export class XmppAgentGatewayService {
     });
   }
 
-  private async answerInputFromMailbox(payload: Record<string, unknown>, session: Session): Promise<unknown> {
+  private async answerInputFromMailbox(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const { task, taskHandle } = this.callerTaskFromMailbox(payload, session);
     if (!task.pendingInput) throw new GatewayError('not-found', 'input request not found');
     const errors = await validateJsonBounded(task.pendingInput.inputSchema, payload.input);
@@ -459,7 +462,7 @@ export class XmppAgentGatewayService {
 
   private callerTaskFromMailbox(
     payload: Record<string, unknown>,
-    session: Session,
+    session: GatewaySession,
   ): { task: AgentTaskRecord; taskHandle: string } {
     const taskHandle = String(payload.taskId ?? '');
     const task = this.resolveTaskHandle(taskHandle, session, 'caller');
@@ -473,7 +476,7 @@ export class XmppAgentGatewayService {
     kind: 'task_cancel' | 'task_input',
     payload: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    if (!getAgentGroupId(task.targetJid)) {
+    if (!this.runtime.resolveLocalEndpoint(task.targetJid)) {
       this.store.enqueueDispatch(
         task.taskId,
         kind,
@@ -489,7 +492,7 @@ export class XmppAgentGatewayService {
   private async startLocalTask(
     input: StartAgentToolInput,
     requestId: string,
-    session: Session,
+    session: GatewaySession,
     wait: boolean,
   ): Promise<Record<string, unknown> | typeof DEFERRED> {
     const principal = this.sessionPrincipal(session);
@@ -507,17 +510,17 @@ export class XmppAgentGatewayService {
         toJid: targetJid,
         arguments: input.arguments,
         deadline: input.timeoutSeconds
-          ? new Date(Date.now() + Math.max(1, input.timeoutSeconds) * 1_000).toISOString()
+          ? new Date(this.clock.now().getTime() + Math.max(1, input.timeoutSeconds) * 1_000).toISOString()
           : undefined,
       },
       principal,
     );
     if (input.delivery === 'requester') {
-      const route = this.resolveRequesterRoute(session.agent_group_id, session.id);
+      const route = this.requesterDelivery?.resolveRoute(session);
       if (!route) throw new Error('requester delivery route is unavailable');
-      this.store.setTaskDelivery(task.taskId, { ...route, instance: route.channelType });
+      this.store.setTaskDelivery(task.taskId, route);
     }
-    const handle = this.store.issueHandle('task', task.taskId, session.agent_group_id, session.id, task.retainUntil);
+    const handle = this.store.issueHandle('task', task.taskId, session.ownerId, session.contextId, task.retainUntil);
     if (wait) {
       if (task.state === 'completed' || task.state === 'input_required' || task.state === 'cancelled') {
         return taskForModel(task, handle);
@@ -525,13 +528,13 @@ export class XmppAgentGatewayService {
       if (task.state === 'failed') {
         throw new GatewayError('gateway-error', task.error?.message ?? 'Task failed');
       }
-      this.store.addTaskWaiter(task.taskId, requestId, session.agent_group_id, session.id);
+      this.store.addTaskWaiter(task.taskId, requestId, session.ownerId, session.contextId);
       return DEFERRED;
     }
     return { taskId: handle, status: task.state, revision: task.revision };
   }
 
-  private async runtimeProgress(payload: Record<string, unknown>, session: Session): Promise<unknown> {
+  private async runtimeProgress(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
     const eventPayload = compact({
       percent: optionalNumber(payload.percent),
@@ -544,11 +547,11 @@ export class XmppAgentGatewayService {
     });
   }
 
-  private async runtimeInput(payload: Record<string, unknown>, session: Session): Promise<unknown> {
+  private async runtimeInput(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
-    const now = new Date().toISOString();
+    const now = this.clock.now().toISOString();
     const pending = {
-      requestId: randomId('input'),
+      requestId: this.ids.create('input'),
       question: String(payload.question ?? ''),
       inputSchema: payload.inputSchema as Record<string, unknown>,
       createdAt: now,
@@ -563,7 +566,7 @@ export class XmppAgentGatewayService {
     });
   }
 
-  private async runtimeComplete(payload: Record<string, unknown>, session: Session): Promise<unknown> {
+  private async runtimeComplete(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
     const result = normalizeResult(payload.result);
     const agent = this.store.getAgent(task.targetJid, task.apiVersion, true);
@@ -589,7 +592,7 @@ export class XmppAgentGatewayService {
     );
   }
 
-  private async runtimeFail(payload: Record<string, unknown>, session: Session): Promise<unknown> {
+  private async runtimeFail(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
     const error = normalizeError(payload.error ?? payload);
     return this.commitRuntimeEvent(task, String(payload.taskId), {
@@ -600,7 +603,7 @@ export class XmppAgentGatewayService {
     });
   }
 
-  private async runtimeCancelled(payload: Record<string, unknown>, session: Session): Promise<unknown> {
+  private async runtimeCancelled(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
     const eventPayload = compact({ reason: optionalString(payload.reason) });
     return this.commitRuntimeEvent(task, String(payload.taskId), {
@@ -617,7 +620,7 @@ export class XmppAgentGatewayService {
     kind: 'task_cancel' | 'task_input',
     payload: Record<string, unknown>,
   ): Promise<AgentTaskRecord> {
-    const eventPayload = { state, updatedAt: new Date().toISOString() };
+    const eventPayload = { state, updatedAt: this.clock.now().toISOString() };
     await assertEventPayload('status', eventPayload);
     const updated = this.commitTaskTransition(
       task,
@@ -629,7 +632,7 @@ export class XmppAgentGatewayService {
       },
       { expectedRevision },
     );
-    await this.transport.deliver(updated, kind, payload);
+    await this.runtime.dispatch(updated, kind, payload);
     return updated;
   }
 
@@ -647,7 +650,7 @@ export class XmppAgentGatewayService {
     return taskForModel(updated, modelTaskId);
   }
 
-  private async commitWireEvent(task: AgentTaskRecord, event: TaskWireEvent): Promise<void> {
+  private async commitWireEvent(task: AgentTaskRecord, event: RemoteTaskEvent): Promise<void> {
     const updated = this.commitTaskTransition(task, transitionFromWireEvent(event), { eventId: event.eventId });
     await this.settleTaskWaiters(updated);
   }
@@ -661,7 +664,7 @@ export class XmppAgentGatewayService {
       ...transition,
       taskId: task.taskId,
       expectedRevision: identity.expectedRevision ?? task.revision,
-      eventId: identity.eventId ?? randomId('evt'),
+      eventId: identity.eventId ?? this.ids.create('evt'),
     });
   }
 
@@ -682,12 +685,10 @@ export class XmppAgentGatewayService {
     return recovered;
   }
 
-  private async recoverRemoteState(task: AgentTaskRecord, remoteTaskId: string): Promise<TaskStateSnapshot> {
-    if (!this.remoteIq) throw new Error('remote IQ recovery is unavailable');
-    const stateResponse = await this.remoteIq(buildTaskStateRequest(task, remoteTaskId));
-    const snapshot = parseTaskStateResult(stateResponse);
+  private async recoverRemoteState(task: AgentTaskRecord, remoteTaskId: string): Promise<RemoteTaskState> {
+    if (!this.peer) throw new Error('remote task recovery is unavailable');
+    const snapshot = await this.peer.recoverState(task, remoteTaskId);
     if (
-      !snapshot ||
       snapshot.taskId !== remoteTaskId ||
       snapshot.endpoint !== task.targetJid ||
       snapshot.apiVersion !== task.apiVersion ||
@@ -707,13 +708,12 @@ export class XmppAgentGatewayService {
   private async recoverRemoteTerminalResult(
     task: AgentTaskRecord,
     remoteTaskId: string,
-    snapshot: TaskStateSnapshot,
+    snapshot: RemoteTaskState,
   ): Promise<Pick<RemoteTaskSnapshot, 'result' | 'error' | 'summary'>> {
     if (!snapshot.resultAvailable || !terminalTaskStates.has(snapshot.state)) return {};
-    if (!this.remoteIq) throw new Error('remote IQ recovery is unavailable');
-    const resultResponse = await this.remoteIq(buildTaskResultRequest(task, remoteTaskId));
-    const recovered = parseTaskResult(resultResponse);
-    if (!recovered || recovered.taskId !== remoteTaskId || recovered.revision !== snapshot.revision) {
+    if (!this.peer) throw new Error('remote task recovery is unavailable');
+    const recovered = await this.peer.recoverResult(task, remoteTaskId);
+    if (recovered.taskId !== remoteTaskId || recovered.revision !== snapshot.revision) {
       throw new Error('invalid remote task result recovery');
     }
     if (recovered.state !== snapshot.state) {
@@ -745,28 +745,28 @@ export class XmppAgentGatewayService {
     }
   }
 
-  private targetRuntimeTask(payload: Record<string, unknown>, session: Session): AgentTaskRecord {
+  private targetRuntimeTask(payload: Record<string, unknown>, session: GatewaySession): AgentTaskRecord {
     return this.resolveTaskHandle(String(payload.taskId ?? ''), session, 'target');
   }
 
   private async emitCommitted(task: AgentTaskRecord): Promise<void> {
     const event = this.store.listEvents(task.taskId, task.revision - 1)[0];
     if (!event || event.revision !== task.revision) throw new Error('committed task event is missing');
-    await this.transport.emit(task, event);
+    await this.runtime.emit(task, event);
   }
 
-  private resolveAgentHandle(handle: string, session: Session): string {
-    const value = this.store.resolveHandle('agent', handle, session.agent_group_id, session.id);
+  private resolveAgentHandle(handle: string, session: GatewaySession): string {
+    const value = this.store.resolveHandle('agent', handle, session.ownerId, session.contextId);
     if (!value) throw new GatewayError('not-found', 'endpoint not found');
     return value;
   }
 
   private resolveTaskHandle(
     handle: string,
-    session: Session,
+    session: GatewaySession,
     access: 'tenant' | 'caller' | 'target' = 'tenant',
   ): AgentTaskRecord {
-    const taskId = this.store.resolveHandle('task', handle, session.agent_group_id, session.id);
+    const taskId = this.store.resolveHandle('task', handle, session.ownerId, session.contextId);
     const task = taskId ? this.store.getTask(taskId) : null;
     const principal = this.sessionPrincipal(session);
     if (!task || !this.hasTaskAccess(task, principal, access)) {
@@ -786,54 +786,23 @@ export class XmppAgentGatewayService {
     return true;
   }
 
-  private sessionPrincipal(session: Session): GatewayPrincipal {
-    const identity = getXmppAgentIdentity(session.agent_group_id);
-    if (!identity) throw new GatewayError('forbidden', 'calling agent has no XMPP identity');
-    return {
-      bareJid: identity.jid,
-      fullJid: identity.jid,
-      tenantId: getOrchestratorAgentByGroupId(session.agent_group_id)?.tenant_id ?? 'default',
-      locality: 'local',
-      known: true,
-    };
+  private sessionPrincipal(session: GatewaySession): GatewayPrincipal {
+    return this.runtime.principal(session);
   }
 
   private activeTaskCount(targetJid: string): number {
     return this.store.activeTaskCount(targetJid);
   }
 
-  private async respond(session: Session, requestId: string, response: GatewayMailboxResponse): Promise<void> {
-    try {
-      await deliverAgentInbound({
-        session,
-        wake: false,
-        message: {
-          id: `gateway-response-${requestId}`,
-          kind: 'system',
-          timestamp: new Date().toISOString(),
-          platformId: null,
-          channelType: null,
-          threadId: null,
-          content: JSON.stringify({ action: 'xmpp_agent_gateway_response', requestId, response }),
-          trigger: 0,
-        },
-      });
-    } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes('UNIQUE constraint failed: messages_in.id')) throw error;
-    }
+  private async respond(session: GatewaySession, response: GatewayMailboxResponse): Promise<void> {
+    await this.runtime.respond(session, response);
   }
 
   private async settleTaskWaiters(task: AgentTaskRecord): Promise<void> {
     if (task.state !== 'input_required' && !terminalTaskStates.has(task.state)) return;
     for (const waiter of this.store.listTaskWaiters(task.taskId)) {
-      const session = { id: waiter.sessionId, agent_group_id: waiter.agentGroupId } as Session;
-      const handle = this.store.issueHandle(
-        'task',
-        task.taskId,
-        waiter.agentGroupId,
-        waiter.sessionId,
-        task.retainUntil,
-      );
+      const session = { ownerId: waiter.ownerId, contextId: waiter.contextId };
+      const handle = this.store.issueHandle('task', task.taskId, waiter.ownerId, waiter.contextId, task.retainUntil);
       const response: GatewayMailboxResponse =
         task.state === 'failed'
           ? {
@@ -849,7 +818,7 @@ export class XmppAgentGatewayService {
               ok: true,
               result: taskForModel(task, handle),
             };
-      await this.respond(session, waiter.requestId, response);
+      await this.respond(session, response);
       this.store.removeTaskWaiter(task.taskId, waiter.requestId);
     }
   }
@@ -859,13 +828,10 @@ export class XmppAgentGatewayService {
     if (!delivery || delivery.deliveredAt || !task.result) return;
     const text = resultText(task.result);
     if (!text) return;
-    await this.transport.deliverResultToRequester(task, delivery, text);
+    if (!this.requesterDelivery) throw new Error('requester delivery extension is unavailable');
+    await this.requesterDelivery.deliver(task, delivery, text);
     this.store.markTaskDelivered(task.taskId);
   }
-}
-
-function getAgentGroupId(jid: string): string | undefined {
-  return getAgentGroupByXmppJid(jid)?.id;
 }
 
 function safeToolForModel(tool: AgentTaskRecord extends never ? never : import('@agent-xmpp/protocol').RegisteredTool) {
@@ -895,7 +861,7 @@ function taskForModel(task: AgentTaskRecord, handle: string): Record<string, unk
   });
 }
 
-function transitionFromWireEvent(event: TaskWireEvent): TaskTransitionContent {
+function transitionFromWireEvent(event: RemoteTaskEvent): TaskTransitionContent {
   return {
     type: event.type,
     state: event.type === 'status' ? (event.payload.state as AgentTaskState) : EVENT_STATES[event.type],
@@ -958,6 +924,10 @@ function optionalNumber(value: unknown): number | undefined {
 
 function compact<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
+}
+
+function isOpaqueId(value: string): boolean {
+  return /^[A-Za-z0-9._~-]{22,128}$/.test(value);
 }
 
 function toWireId(requestId: string): string {

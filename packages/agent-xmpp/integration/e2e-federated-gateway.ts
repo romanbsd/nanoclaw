@@ -23,9 +23,10 @@ import type { Element } from '@xmpp/xml';
 import { createXmppAgentIqHandler } from '../../../src/channels/xmpp-agent-iq.js';
 import { closeDb, getDb, initTestDb, runMigrations } from '../../../src/db/index.js';
 import { DefaultGatewayAuthorizationPolicy } from '../../../src/modules/xmpp-agent-gateway/policy.js';
-import { closeSchemaWorkers } from '../../../src/modules/xmpp-agent-gateway/schema.js';
+import { closeSchemaWorkers, XmppAgentGatewayService } from '@agent-xmpp/core';
 import { XmppAgentGatewayStore } from '../../../src/modules/xmpp-agent-gateway/store.js';
 import { startFederatedOpenfire, stopFederatedOpenfire } from './e2e-stack.js';
+import { IntegrationAgentRuntime } from './integration-agent-runtime.js';
 import { XmppSession } from './xmpp-session.js';
 
 const STANZA_ERROR_NS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
@@ -79,6 +80,12 @@ async function main(): Promise<void> {
   const registered = store.registerManifest(manifest(endpointJid), 'tenant-a');
   store.activateManifest(endpointJid, registered.manifest.agent.version, registered.manifestHash);
   const policy = new DefaultGatewayAuthorizationPolicy(new Set([stack.primary.xmppDomain, componentJid]));
+  const runtime = new IntegrationAgentRuntime([endpointJid]);
+  const service = new XmppAgentGatewayService({
+    repository: store,
+    runtime,
+    authorization: policy,
+  });
   const gateway = new EmbeddedXmppGateway(
     {
       gatewayId: 'federated-integration',
@@ -98,7 +105,7 @@ async function main(): Promise<void> {
       pingFailureThreshold: 2,
     },
     mailbox,
-    createXmppAgentIqHandler({ componentJid, policy, store }),
+    createXmppAgentIqHandler({ componentJid, policy, store, service }),
     (jid) => (jid === endpointJid ? { jid, name: 'Federated Echo' } : null),
   );
   const remote = new XmppSession({

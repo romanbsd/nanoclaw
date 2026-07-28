@@ -12,6 +12,7 @@ export function buildAgentVcard(request: Element, agent: RegisteredAgent): Eleme
     xml('JABBERID', {}, identity.jid),
     ...(identity.description ? [xml('DESC', {}, identity.description)] : []),
     ...(identity.homepage ? [xml('URL', {}, identity.homepage)] : []),
+    ...(identity.avatarUrl ? [xml('PHOTO', {}, xml('EXTVAL', {}, identity.avatarUrl))] : []),
   ];
   return xml(
     'iq',

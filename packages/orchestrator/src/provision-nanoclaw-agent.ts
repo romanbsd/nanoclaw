@@ -99,6 +99,7 @@ export async function provisionNanoclawAgent(
         version: supplied?.agent?.version ?? '1.0.0',
         vendor: supplied?.agent?.vendor,
         homepage: supplied?.agent?.homepage,
+        avatarUrl: supplied?.agent?.avatarUrl ?? request.avatarUrl,
       }),
     }) as AgentApiManifest;
     const result = await options.host.provisionAgent({

@@ -43,6 +43,7 @@ describe('provisionNanoclawAgent', () => {
         agentId: 'test-agent',
         tenantId: 'example.org',
         displayName: 'Test Agent',
+        avatarUrl: 'https://cdn.example.org/test.png',
         provider: 'mock',
         mockScenario: 'accountant',
         spawnEnv: { MOCK_ACCOUNTANT_JID: 'other@example.org' },
@@ -69,7 +70,11 @@ describe('provisionNanoclawAgent', () => {
         agentApiManifest: expect.objectContaining({
           manifestSpecVersion: '0',
           tools: [expect.objectContaining({ name: 'conversation.respond' })],
-          agent: expect.objectContaining({ jid: 'test-agent@example.org' }),
+          agent: expect.objectContaining({
+            jid: 'test-agent@example.org',
+            title: 'Test Agent',
+            avatarUrl: 'https://cdn.example.org/test.png',
+          }),
         }),
       }),
     );

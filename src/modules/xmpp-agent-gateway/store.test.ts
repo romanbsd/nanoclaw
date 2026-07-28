@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { digestJson } from '@agent-xmpp/core';
 import { AGENT_API_NS, type AgentApiManifest } from '@agent-xmpp/protocol';
 
 import { closeDb, getDb, initTestDb, runMigrations } from '../../db/index.js';
-import { digestJson } from './schema.js';
 import { XmppAgentGatewayStore } from './store.js';
 
 const manifest: AgentApiManifest = {

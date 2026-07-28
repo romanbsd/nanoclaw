@@ -80,55 +80,86 @@ agent work.
 The implementation is split so protocol code does not depend on NanoClaw
 internals.
 
-| Boundary                           | Owns                                                                                      | Does not own                                                     |
-| ---------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `packages/agent-xmpp/protocol`     | ProtoXEP domain types, namespaces, manifest and event artifacts, hashes, task states      | XMPP sockets, NanoClaw DB access, provider execution             |
-| `packages/agent-xmpp/gateway`      | XMPP codecs, IQ construction/parsing, discovery, search, RSM, task events, stanza errors  | Tenant policy, NanoClaw sessions, container lifecycle            |
-| `packages/agent-xmpp/orchestrator` | Openfire identity lifecycle and a host-neutral provisioning workflow                      | NanoClaw entity creation or filesystem layout                    |
-| `src/modules/xmpp-agent-gateway`   | NanoClaw adapter, authorization policy, durable store, local task transport, host actions | Normative wire syntax, provider-specific behavior                |
-| `container/agent-runner`           | Model-facing tools and task execution inside a session                                    | XMPP credentials, wire JIDs in model-provided authorization data |
+| Boundary                           | Owns                                                                                     | Does not own                                                      |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `packages/agent-xmpp/protocol`     | ProtoXEP domain types, namespaces, manifest and event artifacts, hashes, task states     | XMPP sockets, NanoClaw DB access, provider execution              |
+| `packages/agent-xmpp/core`         | Gateway use cases, task state machine, schema validation, and host-facing ports          | XMPP elements, SQLite, NanoClaw sessions, channel delivery        |
+| `packages/agent-xmpp/sqlite`       | `GatewayRepository` implementation and non-destructive standalone schema initialization  | NanoClaw database lifecycle, runtime dispatch, XMPP connections   |
+| `packages/agent-xmpp/gateway`      | XMPP codecs, IQ construction/parsing, discovery, search, RSM, task events, stanza errors | Tenant policy, NanoClaw sessions, container lifecycle             |
+| `packages/agent-xmpp/orchestrator` | Openfire identity lifecycle and a host-neutral provisioning workflow                     | NanoClaw entity creation or filesystem layout                     |
+| `src/modules/xmpp-agent-gateway`   | NanoClaw runtime, policy, requester-delivery, SQLite binding, and XMPP peer adapters     | Gateway state-machine rules, schema evaluation, provider behavior |
+| `container/agent-runner`           | Model-facing tools and task execution inside a session                                   | XMPP credentials, wire JIDs in model-provided authorization data  |
 
 ```mermaid
 flowchart TB
   Spec["ProtoXEP document"]
   Protocol["Protocol package<br/>types and generated artifacts"]
   Wire["Gateway package<br/>wire codecs"]
-  Service["Transport-neutral gateway service"]
-  HostPort["Host interfaces"]
-  Adapter["NanoClaw adapter"]
+  CorePkg["Core package<br/>service, validation, ports"]
+  SQLite["SQLite package<br/>repository and schema"]
+  Adapter["NanoClaw adapters<br/>runtime, policy, requester delivery"]
+  Peer["XMPP peer adapter"]
   Core["NanoClaw core seams"]
 
   Spec --> Protocol
   Protocol --> Wire
-  Protocol --> Service
-  Wire --> Service
-  Service --> HostPort
-  HostPort --> Adapter
+  Protocol --> CorePkg
+  CorePkg --> SQLite
+  Wire --> Peer
+  CorePkg --> Adapter
+  CorePkg --> Peer
+  SQLite --> Adapter
   Adapter --> Core
 ```
 
 This dependency direction keeps the reusable protocol implementation testable
 without starting NanoClaw, Openfire, or an agent container.
 
+### Standalone composition seam
+
+The extracted service is assembled entirely from ports. A non-NanoClaw host
+provides an authenticated principal policy, a local runtime dispatcher, and,
+when federation is enabled, a peer-task transport. SQLite is an optional
+default rather than a core dependency:
+
+```ts
+const database = new Database('gateway.db');
+initializeGatewaySchema(database);
+
+const gateway = new XmppAgentGatewayService({
+  repository: new SqliteGatewayRepository(() => database),
+  runtime: myAgentRuntime,
+  authorization: myAuthorizationPolicy,
+  peerTransport: myXmppPeerTransport,
+  requesterDelivery: myOptionalApplicationExtension,
+});
+```
+
+`AgentRuntime` is the only required execution seam. It resolves a trusted local
+principal and endpoint, selects an isolated task context, dispatches stable-ID
+commands, emits task events, and settles local callers. The core never imports
+NanoClaw, `better-sqlite3`, or XMPP element types; an automated package-boundary
+test enforces that rule.
+
 ## NanoClaw integration seams
 
 The gateway was accommodated through small, explicit seams instead of being
 embedded throughout the router or provider code.
 
-| Seam                       | NanoClaw accommodation                                                                                                                                          | Why it exists                                                                                          |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Channel registration       | `src/channels/xmpp-bridge.ts` owns the embedded component and separates IQ, message, and presence routing                                                       | ProtoXEP IQ traffic must not enter ordinary human chat routing                                         |
-| Asynchronous IQ handling   | `src/channels/xmpp-agent-iq.ts` correlates outbound IQ results first, then dispatches bounded inbound ProtoXEP requests                                         | Remote calls and recovery require request/response correlation without blocking the component callback |
-| Delivery action registry   | `src/modules/xmpp-agent-gateway/index.ts` registers the stable `GatewayMailboxRequest` actions                                                                  | Agent tools use the existing `outbound.db` system-action path instead of a new IPC channel             |
-| Generic inbound transport  | `src/agent-inbound/session-db-transport.ts` writes an agent-owned message and wakes its container                                                               | Local task delivery reuses NanoClaw's canonical host-to-container boundary                             |
-| Dedicated task sessions    | `src/modules/xmpp-agent-gateway/task-session.ts` resolves one execution session per task                                                                        | Remote work must not share provider conversation state with human chat                                 |
-| Container contribution     | `src/modules/xmpp-agent-gateway/container-contribution.ts` contributes gateway instructions, identity, tenant context, and host restrictions                    | XMPP-specific container configuration remains modular and is injected only when applicable             |
-| Agent-runner MCP tools     | `container/agent-runner/src/mcp-tools/xmpp-agent-gateway.ts` exposes discovery, invocation, progress, input, completion, failure, and cancellation              | The model receives stable action names and opaque handles, not transport authority                     |
-| Runner routing/correlation | `container/agent-runner/src/formatter.ts` and `poll-loop.ts` recognize task context and settle conversational tasks through `task.complete` or `task.fail`      | Provider prose must be correlated to the task and must not accidentally become a channel response      |
-| Central persistence        | migrations 102–103 and `src/modules/xmpp-agent-gateway/store.ts` add immutable manifests, tasks, events, replay, outbox, waiters, handles, and federation rules | Admission, delivery, restart recovery, and idempotency must survive process failure                    |
-| Authorization seam         | `src/modules/xmpp-agent-gateway/policy.ts` derives the principal and tenant from the authenticated XMPP sender or local session                                 | Payload fields and model output cannot grant access                                                    |
-| Provisioning host port     | `src/modules/xmpp-agent-gateway/orchestrator-host.ts` implements the orchestrator's `NanoclawAgentHost` interface                                               | The orchestrator can own Openfire provisioning without importing NanoClaw internals                    |
-| Operator CLI               | the `ncl xmpp-access` resource manages federated visibility and invocation rules                                                                                | Federation is denied by default and enabled only through explicit operator policy                      |
+| Seam                       | NanoClaw accommodation                                                                                                                                     | Why it exists                                                                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Channel registration       | `src/channels/xmpp-bridge.ts` owns the embedded component and separates IQ, message, and presence routing                                                  | ProtoXEP IQ traffic must not enter ordinary human chat routing                                         |
+| Asynchronous IQ handling   | `src/channels/xmpp-agent-iq.ts` correlates outbound IQ results first, then dispatches bounded inbound ProtoXEP requests                                    | Remote calls and recovery require request/response correlation without blocking the component callback |
+| Delivery action registry   | `src/modules/xmpp-agent-gateway/index.ts` registers the stable `GatewayMailboxRequest` actions                                                             | Agent tools use the existing `outbound.db` system-action path instead of a new IPC channel             |
+| Generic inbound transport  | `src/agent-inbound/session-db-transport.ts` writes an agent-owned message and wakes its container                                                          | Local task delivery reuses NanoClaw's canonical host-to-container boundary                             |
+| Dedicated task sessions    | `src/modules/xmpp-agent-gateway/task-session.ts` resolves one execution session per task                                                                   | Remote work must not share provider conversation state with human chat                                 |
+| Container contribution     | `src/modules/xmpp-agent-gateway/container-contribution.ts` contributes gateway instructions, identity, tenant context, and host restrictions               | XMPP-specific container configuration remains modular and is injected only when applicable             |
+| Agent-runner MCP tools     | `container/agent-runner/src/mcp-tools/xmpp-agent-gateway.ts` exposes discovery, invocation, progress, input, completion, failure, and cancellation         | The model receives stable action names and opaque handles, not transport authority                     |
+| Runner routing/correlation | `container/agent-runner/src/formatter.ts` and `poll-loop.ts` recognize task context and settle conversational tasks through `task.complete` or `task.fail` | Provider prose must be correlated to the task and must not accidentally become a channel response      |
+| Central persistence        | `@agent-xmpp/sqlite` owns the repository and schema; migrations 102–103 bind that schema to NanoClaw's central DB                                          | Admission, delivery, restart recovery, and idempotency must survive process failure                    |
+| Authorization seam         | `src/modules/xmpp-agent-gateway/policy.ts` derives the principal and tenant from the authenticated XMPP sender or local session                            | Payload fields and model output cannot grant access                                                    |
+| Provisioning host port     | `src/modules/xmpp-agent-gateway/orchestrator-host.ts` implements the orchestrator's `NanoclawAgentHost` interface                                          | The orchestrator can own Openfire provisioning without importing NanoClaw internals                    |
+| Operator CLI               | the `ncl xmpp-access` resource manages federated visibility and invocation rules                                                                           | Federation is denied by default and enabled only through explicit operator policy                      |
 
 ### Where NanoClaw itself changed
 
@@ -423,8 +454,10 @@ status or result IQs.
 | --------------------------------------- | ------------------------------------------------------------------------------------ |
 | Normative proposal                      | `docs/protoxep-xmpp-agent-gateway.xml`                                               |
 | Shared protocol model and artifacts     | `packages/agent-xmpp/protocol/`                                                      |
+| Transport-neutral service and ports     | `packages/agent-xmpp/core/`                                                          |
+| Reusable SQLite repository and schema   | `packages/agent-xmpp/sqlite/`                                                        |
 | XMPP component and codecs               | `packages/agent-xmpp/gateway/`                                                       |
-| NanoClaw gateway service and store      | `src/modules/xmpp-agent-gateway/`                                                    |
+| NanoClaw runtime and policy adapters    | `src/modules/xmpp-agent-gateway/`                                                    |
 | XMPP channel and IQ integration         | `src/channels/xmpp-bridge.ts`, `src/channels/xmpp-agent-iq.ts`                       |
 | Generic host-to-agent mailbox transport | `src/agent-inbound/`                                                                 |
 | Agent-facing gateway tools              | `container/agent-runner/src/mcp-tools/xmpp-agent-gateway.ts`                         |

@@ -1,3 +1,4 @@
+import type { GatewayAuthorization, GatewayPrincipal } from '@agent-xmpp/core';
 import { bareJid, type RegisteredTool } from '@agent-xmpp/protocol';
 
 import { getDb } from '../../db/connection.js';
@@ -5,28 +6,11 @@ import { isGlobalAdmin, isOwner } from '../permissions/db/user-roles.js';
 import { getAgentGroupByXmppJid } from './identity.js';
 import { getOrchestratorAgentByGroupId } from './orchestrator-store.js';
 
-export interface GatewayPrincipal {
-  bareJid: string;
-  fullJid: string;
-  tenantId: string;
-  locality: 'local' | 'federated';
-  known: boolean;
-}
-
-export interface GatewayAuthorizationPolicy {
-  principal(authenticatedSender: string): GatewayPrincipal;
-  maySee(principal: GatewayPrincipal, endpointTenant: string): boolean;
-  mayInvoke(principal: GatewayPrincipal, endpointTenant: string): boolean;
-  maySelfRegister(principal: GatewayPrincipal, endpointJid: string): boolean;
-  mayAdmin(principal: GatewayPrincipal): boolean;
-  mayRunTool(principal: GatewayPrincipal, tool: RegisteredTool): boolean;
-}
-
 export interface TrustedToolPolicy {
   mayRun(principal: GatewayPrincipal, tool: RegisteredTool): boolean;
 }
 
-export class DefaultGatewayAuthorizationPolicy implements GatewayAuthorizationPolicy {
+export class DefaultGatewayAuthorizationPolicy implements GatewayAuthorization {
   constructor(
     private readonly localDomains: ReadonlySet<string>,
     private readonly trustedToolPolicy?: TrustedToolPolicy,
@@ -64,6 +48,12 @@ export class DefaultGatewayAuthorizationPolicy implements GatewayAuthorizationPo
     if (!principal.known || principal.tenantId !== endpointTenant) return false;
     if (principal.locality === 'local') return true;
     return this.accessRule(principal.bareJid, domainOf(principal.bareJid))?.visibility === 1;
+  }
+
+  mayReadPublicProfile(principal: GatewayPrincipal, endpointTenant: string): boolean {
+    // Local humans (including unknown Openfire users) may read agent vCards; API visibility stays maySee.
+    if (principal.locality === 'local') return true;
+    return this.maySee(principal, endpointTenant);
   }
 
   mayInvoke(principal: GatewayPrincipal, endpointTenant: string): boolean {

@@ -1,5 +1,10 @@
 import {
-  DATA_FORMS_NS,
+  GatewayError,
+  XmppAgentGatewayService,
+  type GatewayAuthorization,
+  type GatewayPrincipal,
+} from '@agent-xmpp/core';
+import {
   DISCO_INFO_NS,
   DISCO_ITEMS_NS,
   SEARCH_NS,
@@ -43,16 +48,13 @@ import {
   type AgentXmppNamespaces,
 } from '@agent-xmpp/protocol';
 
-import { GatewayError } from '../modules/xmpp-agent-gateway/errors.js';
-import type { GatewayAuthorizationPolicy, GatewayPrincipal } from '../modules/xmpp-agent-gateway/policy.js';
-import { XmppAgentGatewayService } from '../modules/xmpp-agent-gateway/service.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 
 export interface XmppAgentIqOptions {
   componentJid: string;
-  policy: GatewayAuthorizationPolicy;
-  store?: XmppAgentGatewayStore;
-  service?: XmppAgentGatewayService;
+  policy: GatewayAuthorization;
+  store: XmppAgentGatewayStore;
+  service: XmppAgentGatewayService;
   protocolNamespaces?: AgentXmppNamespaces;
 }
 
@@ -68,8 +70,7 @@ interface IqRouteContext {
 
 export function createXmppAgentIqHandler(options: XmppAgentIqOptions): (stanza: Element) => Promise<Element | null> {
   const namespaces = options.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES;
-  const store = options.store ?? new XmppAgentGatewayStore();
-  const service = options.service ?? new XmppAgentGatewayService(store, undefined, options.policy);
+  const { store, service } = options;
   return async (stanza) => {
     try {
       return await routeIq(stanza, options, store, service, namespaces);
@@ -127,6 +128,20 @@ async function routeGatewayIq(context: IqRouteContext): Promise<Element | null> 
 
 async function routeEndpointIq(context: IqRouteContext): Promise<Element | null> {
   const { stanza, to, principal, options, store, namespaces } = context;
+
+  // XEP-0054 public profile — before ProtoXEP maySee (local clients must get FN/avatar).
+  const vcard = stanza.getChild('vCard', VCARD_TEMP_NS);
+  if (vcard) {
+    if (stanza.attrs.type === 'set') {
+      throw new ProtocolError('forbidden', 'Agent vCards are read-only');
+    }
+    const profile = store.getAgent(to);
+    if (!profile || !options.policy.mayReadPublicProfile(principal, profile.tenantId)) {
+      throw hiddenObjectError();
+    }
+    return buildAgentVcard(stanza, profile);
+  }
+
   const requestedVersion =
     stanza.getChild('manifest-request', namespaces.api)?.attrs.version ??
     stanza.getChild('schema-request', namespaces.api)?.attrs.version;
@@ -139,10 +154,6 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
 
   const info = stanza.getChild('query', DISCO_INFO_NS);
   const items = stanza.getChild('query', DISCO_ITEMS_NS);
-  const vcard = stanza.getChild('vCard');
-  if (vcard?.is('vCard', VCARD_TEMP_NS) && stanza.attrs.type === 'get') {
-    return buildAgentVcard(stanza, agent);
-  }
   if (info && !info.attrs.node) return buildAgentInfo(stanza, agent, namespaces);
   if (info?.attrs.node === namespaces.endpoint) throw hiddenObjectError();
   if (info?.attrs.node === toolsNode(agent.manifest.agent.version, namespaces)) {
@@ -250,8 +261,8 @@ async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
 
 async function handleAdmin(
   stanza: Element,
-  principal: ReturnType<GatewayAuthorizationPolicy['principal']>,
-  policy: GatewayAuthorizationPolicy,
+  principal: ReturnType<GatewayAuthorization['principal']>,
+  policy: GatewayAuthorization,
   store: XmppAgentGatewayStore,
   namespaces: AgentXmppNamespaces,
 ): Promise<Element | null> {

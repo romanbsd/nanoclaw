@@ -49,6 +49,11 @@
           "type": "string",
           "format": "uri",
           "maxLength": 2048
+        },
+        "avatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048
         }
       },
       "additionalProperties": false

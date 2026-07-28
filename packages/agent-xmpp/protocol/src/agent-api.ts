@@ -44,6 +44,8 @@ export interface AgentApiManifest {
     version: string;
     vendor?: string;
     homepage?: string;
+    /** Public avatar URI served via XEP-0054 PHOTO/EXTVAL. */
+    avatarUrl?: string;
   };
   implementation?: { name: string; version: string };
   mcpProtocolVersion?: string;

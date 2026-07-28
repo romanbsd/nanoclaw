@@ -1,14 +1,18 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  XmppAgentGatewayService,
+  closeSchemaWorkers,
+  type AgentRuntime,
+  type GatewayAuthorization,
+  type GatewayPrincipal,
+} from '@agent-xmpp/core';
 import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
 import { buildAcceptedResult, parseTaskInvocation, xml } from '@agent-xmpp/gateway';
 
 import { closeDb, getDb, initTestDb, runMigrations } from '../../db/index.js';
-import type { GatewayAuthorizationPolicy, GatewayPrincipal } from './policy.js';
-import { closeSchemaWorkers } from './schema.js';
-import { XmppAgentGatewayService } from './service.js';
 import { XmppAgentGatewayStore } from './store.js';
-import type { AgentTaskTransport } from './task-transport.js';
+import { XmppPeerTaskTransport } from './xmpp-peer-transport.js';
 
 const manifest: AgentApiManifest = {
   manifestSpecVersion: '0',
@@ -36,19 +40,23 @@ const principal: GatewayPrincipal = {
   known: true,
 };
 
-const policy: GatewayAuthorizationPolicy = {
+const policy: GatewayAuthorization = {
   principal: () => principal,
   maySee: (value, tenant) => value.known && value.tenantId === tenant,
   mayInvoke: (value, tenant) => value.known && value.tenantId === tenant,
+  mayReadPublicProfile: (value, tenant) => value.locality === 'local' || (value.known && value.tenantId === tenant),
   maySelfRegister: () => false,
   mayAdmin: () => false,
   mayRunTool: () => true,
 };
 
-const transport: AgentTaskTransport = {
-  deliver: vi.fn(),
-  deliverResultToRequester: vi.fn(),
+const runtime: AgentRuntime = {
+  principal: () => principal,
+  resolveLocalEndpoint: () => undefined,
+  resolveTaskSession: vi.fn(),
+  dispatch: vi.fn(),
   emit: vi.fn(),
+  respond: vi.fn(),
 };
 
 beforeEach(() => {
@@ -135,7 +143,12 @@ describe('remote ProtoXEP task service', () => {
         manifest.agent.jid,
       );
     });
-    const service = new XmppAgentGatewayService(store, transport, policy, undefined, remoteIq);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      peerTransport: new XmppPeerTaskTransport(remoteIq),
+    });
     const task = await service.acceptInvocation(
       {
         requestId: 'request-abcdefghijklmnop',
@@ -228,7 +241,7 @@ describe('remote ProtoXEP task service', () => {
       result: { structuredContent: { recovered: true } },
       summary: 'Recovered completion',
     });
-    expect(transport.emit).not.toHaveBeenCalled();
+    expect(runtime.emit).not.toHaveBeenCalled();
   });
 
   it('rejects invalid input before admission and fail-closes permission-bearing tools', async () => {
@@ -245,7 +258,7 @@ describe('remote ProtoXEP task service', () => {
     };
     const registered = store.registerManifest(constrained, 'tenant-a');
     store.activateManifest(constrained.agent.jid, constrained.agent.version, registered.manifestHash);
-    const service = new XmppAgentGatewayService(store);
+    const service = new XmppAgentGatewayService({ repository: store, runtime });
     await expect(
       service.acceptInvocation(
         {
@@ -300,7 +313,12 @@ describe('remote ProtoXEP task service', () => {
         }),
       );
     });
-    const service = new XmppAgentGatewayService(store, transport, policy, undefined, remoteIq);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      peerTransport: new XmppPeerTaskTransport(remoteIq),
+    });
     const task = await service.acceptInvocation(
       {
         requestId: 'request-cancelabcdefghij',

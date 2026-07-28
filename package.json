@@ -25,7 +25,7 @@
     "lint:fix": "eslint src/ --fix",
     "test": "vitest run && node \"$npm_execpath\" --filter './packages/**' -r --if-present run test",
     "test:watch": "vitest",
-    "build:xmpp": "pnpm --filter @agent-xmpp/protocol build && pnpm --filter @agent-xmpp/gateway build",
+    "build:xmpp": "pnpm --filter @agent-xmpp/protocol build && pnpm --filter @agent-xmpp/core build && pnpm --filter @agent-xmpp/sqlite build && pnpm --filter @agent-xmpp/gateway build",
     "test:xmpp-e2e": "pnpm run build:xmpp && pnpm --filter @agent-xmpp/integration e2e:embedded",
     "generate:protoxep": "node scripts/generate-protoxep-artifacts.mjs",
     "check:protoxep": "node scripts/generate-protoxep-artifacts.mjs --check",
@@ -33,9 +33,11 @@
     "demo:xmpp-agents": "bash scripts/run-xmpp-two-agents-demo.sh"
   },
   "dependencies": {
+    "@agent-xmpp/core": "workspace:*",
     "@agent-xmpp/gateway": "workspace:*",
     "@agent-xmpp/orchestrator": "workspace:*",
     "@agent-xmpp/protocol": "workspace:*",
+    "@agent-xmpp/sqlite": "workspace:*",
     "@clack/core": "^1.2.0",
     "@clack/prompts": "^1.2.0",
     "@onecli-sh/sdk": "2.2.1",

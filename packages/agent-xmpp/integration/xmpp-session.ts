@@ -3,6 +3,7 @@
  */
 import { client } from '@xmpp/client';
 import { xml, type Element } from '@xmpp/xml';
+import { randomUUID } from 'node:crypto';
 
 export interface XmppSessionOptions {
   service: string;
@@ -10,6 +11,7 @@ export interface XmppSessionOptions {
   username: string;
   password: string;
   autoReceipts?: boolean;
+  resource?: string;
 }
 
 const RECEIPTS_NS = 'urn:xmpp:receipts';
@@ -26,6 +28,7 @@ export class XmppSession {
       domain: opts.domain,
       username: opts.username,
       password: opts.password,
+      resource: opts.resource ?? `agent-xmpp-e2e-${randomUUID()}`,
       tls: { rejectUnauthorized: process.env.XMPP_TLS_REJECT_UNAUTHORIZED === '1' },
     });
     this.xmpp.on('stanza', (stanza) => {

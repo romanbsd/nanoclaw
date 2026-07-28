@@ -30,10 +30,13 @@ import {
 import { xml, type Element } from '@xmpp/xml';
 
 import { closeDb, getDb, initTestDb, runMigrations } from '../../../src/db/index.js';
-import { closeSchemaWorkers } from '../../../src/modules/xmpp-agent-gateway/schema.js';
+import {
+  closeSchemaWorkers,
+  type GatewayAuthorization,
+  XmppAgentGatewayService,
+} from '@agent-xmpp/core';
 import { XmppAgentGatewayStore } from '../../../src/modules/xmpp-agent-gateway/store.js';
 import { createXmppAgentIqHandler } from '../../../src/channels/xmpp-agent-iq.js';
-import type { GatewayAuthorizationPolicy } from '../../../src/modules/xmpp-agent-gateway/policy.js';
 import {
   runOpenfireBootstrap,
   startOpenfireOnly,
@@ -41,6 +44,7 @@ import {
   stopOpenfireOnly,
   stopOpenfireService,
 } from './e2e-stack.js';
+import { IntegrationAgentRuntime } from './integration-agent-runtime.js';
 import { XmppSession } from './xmpp-session.js';
 
 const RECEIPTS_NS = 'urn:xmpp:receipts';
@@ -219,7 +223,7 @@ async function main(): Promise<void> {
     store.activateManifest(agent.manifest.agent.jid, agent.manifest.agent.version, agent.manifestHash),
   );
   const mailbox = new MailboxSpy();
-  const policy: GatewayAuthorizationPolicy = {
+  const policy: GatewayAuthorization = {
     principal(sender) {
       const fullJid = String(sender);
       const bareJid = fullJid.split('/')[0]!;
@@ -234,14 +238,22 @@ async function main(): Promise<void> {
     },
     maySee: (principal, tenant) => principal.tenantId === tenant,
     mayInvoke: (principal, tenant) => principal.tenantId === tenant,
+    mayReadPublicProfile: (principal) => principal.locality === 'local',
     maySelfRegister: (principal, jid) => principal.bareJid === jid,
     mayAdmin: () => false,
     mayRunTool: () => true,
   };
+  const runtime = new IntegrationAgentRuntime(agents.map((agent) => agent.manifest.agent.jid));
+  const service = new XmppAgentGatewayService({
+    repository: store,
+    runtime,
+    authorization: policy,
+  });
   const iqHandler = createXmppAgentIqHandler({
     componentJid,
     policy,
     store,
+    service,
   });
   const gateway = new EmbeddedXmppGateway(
     {
@@ -494,6 +506,10 @@ async function main(): Promise<void> {
     assert.equal(accepted?.attrs['request-id'], invocationTask.requestId);
     assert.equal(accepted?.attrs.revision, '0');
     const acceptedTaskId = String(accepted?.attrs['task-id']);
+    await service.dispatchOutbox();
+    assert.equal(runtime.dispatches.length, 1);
+    assert.equal(runtime.dispatches[0]?.task.taskId, acceptedTaskId);
+    assert.equal(runtime.dispatches[0]?.command, 'task_invoke');
 
     const taskResult = peer.waitForStanza((stanza) => parseTaskEvent(stanza)?.taskId === acceptedTaskId);
     await gateway.deliverTaskEvent({
@@ -521,7 +537,7 @@ async function main(): Promise<void> {
     const reply = user.waitForBody('alpha reply');
     await gateway.deliver({
       from: agents[0].manifest.agent.jid,
-      to: config.pingerJid,
+      to: mailbox.inbound[0].replyTo!,
       content: 'alpha reply',
     });
     assert.equal((await reply).attrs.from, agents[0].manifest.agent.jid);

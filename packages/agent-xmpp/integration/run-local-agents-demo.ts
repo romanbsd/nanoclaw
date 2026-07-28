@@ -58,7 +58,8 @@ const AGENTS: DemoAgent[] = [
     instructions:
       'You are Mike, an upbeat, direct, and lightly witty assistant. Prefer short replies and use at most one emoji. ' +
       'When an agent-task asks you to run conversation.respond, do not discover or call other agents. Read Task arguments.message, ' +
-      'then call task.complete with the supplied taskId and result {"response":"MIKE_REMOTE_OK"} when that exact marker is requested.',
+      'then call task.complete with the supplied taskId and result {"response":"MIKE_REMOTE_OK"} when that exact marker is requested, ' +
+      'or result {"response":"MIKE_DIRECT_OK"} when that exact marker is requested.',
   },
 ];
 
@@ -420,6 +421,47 @@ async function verifyJaneMikeJane(client: XmppSession, jane: ProvisionedAgent, m
   log(`verified Jane → Mike → Jane remote tool round-trip: ${finalReply}`);
 }
 
+async function verifyMikeDirectToRequester(
+  client: XmppSession,
+  jane: ProvisionedAgent,
+  mike: ProvisionedAgent,
+): Promise<void> {
+  const marker = 'MIKE_DIRECT_OK';
+  const threadId = 'demo-mike-direct-to-requester';
+  const directReply = client.waitForStanza((stanza) => {
+    if (!stanza.is('message')) return false;
+    const from = String(stanza.attrs.from || '').split('/')[0];
+    return from === mike.jid && stanza.getChildText('body')?.trim() === marker;
+  }, 10 * 60_000);
+
+  await client.sendChat(
+    jane.jid,
+    `Ask Mike to send me exactly ${marker} directly. Use agents.call_tool with conversation.respond and delivery=requester. ` +
+      'After Mike delivers it, confirm briefly without repeating his text.',
+    undefined,
+    threadId,
+  );
+  await directReply;
+
+  const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
+  try {
+    const delivery = db
+      .prepare(
+        `SELECT t.state, d.delivered_at
+         FROM xmpp_agent_tasks t
+         JOIN xmpp_agent_task_deliveries d ON d.task_id = t.task_id
+         WHERE t.caller_jid = ? AND t.target_jid = ?
+         ORDER BY t.created_at DESC LIMIT 1`,
+      )
+      .get(jane.jid, mike.jid) as { state: string; delivered_at: string | null } | undefined;
+    assert.equal(delivery?.state, 'completed', 'Mike did not complete the requester-delivery task');
+    assert.ok(delivery?.delivered_at, 'Mike’s direct requester delivery was not durably acknowledged');
+  } finally {
+    db.close();
+  }
+  log(`verified human → Jane → Mike → human direct delivery: ${marker}`);
+}
+
 function verifyProvisionedRuntimeConfig(): void {
   const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
   try {
@@ -579,9 +621,10 @@ async function main(): Promise<void> {
       log(`${agent.name} replied: ${reply}`);
     }
     if (process.env.DEMO_VERIFY_AGENT_ROUNDTRIP === '0') {
-      log('skipping the optional Jane → Mike → Jane tool round-trip');
+      log('skipping the optional multi-agent round-trip checks');
     } else {
       await verifyJaneMikeJane(human, provisioned[0], provisioned[1]);
+      await verifyMikeDirectToRequester(human, provisioned[0], provisioned[1]);
     }
   } finally {
     await human.stop().catch(() => undefined);

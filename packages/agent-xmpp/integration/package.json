@@ -10,6 +10,7 @@
     "demo:local-agents": "tsx run-local-agents-demo.ts"
   },
   "dependencies": {
+    "@agent-xmpp/core": "workspace:*",
     "@agent-xmpp/gateway": "workspace:*",
     "@agent-xmpp/protocol": "workspace:*",
     "@xmpp/client": "0.14.0",

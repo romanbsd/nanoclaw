@@ -1,11 +1,16 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import {
+  XmppAgentGatewayService,
+  closeSchemaWorkers,
+  type AgentRuntime,
+  type GatewayAuthorization,
+  type GatewayPrincipal,
+} from '@agent-xmpp/core';
 import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
 import { buildHash, xml } from '@agent-xmpp/gateway';
 
 import { closeDb, initTestDb, runMigrations } from '../db/index.js';
-import type { GatewayAuthorizationPolicy, GatewayPrincipal } from '../modules/xmpp-agent-gateway/policy.js';
-import { closeSchemaWorkers } from '../modules/xmpp-agent-gateway/schema.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 import { createXmppAgentIqHandler } from './xmpp-agent-iq.js';
 
@@ -36,14 +41,32 @@ const local = (jid: string): GatewayPrincipal => ({
   known: true,
 });
 
-const policy: GatewayAuthorizationPolicy = {
+const policy: GatewayAuthorization = {
   principal: local,
   maySee: (principal, tenantId) => principal.known && principal.tenantId === tenantId,
   mayInvoke: (principal, tenantId) => principal.known && principal.tenantId === tenantId,
+  mayReadPublicProfile: (principal, tenantId) =>
+    principal.locality === 'local' || (principal.known && principal.tenantId === tenantId),
   maySelfRegister: (principal, jid) => principal.locality === 'local' && principal.bareJid === jid,
   mayAdmin: (principal) => principal.bareJid === 'owner@agents.test',
   mayRunTool: () => true,
 };
+
+const runtime: AgentRuntime = {
+  principal: (session) => local(`${session.ownerId}@agents.test`),
+  resolveLocalEndpoint: () => undefined,
+  resolveTaskSession: async () => {
+    throw new Error('task sessions are not used by IQ handler tests');
+  },
+  dispatch: async () => undefined,
+  emit: async () => undefined,
+  respond: async () => undefined,
+};
+
+function iqHandler(store: XmppAgentGatewayStore) {
+  const service = new XmppAgentGatewayService({ repository: store, runtime, authorization: policy });
+  return createXmppAgentIqHandler({ componentJid, policy, store, service });
+}
 
 beforeEach(() => runMigrations(initTestDb()));
 afterEach(() => closeDb());
@@ -52,7 +75,7 @@ afterAll(async () => closeSchemaWorkers());
 describe('ProtoXEP XMPP agent IQ handler', () => {
   it('self-registers immutably and requires explicit administrative activation', async () => {
     const store = new XmppAgentGatewayStore();
-    const handle = createXmppAgentIqHandler({ componentJid, policy, store });
+    const handle = iqHandler(store);
     const registration = xml(
       'iq',
       { type: 'set', id: 'register-1', from: `${manifest.agent.jid}/worker`, to: componentJid },
@@ -85,7 +108,7 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');
     store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
-    const handle = createXmppAgentIqHandler({ componentJid, policy, store });
+    const handle = iqHandler(store);
 
     const directory = await handle(
       xml(
@@ -141,7 +164,7 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');
     store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
-    const handle = createXmppAgentIqHandler({ componentJid, policy, store });
+    const handle = iqHandler(store);
     const invoke = (tool: string, argumentsJson: string) =>
       handle(
         xml(
@@ -172,7 +195,7 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-b');
     store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
-    const handle = createXmppAgentIqHandler({ componentJid, policy, store });
+    const handle = iqHandler(store);
     const lookup = (to: string) =>
       handle(
         xml(
@@ -187,5 +210,94 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(condition(unauthorized)).toBeDefined();
     expect(condition(unknown)).toBeDefined();
     expect(unauthorized?.getChildText('text')).toBe(unknown?.getChildText('text'));
+  });
+
+  it('serves XEP-0054 vCards to local callers without ProtoXEP maySee', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(
+      {
+        ...manifest,
+        agent: {
+          ...manifest.agent,
+          title: 'Weather Bot',
+          description: 'Forecasts',
+          homepage: 'https://weather.test',
+          avatarUrl: 'https://cdn.weather.test/icon.png',
+        },
+      },
+      'tenant-a',
+    );
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+
+    const openPolicy: GatewayAuthorization = {
+      ...policy,
+      principal: (jid) => ({
+        bareJid: jid.split('/')[0]!,
+        fullJid: jid,
+        tenantId: '',
+        locality: 'local',
+        known: false,
+      }),
+      maySee: () => false,
+    };
+    const service = new XmppAgentGatewayService({ repository: store, runtime, authorization: openPolicy });
+    const handle = createXmppAgentIqHandler({ componentJid, policy: openPolicy, store, service });
+
+    const result = await handle(
+      xml(
+        'iq',
+        { type: 'get', id: 'vcard-1', from: 'john@example.org/solstice', to: manifest.agent.jid },
+        xml('vCard', { xmlns: 'vcard-temp' }),
+      ),
+    );
+    expect(result?.attrs.type).toBe('result');
+    const card = result?.getChild('vCard', 'vcard-temp');
+    expect(card?.getChildText('FN')).toBe('Weather Bot');
+    expect(card?.getChildText('JABBERID')).toBe(manifest.agent.jid);
+    expect(card?.getChildText('DESC')).toBe('Forecasts');
+    expect(card?.getChildText('URL')).toBe('https://weather.test');
+    expect(card?.getChild('PHOTO')?.getChildText('EXTVAL')).toBe('https://cdn.weather.test/icon.png');
+
+    const setDenied = await handle(
+      xml(
+        'iq',
+        { type: 'set', id: 'vcard-set', from: 'john@example.org/solstice', to: manifest.agent.jid },
+        xml('vCard', { xmlns: 'vcard-temp' }, xml('FN', {}, 'Hacked')),
+      ),
+    );
+    expect(setDenied?.getChild('error')?.getChild('forbidden', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+
+    const federatedPolicy: GatewayAuthorization = {
+      ...policy,
+      principal: (jid) => ({
+        bareJid: jid.split('/')[0]!,
+        fullJid: jid,
+        tenantId: '',
+        locality: 'federated',
+        known: false,
+      }),
+      maySee: () => false,
+      mayReadPublicProfile: (principal, tenant) =>
+        principal.locality === 'local' || (principal.known && principal.tenantId === tenant),
+    };
+    const federatedService = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: federatedPolicy,
+    });
+    const federatedHandle = createXmppAgentIqHandler({
+      componentJid,
+      policy: federatedPolicy,
+      store,
+      service: federatedService,
+    });
+    const hidden = await federatedHandle(
+      xml(
+        'iq',
+        { type: 'get', id: 'vcard-fed', from: 'peer@remote.test/x', to: manifest.agent.jid },
+        xml('vCard', { xmlns: 'vcard-temp' }),
+      ),
+    );
+    expect(hidden?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
   });
 });
