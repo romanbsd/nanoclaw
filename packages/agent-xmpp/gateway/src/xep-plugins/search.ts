@@ -8,9 +8,10 @@ import type { RegisteredAgent } from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
 
 import { DATA_FORMS_NS, SEARCH_NS } from '../agent-api-disco.js';
+import { buildRsm, pageRsm, parseRsm } from '../rsm-codec.js';
 
-const INSTRUCTIONS = 'Enter a nickname to search for matching agents. Leave it empty to list up to 50 agents.';
-const MAX_SEARCH_RESULTS = 50;
+const INSTRUCTIONS = 'Enter a nickname to search for matching agents. Leave it empty to list up to 100 agents.';
+const MAX_SEARCH_RESULTS = 100;
 
 function resultIq(request: Element, componentJid: string, query: Element): Element {
   return xml(
@@ -71,16 +72,13 @@ export function buildSearchResults(request: Element, componentJid: string, agent
   const needle = (submittedForm ? dataFormFieldValue(submittedForm, 'nick') : (query?.getChildText('nick') ?? ''))
     .trim()
     .toLowerCase();
-  const matches = agents
-    .filter((agent) => {
-      if (!needle) return true;
-      const identity = agent.manifest.agent;
-      const localpart = identity.jid.split('@', 1)[0] ?? '';
-      return [localpart, identity.name, identity.title ?? ''].some((value) =>
-        value.toLowerCase().includes(needle),
-      );
-    })
-    .slice(0, MAX_SEARCH_RESULTS);
+  const matches = agents.filter((agent) => {
+    if (!needle) return true;
+    const identity = agent.manifest.agent;
+    const localpart = identity.jid.split('@', 1)[0] ?? '';
+    return [localpart, identity.name, identity.title ?? ''].some((value) => value.toLowerCase().includes(needle));
+  });
+  const page = pageRsm(matches, (agent) => agent.manifest.agent.jid, parseRsm(query!, MAX_SEARCH_RESULTS));
 
   if (submittedForm) {
     return resultIq(
@@ -99,7 +97,7 @@ export function buildSearchResults(request: Element, componentJid: string, agent
             xml('field', { var: 'jid', label: 'Jabber ID', type: 'jid-single' }),
             xml('field', { var: 'nick', label: 'Nickname', type: 'text-single' }),
           ),
-          ...matches.map((agent) =>
+          ...page.items.map((agent) =>
             xml(
               'item',
               {},
@@ -108,6 +106,7 @@ export function buildSearchResults(request: Element, componentJid: string, agent
             ),
           ),
         ),
+        buildRsm(page),
       ),
     );
   }
@@ -118,7 +117,8 @@ export function buildSearchResults(request: Element, componentJid: string, agent
     xml(
       'query',
       { xmlns: SEARCH_NS },
-      ...matches.map((agent) => xml('item', { jid: agent.manifest.agent.jid }, xml('nick', {}, nickname(agent)))),
+      ...page.items.map((agent) => xml('item', { jid: agent.manifest.agent.jid }, xml('nick', {}, nickname(agent)))),
+      buildRsm(page),
     ),
   );
 }

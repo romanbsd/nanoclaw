@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "e2e:embedded": "tsx e2e-embedded-gateway.ts",
+    "e2e:federated": "tsx e2e-federated-gateway.ts",
     "bootstrap": "tsx bootstrap-openfire.ts",
     "demo:local-agents": "tsx run-local-agents-demo.ts"
   },

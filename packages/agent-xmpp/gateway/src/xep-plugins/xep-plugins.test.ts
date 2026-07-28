@@ -65,7 +65,7 @@ describe('disco features (XEP-0030)', () => {
       info
         .getChild('query', DISCO_INFO_NS)!
         .getChildren('identity')
-        .some((identity) => identity.attrs.category === 'directory' && identity.attrs.type === 'user'),
+        .some((identity) => identity.attrs.category === 'automation' && identity.attrs.type === 'agent-gateway'),
     ).toBe(true);
     expect(advertised).not.toContain('urn:xmpp:chat-markers:0');
   });
@@ -79,15 +79,15 @@ describe('disco features (XEP-0030)', () => {
     const directory = buildAgentDirectory(req, 'gw.test', [
       {
         manifest: {
-          specVersion: 'urn:test:api',
+          manifestSpecVersion: '0',
           agent: { jid: 'jane@gw.test', name: 'jane', title: 'Jane', version: '1' },
-          capabilities: {},
-          operations: [],
+          tools: [],
         },
-        manifestDigest: 'digest',
-        operations: [],
+        manifestHash: 'digest',
+        canonicalManifest: '{}',
+        tools: [],
         tenantId: 'tenant',
-        availability: 'available',
+        active: true,
         registeredAt: '2026-07-27T00:00:00.000Z',
       },
     ]);
@@ -115,25 +115,25 @@ describe('IQ error fallback (RFC 6120 §8.2.3)', () => {
 describe('component IQ dispatch (dispositionForStanza)', () => {
   const iq = (type: string) => xml('iq', { type, from: 'a@b', to: 'gw.test', id: 'x' });
 
-  it('errors on an unhandled get/set request', () => {
-    expect(dispositionForStanza(iq('get')).kind).toBe('error');
-    expect(dispositionForStanza(iq('set')).kind).toBe('error');
+  it('errors on an unhandled get/set request', async () => {
+    expect((await dispositionForStanza(iq('get'))).kind).toBe('error');
+    expect((await dispositionForStanza(iq('set'))).kind).toBe('error');
   });
 
-  it('responds when a handler produces a reply', () => {
-    const d = dispositionForStanza(iq('get'), (s) => xml('iq', { type: 'result', id: s.attrs.id }));
+  it('responds when a handler produces a reply', async () => {
+    const d = await dispositionForStanza(iq('get'), (s) => xml('iq', { type: 'result', id: s.attrs.id }));
     expect(d.kind).toBe('respond');
   });
 
-  it('dispatches IQ result/error responses to stanza handlers (no regression)', () => {
+  it('dispatches IQ result/error responses to stanza handlers (no regression)', async () => {
     // Responses to our own outbound IQs must reach onStanza consumers, not be swallowed.
-    expect(dispositionForStanza(iq('result')).kind).toBe('dispatch');
-    expect(dispositionForStanza(iq('error')).kind).toBe('dispatch');
+    expect((await dispositionForStanza(iq('result'))).kind).toBe('dispatch');
+    expect((await dispositionForStanza(iq('error'))).kind).toBe('dispatch');
   });
 
-  it('dispatches message/presence stanzas', () => {
-    expect(dispositionForStanza(xml('message', { from: 'a@b' })).kind).toBe('dispatch');
-    expect(dispositionForStanza(xml('presence', { from: 'a@b' })).kind).toBe('dispatch');
+  it('dispatches message/presence stanzas', async () => {
+    expect((await dispositionForStanza(xml('message', { from: 'a@b' }))).kind).toBe('dispatch');
+    expect((await dispositionForStanza(xml('presence', { from: 'a@b' }))).kind).toBe('dispatch');
   });
 });
 

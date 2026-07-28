@@ -67,11 +67,15 @@ describe('provisionNanoclawAgent', () => {
         jid: 'test-agent@example.org',
         tenantId: 'example.org',
         agentApiManifest: expect.objectContaining({
-          operations: [expect.objectContaining({ name: 'conversation.respond' })],
+          manifestSpecVersion: '0',
+          tools: [expect.objectContaining({ name: 'conversation.respond' })],
           agent: expect.objectContaining({ jid: 'test-agent@example.org' }),
         }),
       }),
     );
+    const provision = vi.mocked(host.provisionAgent).mock.calls[0]![0];
+    expect(Object.values(provision.agentApiManifest)).not.toContain(undefined);
+    expect(Object.values(provision.agentApiManifest.agent)).not.toContain(undefined);
   });
 
   it('deletes the XMPP identity when host provisioning fails', async () => {

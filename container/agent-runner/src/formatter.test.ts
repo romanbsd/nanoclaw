@@ -148,7 +148,7 @@ describe('task timestamps', () => {
       prompt: 'Execute registered operation research.summarize.',
       task: {
         taskId: 'task-1',
-        operation: 'research.summarize',
+        tool: 'research.summarize',
         arguments: { message: 'How are you?' },
       },
       event: 'task_invoke',
@@ -176,7 +176,7 @@ describe('task timestamps', () => {
       prompt: 'Finish with task.complete using taskId task-1.',
       task: {
         taskId: 'task-1',
-        operation: 'conversation.respond',
+        tool: 'conversation.respond',
         callerJid: 'mike@agents.test',
         targetJid: 'jane@agents.test',
         endpointId: 'xmpp+mcp://jane@agents.test',
@@ -200,7 +200,7 @@ describe('task timestamps', () => {
 
   it('gives conversation.respond a distinct runtime-owned response policy', () => {
     insertMessage('t1', 'agent-task', {
-      task: { taskId: 'conversation-1', operation: 'conversation.respond' },
+      task: { taskId: 'conversation-1', tool: 'conversation.respond' },
     });
 
     expect(extractRouting(getPendingMessages())).toMatchObject({

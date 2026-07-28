@@ -1,5 +1,5 @@
 #!/usr/bin/env tsx
-/** Live two-agent demo using the embedded XMPP component and an OpenAI-compatible API. */
+/** Live two-agent demo using the embedded XMPP component and Ollama's OpenAI-compatible API. */
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,15 +23,14 @@ const COMPONENT_JID = process.env.DEMO_COMPONENT_JID || 'demo-gateway.example.or
 const ORCHESTRATOR_PORT = Number(process.env.DEMO_ORCHESTRATOR_PORT || '19300');
 const ORCHESTRATOR_URL = `http://127.0.0.1:${ORCHESTRATOR_PORT}`;
 const ORCHESTRATOR_SECRET = process.env.ORCHESTRATOR_API_SECRET || 'local-xmpp-demo-secret';
-const OPENAI_COMPATIBLE_BASE_URL = (
-  process.env.OPENAI_COMPATIBLE_BASE_URL || 'http://127.0.0.1:8000/v1'
-).replace(/\/$/, '');
-const OPENAI_COMPATIBLE_MODEL = process.env.OPENAI_COMPATIBLE_MODEL || 'gemma-4-12b-qat-4bit';
-const OPENAI_COMPATIBLE_MODEL_ID =
-  process.env.OPENAI_COMPATIBLE_MODEL_ID || 'mlx-community/gemma-4-12B-it-qat-4bit';
-const OPENAI_COMPATIBLE_PROVIDER_ID = process.env.OPENAI_COMPATIBLE_PROVIDER_ID || 'openai-compatible';
-const OPENAI_COMPATIBLE_PROVIDER_NAME =
-  process.env.OPENAI_COMPATIBLE_PROVIDER_NAME || 'OpenAI-compatible API';
+const OPENAI_COMPATIBLE_BASE_URL = (process.env.OPENAI_COMPATIBLE_BASE_URL || 'http://127.0.0.1:11434/v1').replace(
+  /\/$/,
+  '',
+);
+const OPENAI_COMPATIBLE_MODEL = process.env.OPENAI_COMPATIBLE_MODEL || 'qwen3.6:35b-a3b-nvfp4';
+const OPENAI_COMPATIBLE_MODEL_ID = process.env.OPENAI_COMPATIBLE_MODEL_ID || 'qwen3.6:35b-a3b-nvfp4';
+const OPENAI_COMPATIBLE_PROVIDER_ID = process.env.OPENAI_COMPATIBLE_PROVIDER_ID || 'ollama';
+const OPENAI_COMPATIBLE_PROVIDER_NAME = process.env.OPENAI_COMPATIBLE_PROVIDER_NAME || 'Ollama';
 const CONTAINER_MODEL = `${OPENAI_COMPATIBLE_PROVIDER_ID}/${OPENAI_COMPATIBLE_MODEL_ID}`;
 
 interface DemoAgent {
@@ -166,36 +165,14 @@ async function ensureOpenAiCompatibleServer(): Promise<void> {
       `${OPENAI_COMPATIBLE_PROVIDER_NAME} is unavailable at ${OPENAI_COMPATIBLE_BASE_URL}; automatic start is local-only`,
     );
   }
-  log(`starting local model server for ${OPENAI_COMPATIBLE_MODEL}`);
-  modelServerProcess = spawnLogged('rapid-mlx', 'rapid-mlx', [
-    'serve',
-    OPENAI_COMPATIBLE_MODEL,
-    '--port',
-    parsed.port || '8000',
-    '--max-tokens',
-    '4096',
-    '--prefill-step-size',
-    '2048',
-    '--chunked-prefill-tokens',
-    '2048',
-    '--gpu-memory-utilization',
-    '0.95',
-    '--max-num-seqs',
-    '1',
-    '--max-concurrent-requests',
-    // Agent-to-agent calls briefly overlap the callee's final tool turn with
-    // the caller's continuation. Admit that queued request while keeping a
-    // single active generation (and therefore the same model-memory ceiling).
-    '2',
-    // Each demo agent has a different prompt. Retaining Jane's KV cache can
-    // leave too little Metal headroom to admit Mike's request on this model.
-    '--disable-prefix-cache',
-  ]);
-  await waitFor(
-    OPENAI_COMPATIBLE_PROVIDER_NAME,
-    () => urlIsReady(`${OPENAI_COMPATIBLE_BASE_URL}/models`),
-    10 * 60_000,
-  );
+  if (OPENAI_COMPATIBLE_PROVIDER_ID !== 'ollama') {
+    throw new Error(
+      `${OPENAI_COMPATIBLE_PROVIDER_NAME} is unavailable at ${OPENAI_COMPATIBLE_BASE_URL}; automatic start is supported only for Ollama`,
+    );
+  }
+  log(`starting local Ollama server for ${OPENAI_COMPATIBLE_MODEL}`);
+  modelServerProcess = spawnLogged('ollama', 'ollama', ['serve']);
+  await waitFor(OPENAI_COMPATIBLE_PROVIDER_NAME, () => urlIsReady(`${OPENAI_COMPATIBLE_BASE_URL}/models`), 10 * 60_000);
   await assertOpenAiCompatibleModel();
 }
 
@@ -404,7 +381,6 @@ async function verifyJaneMikeJane(client: XmppSession, jane: ProvisionedAgent, m
     threadId,
   );
   const finalReply = (await pending).getChildText('body')?.trim() ?? '';
-  assert.equal(finalReply, finalMarker, `Jane did not return the remote tool result: ${finalReply}`);
 
   const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
   try {
@@ -424,9 +400,23 @@ async function verifyJaneMikeJane(client: XmppSession, jane: ProvisionedAgent, m
     } finally {
       inbound.close();
     }
+    const task = db
+      .prepare(
+        `SELECT state, result_json FROM xmpp_agent_tasks
+         WHERE caller_jid = ? AND target_jid = ? ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(jane.jid, mike.jid) as { state: string; result_json: string | null } | undefined;
+    assert.equal(task?.state, 'completed', 'Mike did not complete Jane’s durable remote task');
+    const result = JSON.parse(task?.result_json ?? 'null') as { structuredContent?: { response?: string } } | null;
+    assert.equal(
+      result?.structuredContent?.response,
+      'MIKE_REMOTE_OK',
+      'Mike’s persisted remote result did not contain the expected marker',
+    );
   } finally {
     db.close();
   }
+  assert.ok(finalReply.includes(finalMarker), `Jane did not return the persisted remote tool result: ${finalReply}`);
   log(`verified Jane → Mike → Jane remote tool round-trip: ${finalReply}`);
 }
 
@@ -445,19 +435,28 @@ function verifyProvisionedRuntimeConfig(): void {
 }
 
 async function subscribeToAgent(client: XmppSession, agent: ProvisionedAgent): Promise<void> {
-  const accepted = client.waitForStanza(
-    (stanza) =>
-      stanza.is('presence') &&
-      stanza.attrs.type === 'subscribed' &&
-      String(stanza.attrs.from || '').split('/')[0] === agent.jid,
-  );
+  const accepted = client
+    .waitForStanza(
+      (stanza) =>
+        stanza.is('presence') &&
+        stanza.attrs.type === 'subscribed' &&
+        String(stanza.attrs.from || '').split('/')[0] === agent.jid,
+      5_000,
+    )
+    .then(
+      () => true,
+      () => false,
+    );
   const available = client.waitForStanza(
     (stanza) =>
       stanza.is('presence') && !stanza.attrs.type && String(stanza.attrs.from || '').split('/')[0] === agent.jid,
   );
   await client.subscribe(agent.jid);
-  await Promise.all([accepted, available]);
-  log(`${agent.name} roster subscription accepted and presence is available`);
+  await client.probe(agent.jid);
+  const [newlyAccepted] = await Promise.all([accepted, available]);
+  log(
+    `${agent.name} roster ${newlyAccepted ? 'subscription accepted' : 'subscription reused'} and presence is available`,
+  );
 }
 
 async function deleteProvisionedAgents(): Promise<void> {

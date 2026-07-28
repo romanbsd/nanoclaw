@@ -5,6 +5,7 @@
 import { component } from '@xmpp/component';
 import { xml, type Element } from '@xmpp/xml';
 import { ulid } from 'ulid';
+import { bareJid } from '@agent-xmpp/protocol';
 
 import type { GatewayConfig } from './config.js';
 
@@ -39,7 +40,7 @@ export class IqResponseError extends Error {
   }
 }
 
-export type IqGetHandler = (stanza: Element) => Element | null;
+export type IqGetHandler = (stanza: Element) => Element | null | Promise<Element | null>;
 
 const STANZA_ERROR_NS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
 const DEFAULT_IQ_TIMEOUT_MS = 30_000;
@@ -51,6 +52,8 @@ interface PendingIqRequest {
   timer: ReturnType<typeof setTimeout>;
   signal?: AbortSignal;
   onAbort?: () => void;
+  expectedFrom: string;
+  expectedTo: string;
 }
 
 function abortError(id: string): Error {
@@ -73,10 +76,7 @@ export function buildIqError(request: Element): Element {
   );
 }
 
-export type IqDisposition =
-  | { kind: 'respond'; stanza: Element }
-  | { kind: 'error' }
-  | { kind: 'dispatch' };
+export type IqDisposition = { kind: 'respond'; stanza: Element } | { kind: 'error' } | { kind: 'dispatch' };
 
 /**
  * Decide how an inbound stanza is handled by the component:
@@ -85,11 +85,11 @@ export type IqDisposition =
  *  - everything else, incl. IQ result/error responses to our own outbound requests
  *    and all message/presence stanzas  -> `dispatch` to the registered stanza handlers
  */
-export function dispositionForStanza(stanza: Element, onIqGet?: IqGetHandler): IqDisposition {
+export async function dispositionForStanza(stanza: Element, onIqGet?: IqGetHandler): Promise<IqDisposition> {
   if (stanza.name === 'iq') {
     const type = String(stanza.attrs.type ?? '');
     if (type === 'get' || type === 'set') {
-      const response = onIqGet?.(stanza) ?? null;
+      const response = (await onIqGet?.(stanza)) ?? null;
       return response ? { kind: 'respond', stanza: response } : { kind: 'error' };
     }
   }
@@ -105,6 +105,7 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
   const stanzaHandlers: Array<(stanza: Element) => void> = [];
   const stateHandlers: Array<(state: XmppConnectionState) => void> = [];
   const pendingIqRequests = new Map<string, PendingIqRequest>();
+  let activeInboundIq = 0;
   let activeClient: ReturnType<typeof component> | null = null;
   let state: XmppConnectionState = 'offline';
   let stopped = true;
@@ -126,6 +127,16 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
   const settleIqRequest = (id: string, responseOrError: Element | Error): boolean => {
     const pending = pendingIqRequests.get(id);
     if (!pending) return false;
+    if (!(responseOrError instanceof Error)) {
+      const responseFrom = bareJid(String(responseOrError.attrs.from ?? ''));
+      const responseTo = bareJid(String(responseOrError.attrs.to ?? ''));
+      if (
+        (pending.expectedFrom && responseFrom !== pending.expectedFrom) ||
+        (pending.expectedTo && responseTo !== pending.expectedTo)
+      ) {
+        return false;
+      }
+    }
 
     pendingIqRequests.delete(id);
     clearTimeout(pending.timer);
@@ -190,23 +201,39 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
     client.on('stanza', (stanza: Element) => {
       if (activeClient !== client) return;
       lastActivityAt = Date.now();
-      const disposition = dispositionForStanza(stanza, onIqGet);
-      if (disposition.kind !== 'dispatch') {
-        const reply = disposition.kind === 'respond' ? disposition.stanza : buildIqError(stanza);
-        client
-          .send(reply)
+      const type = String(stanza.attrs.type ?? '');
+      const id = String(stanza.attrs.id ?? '');
+      // Correlate outbound requests before any inbound protocol routing.
+      if (stanza.name === 'iq' && id && (type === 'result' || type === 'error') && settleIqRequest(id, stanza)) {
+        return;
+      }
+
+      if (stanza.name === 'iq' && (type === 'get' || type === 'set')) {
+        if (activeInboundIq >= 256) {
+          const constrained = xml(
+            'iq',
+            { type: 'error', id, from: stanza.attrs.to, to: stanza.attrs.from },
+            xml('error', { type: 'wait' }, xml('resource-constraint', { xmlns: STANZA_ERROR_NS })),
+          );
+          void client.send(constrained);
+          return;
+        }
+        activeInboundIq++;
+        void dispositionForStanza(stanza, onIqGet)
+          .then((disposition) => {
+            const reply = disposition.kind === 'respond' ? disposition.stanza : buildIqError(stanza);
+            return client.send(reply);
+          })
           .then(() => {
             lastActivityAt = Date.now();
           })
           .catch((err) => {
-            console.error(`[xmpp-gateway] IQ ${disposition.kind} send failed:`, err);
+            console.error('[xmpp-gateway] inbound IQ handling failed:', err);
+            return client.send(buildIqError(stanza)).catch(() => undefined);
+          })
+          .finally(() => {
+            activeInboundIq--;
           });
-        return;
-      }
-
-      const type = String(stanza.attrs.type ?? '');
-      const id = String(stanza.attrs.id ?? '');
-      if (stanza.name === 'iq' && id && (type === 'result' || type === 'error') && settleIqRequest(id, stanza)) {
         return;
       }
       for (const handler of stanzaHandlers) handler(stanza);
@@ -315,7 +342,14 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
       }, timeoutMs);
       timer.unref?.();
 
-      const pending: PendingIqRequest = { resolve, reject, timer, signal: options.signal };
+      const pending: PendingIqRequest = {
+        resolve,
+        reject,
+        timer,
+        signal: options.signal,
+        expectedFrom: bareJid(String(stanza.attrs.to ?? '')),
+        expectedTo: bareJid(String(stanza.attrs.from ?? '')),
+      };
       if (options.signal) {
         pending.onAbort = () => settleIqRequest(id, abortError(id));
         options.signal.addEventListener('abort', pending.onAbort, { once: true });

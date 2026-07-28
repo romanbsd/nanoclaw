@@ -1,28 +1,29 @@
-/**
- * Agent/MCP discovery is carried over XEP-0030 Service Discovery and uses
- * XEP-0004 result forms for structured metadata. Agent nodes and fields are
- * gateway extensions, not XSF-registered protocols.
- *
- * @see https://xmpp.org/extensions/xep-0030.html
- * @see https://xmpp.org/extensions/xep-0004.html
- */
-import type { AgentApiManifest, AgentXmppNamespaces, RegisteredAgent, RegisteredOperation } from '@agent-xmpp/protocol';
+import {
+  AGENT_API_NS,
+  AGENT_DIRECTORY_NS,
+  AGENT_ENDPOINT_NS,
+  AGENT_TASK_NS,
+  AGENT_TOOL_NS,
+  DEFAULT_PROTOCOL_NAMESPACES,
+  JSON_MEDIA_TYPE,
+  JSON_SCHEMA_MEDIA_TYPE,
+  type AgentApiManifest,
+  type AgentXmppNamespaces,
+  type RegisteredAgent,
+  type RegisteredTool,
+  parseStrictJson,
+} from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
+
+import { buildHash } from './hash-codec.js';
+import { buildRsm, pageRsm, parseRsm } from './rsm-codec.js';
 import { VCARD_TEMP_NS } from './xep-plugins/vcard.js';
 
 export const DISCO_INFO_NS = 'http://jabber.org/protocol/disco#info';
 export const DISCO_ITEMS_NS = 'http://jabber.org/protocol/disco#items';
 export const DATA_FORMS_NS = 'jabber:x:data';
 export const SEARCH_NS = 'jabber:iq:search';
-import {
-  AGENT_DIRECTORY_NS,
-  AGENT_API_NS,
-  AGENT_OPERATION_NS,
-  MCP_ENDPOINT_NS,
-  AGENT_TASK_NS,
-  DEFAULT_PROTOCOL_NAMESPACES,
-} from '@agent-xmpp/protocol';
-export { AGENT_DIRECTORY_NS, AGENT_API_NS, AGENT_OPERATION_NS, MCP_ENDPOINT_NS, AGENT_TASK_NS };
+export { AGENT_DIRECTORY_NS, AGENT_API_NS, AGENT_TOOL_NS, AGENT_ENDPOINT_NS, AGENT_TASK_NS };
 
 function resultIq(request: Element, from: string, child: Element): Element {
   return xml('iq', { type: 'result', id: request.attrs.id, from, to: request.attrs.from }, child);
@@ -40,18 +41,13 @@ function features(...values: string[]): Element[] {
   return values.map((value) => xml('feature', { var: value }));
 }
 
-/**
- * Standard XEP namespaces the gateway and its agents actually implement, so peers
- * can capability-negotiate (XEP-0030). Keep in sync with the plugins in ./xep-plugins.
- */
-const STANDARD_FEATURES = [
-  'urn:xmpp:ping', // XEP-0199
-  'urn:xmpp:receipts', // XEP-0184
-  'http://jabber.org/protocol/chatstates', // XEP-0085
-  'urn:xmpp:reply:0', // XEP-0461
-  'jabber:x:data', // XEP-0004
-  'urn:xmpp:sid:0', // XEP-0359
-  'urn:xmpp:hints', // XEP-0334
+const HUMAN_FEATURES = [
+  'urn:xmpp:ping',
+  'urn:xmpp:receipts',
+  'http://jabber.org/protocol/chatstates',
+  'urn:xmpp:reply:0',
+  'urn:xmpp:sid:0',
+  'urn:xmpp:hints',
 ];
 
 export function buildGatewayInfo(
@@ -66,17 +62,28 @@ export function buildGatewayInfo(
       'query',
       { xmlns: DISCO_INFO_NS },
       xml('identity', { category: 'automation', type: 'agent-gateway', name: 'NanoClaw XMPP Agent Gateway' }),
-      xml('identity', { category: 'directory', type: 'user', name: 'NanoClaw Agent Directory' }),
       ...features(
         DISCO_INFO_NS,
         DISCO_ITEMS_NS,
         SEARCH_NS,
+        DATA_FORMS_NS,
         namespaces.directory,
-        namespaces.api,
-        namespaces.task,
-        namespaces.endpoint,
-        ...STANDARD_FEATURES,
+        namespaces.admin,
+        ...HUMAN_FEATURES,
       ),
+    ),
+  );
+}
+
+export function buildDirectoryInfo(request: Element, componentJid: string): Element {
+  return resultIq(
+    request,
+    componentJid,
+    xml(
+      'query',
+      { xmlns: DISCO_INFO_NS, node: AGENT_DIRECTORY_NS },
+      xml('identity', { category: 'automation', type: 'agent-directory', name: 'NanoClaw Agent Directory' }),
+      ...features(DISCO_INFO_NS, DISCO_ITEMS_NS),
     ),
   );
 }
@@ -87,19 +94,21 @@ export function buildAgentDirectory(
   agents: RegisteredAgent[],
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): Element {
-  const requestedNode = request.getChild('query', DISCO_ITEMS_NS)?.attrs.node;
+  const query = request.getChild('query', DISCO_ITEMS_NS)!;
+  const page = pageRsm(agents, (agent) => agent.manifest.agent.jid, parseRsm(query));
   return resultIq(
     request,
     componentJid,
     xml(
       'query',
-      { xmlns: DISCO_ITEMS_NS, ...(requestedNode ? { node: requestedNode } : {}) },
-      ...agents.map((agent) =>
+      { xmlns: DISCO_ITEMS_NS, ...(query.attrs.node ? { node: query.attrs.node } : {}) },
+      ...page.items.map((agent) =>
         xml('item', {
           jid: agent.manifest.agent.jid,
           name: agent.manifest.agent.title ?? agent.manifest.agent.name,
         }),
       ),
+      buildRsm(page),
     ),
   );
 }
@@ -110,30 +119,73 @@ export function buildAgentInfo(
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): Element {
   const identity = agent.manifest.agent;
-  const requestedNode = request.getChild('query', DISCO_INFO_NS)?.attrs.node;
+  const taskFeatures = new Set<string>([namespaces.task]);
+  for (const tool of agent.tools) {
+    if (tool.xmpp?.supportsProgress) taskFeatures.add(namespaces.progress);
+    if (tool.xmpp?.supportsCancellation) taskFeatures.add(namespaces.cancel);
+    if (tool.xmpp?.supportsInput) taskFeatures.add(namespaces.input);
+  }
   return resultIq(
     request,
     identity.jid,
     xml(
       'query',
-      { xmlns: DISCO_INFO_NS, ...(requestedNode ? { node: requestedNode } : {}) },
-      xml('identity', { category: 'automation', type: 'mcp-endpoint', name: identity.title ?? identity.name }),
-      ...features(namespaces.endpoint, namespaces.api, namespaces.task, VCARD_TEMP_NS, ...STANDARD_FEATURES),
+      { xmlns: DISCO_INFO_NS },
+      xml('identity', { category: 'automation', type: 'agent-endpoint', name: identity.title ?? identity.name }),
+      ...features(
+        DISCO_INFO_NS,
+        DISCO_ITEMS_NS,
+        namespaces.endpoint,
+        namespaces.manifest,
+        namespaces.schema,
+        ...taskFeatures,
+        VCARD_TEMP_NS,
+        ...HUMAN_FEATURES,
+      ),
       resultForm(namespaces.endpointInfo, [
-        field('endpoint_id', `xmpp+mcp://${identity.jid}`),
         field('server_name', identity.name),
         field('server_title', identity.title ?? identity.name),
-        field('description', identity.description ?? ''),
+        ...(identity.description ? [field('description', identity.description)] : []),
         field('version', identity.version),
-        field('manifest_digest', agent.manifestDigest),
-        field('availability', agent.availability),
-        field('cold_start_supported', 'true'),
+        field('manifest_hash_algo', 'sha-256'),
+        field('manifest_hash_value', agent.manifestHash),
+        field('cold_start_supported', '1'),
+        field('request_replay_seconds', '86400'),
       ]),
     ),
   );
 }
 
-export function buildOperationItems(
+export function buildToolItems(
+  request: Element,
+  agent: RegisteredAgent,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
+  const query = request.getChild('query', DISCO_ITEMS_NS)!;
+  const page = pageRsm(
+    agent.tools,
+    (tool) => toolNode(agent.manifest.agent.version, tool.name, namespaces),
+    parseRsm(query),
+  );
+  return resultIq(
+    request,
+    agent.manifest.agent.jid,
+    xml(
+      'query',
+      { xmlns: DISCO_ITEMS_NS, node: toolsNode(agent.manifest.agent.version, namespaces) },
+      ...page.items.map((tool) =>
+        xml('item', {
+          jid: agent.manifest.agent.jid,
+          node: toolNode(agent.manifest.agent.version, tool.name, namespaces),
+          name: tool.title ?? tool.name,
+        }),
+      ),
+      buildRsm(page),
+    ),
+  );
+}
+
+export function buildToolCollectionInfo(
   request: Element,
   agent: RegisteredAgent,
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
@@ -143,43 +195,50 @@ export function buildOperationItems(
     agent.manifest.agent.jid,
     xml(
       'query',
-      { xmlns: DISCO_ITEMS_NS, node: namespaces.api },
-      ...agent.operations.map((operation) =>
-        xml('item', {
-          jid: agent.manifest.agent.jid,
-          node: operationNode(operation.name, namespaces),
-          name: operation.title ?? operation.name,
-        }),
-      ),
+      { xmlns: DISCO_INFO_NS, node: toolsNode(agent.manifest.agent.version, namespaces) },
+      xml('identity', { category: 'automation', type: 'agent-tool-collection' }),
+      ...features(DISCO_INFO_NS, DISCO_ITEMS_NS),
     ),
   );
 }
 
-export function buildOperationInfo(
+export function buildToolInfo(
   request: Element,
   agent: RegisteredAgent,
-  operation: RegisteredOperation,
+  tool: RegisteredTool,
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): Element {
-  const jid = agent.manifest.agent.jid;
+  const taskFeatures: string[] = [namespaces.task];
+  if (tool.xmpp?.supportsProgress) taskFeatures.push(namespaces.progress);
+  if (tool.xmpp?.supportsCancellation) taskFeatures.push(namespaces.cancel);
+  if (tool.xmpp?.supportsInput) taskFeatures.push(namespaces.input);
+  const optionalBoolean = (name: string, value: boolean | undefined): Element[] =>
+    value === undefined ? [] : [field(name, value ? '1' : '0')];
   return resultIq(
     request,
-    jid,
+    agent.manifest.agent.jid,
     xml(
       'query',
-      { xmlns: DISCO_INFO_NS, node: operationNode(operation.name, namespaces) },
-      xml('identity', { category: 'automation', type: 'mcp-tool', name: operation.title ?? operation.name }),
-      ...features(namespaces.operation, namespaces.task),
+      {
+        xmlns: DISCO_INFO_NS,
+        node: toolNode(agent.manifest.agent.version, tool.name, namespaces),
+      },
+      xml('identity', { category: 'automation', type: 'agent-tool', name: tool.title ?? tool.name }),
+      ...features(DISCO_INFO_NS, namespaces.tool, ...taskFeatures),
       resultForm(namespaces.toolInfo, [
-        field('name', operation.name),
-        field('title', operation.title ?? operation.name),
-        field('description', operation.description),
+        field('name', tool.name),
+        ...(tool.title ? [field('title', tool.title)] : []),
+        ...(tool.description ? [field('description', tool.description)] : []),
         field('api_version', agent.manifest.agent.version),
-        field('input_schema_digest', operation.inputSchemaDigest),
-        ...(operation.outputSchemaDigest ? [field('output_schema_digest', operation.outputSchemaDigest)] : []),
-        field('read_only', String(operation.annotations?.readOnlyHint === true)),
-        field('destructive', String(operation.annotations?.destructiveHint === true)),
-        field('idempotent', String(operation.annotations?.idempotentHint === true)),
+        field('input_schema_hash_algo', 'sha-256'),
+        field('input_schema_hash_value', tool.inputSchemaHash),
+        ...(tool.outputSchemaHash
+          ? [field('output_schema_hash_algo', 'sha-256'), field('output_schema_hash_value', tool.outputSchemaHash)]
+          : []),
+        ...optionalBoolean('read_only', tool.annotations?.readOnlyHint),
+        ...optionalBoolean('destructive', tool.annotations?.destructiveHint),
+        ...optionalBoolean('idempotent', tool.annotations?.idempotentHint),
+        ...optionalBoolean('open_world', tool.annotations?.openWorldHint),
       ]),
     ),
   );
@@ -188,12 +247,14 @@ export function buildOperationInfo(
 export function buildSchemaResult(
   request: Element,
   agent: RegisteredAgent,
-  operation: RegisteredOperation,
+  tool: RegisteredTool,
   direction: 'input' | 'output',
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): Element {
-  const schema = direction === 'input' ? operation.inputSchema : operation.outputSchema;
-  const digest = direction === 'input' ? operation.inputSchemaDigest : operation.outputSchemaDigest;
+  const schema = direction === 'input' ? tool.inputSchema : tool.outputSchema;
+  const schemaHash = direction === 'input' ? tool.inputSchemaHash : tool.outputSchemaHash;
+  if (!schema || !schemaHash) throw new Error('schema not found');
+  const canonicalSchema = canonicalWireJson(schema);
   return resultIq(
     request,
     agent.manifest.agent.jid,
@@ -201,27 +262,67 @@ export function buildSchemaResult(
       'schema',
       {
         xmlns: namespaces.api,
-        operation: operation.name,
+        tool: tool.name,
         version: agent.manifest.agent.version,
         direction,
-        'media-type': 'application/schema+json',
-        digest: digest ?? '',
+        'media-type': JSON_SCHEMA_MEDIA_TYPE,
       },
-      JSON.stringify(schema ?? {}),
+      xml('manifest-hash', {}, buildHash(agent.manifestHash)),
+      xml('schema-hash', {}, buildHash(schemaHash)),
+      xml('json', {}, canonicalSchema),
     ),
   );
 }
 
-export function operationNode(name: string, namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES): string {
-  return `${namespaces.operation}#${encodeURIComponent(name)}`;
+export function buildManifestResult(
+  request: Element,
+  agent: RegisteredAgent,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
+  return resultIq(
+    request,
+    agent.manifest.agent.jid,
+    xml(
+      'manifest',
+      { xmlns: namespaces.api, version: agent.manifest.agent.version, 'media-type': JSON_MEDIA_TYPE },
+      buildHash(agent.manifestHash),
+      xml('json', {}, agent.canonicalManifest),
+    ),
+  );
 }
 
-export function operationFromNode(
+export function toolsNode(version: string, namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES): string {
+  return `${namespaces.tools}#${version}`;
+}
+
+export function toolNode(
+  version: string,
+  name: string,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): string {
+  return `${namespaces.tool}#${version}#${Buffer.from(name, 'utf8').toString('base64url')}`;
+}
+
+export function toolFromNode(
   node: string,
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
-): string | null {
-  const prefix = `${namespaces.operation}#`;
-  return node.startsWith(prefix) ? decodeURIComponent(node.slice(prefix.length)) : null;
+): { version: string; name: string } | null {
+  const prefix = `${namespaces.tool}#`;
+  if (!node.startsWith(prefix)) return null;
+  const separator = node.indexOf('#', prefix.length);
+  if (separator < 0) return null;
+  const version = node.slice(prefix.length, separator);
+  const encoded = node.slice(separator + 1);
+  if (!version || !encoded || encoded.includes('=') || !/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+  try {
+    const bytes = Buffer.from(encoded, 'base64url');
+    if (bytes.toString('base64url') !== encoded) return null;
+    const name = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!name) return null;
+    return { version, name };
+  } catch {
+    return null;
+  }
 }
 
 export function parseManifestRegistration(
@@ -230,12 +331,8 @@ export function parseManifestRegistration(
 ): AgentApiManifest | null {
   if (request.name !== 'iq' || request.attrs.type !== 'set') return null;
   const manifest = request.getChild('register', namespaces.api)?.getChild('manifest');
-  if (!manifest) return null;
-  try {
-    return JSON.parse(manifest.getText()) as AgentApiManifest;
-  } catch {
-    return null;
-  }
+  if (!manifest || manifest.attrs['media-type'] !== JSON_MEDIA_TYPE) return null;
+  return parseStrictJson(manifest.getText(), { maxBytes: 1_048_576 }) as AgentApiManifest;
 }
 
 export function buildManifestRegistrationResult(
@@ -245,12 +342,23 @@ export function buildManifestRegistrationResult(
 ): Element {
   return resultIq(
     request,
-    agent.manifest.agent.jid,
-    xml('registered', {
-      xmlns: namespaces.api,
-      jid: agent.manifest.agent.jid,
-      version: agent.manifest.agent.version,
-      'manifest-digest': agent.manifestDigest,
-    }),
+    request.attrs.to ? String(request.attrs.to) : agent.manifest.agent.jid,
+    xml(
+      'registered',
+      { xmlns: namespaces.api, jid: agent.manifest.agent.jid, version: agent.manifest.agent.version },
+      buildHash(agent.manifestHash),
+    ),
   );
+}
+
+function canonicalWireJson(value: unknown): string {
+  if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalWireJson).join(',')}]`;
+  const object = value as Record<string, unknown>;
+  return `{${Object.keys(object)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalWireJson(object[key])}`)
+    .join(',')}}`;
 }

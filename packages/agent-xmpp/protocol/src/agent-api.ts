@@ -1,36 +1,41 @@
+import type { AGENT_API_NS } from './namespaces.js';
+
 export type JsonSchema = Record<string, unknown>;
 
-export interface AgentOperation {
+/** MCP Tool annotations are preserved exactly; absence is distinct from false. */
+export interface McpToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+export interface McpTool {
   name: string;
   title?: string;
-  description: string;
+  description?: string;
   inputSchema: JsonSchema;
   outputSchema?: JsonSchema;
-  annotations?: {
-    readOnlyHint?: boolean;
-    destructiveHint?: boolean;
-    idempotentHint?: boolean;
-    openWorldHint?: boolean;
-  };
-  execution?: {
-    mode?: 'task';
-    supportsProgress?: boolean;
-    supportsCancellation?: boolean;
-    supportsInputRequired?: boolean;
-    defaultTimeoutSeconds?: number;
-    maximumTimeoutSeconds?: number;
-    estimatedDurationSeconds?: number;
-  };
-  authorization?: {
-    requiredPermissions?: string[];
-    approvalRequired?: boolean;
-  };
+  annotations?: McpToolAnnotations;
+  execution?: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
+  [extension: `${string}:${string}`]: unknown;
+}
+
+export interface XmppToolExtension {
+  supportsProgress?: boolean;
+  supportsCancellation?: boolean;
+  supportsInput?: boolean;
+  defaultTimeoutSeconds?: number;
+  maximumTimeoutSeconds?: number;
+  requiredPermissions?: string[];
+  approvalRequired?: boolean;
   tags?: string[];
 }
 
 export interface AgentApiManifest {
-  /** Namespace selected by the gateway's protocol profile. */
-  specVersion: string;
+  manifestSpecVersion: '0';
   agent: {
     jid: string;
     name: string;
@@ -40,47 +45,42 @@ export interface AgentApiManifest {
     vendor?: string;
     homepage?: string;
   };
-  capabilities: {
-    tools?: { listChanged?: boolean };
-    progress?: boolean;
-    cancellation?: boolean;
-    inputRequired?: boolean;
-    structuredOutput?: boolean;
-  };
-  operations: AgentOperation[];
+  implementation?: { name: string; version: string };
+  mcpProtocolVersion?: string;
+  tools: McpTool[];
 }
 
-export interface RegisteredOperation extends AgentOperation {
-  inputSchemaDigest: string;
-  outputSchemaDigest?: string;
+export interface RegisteredTool extends McpTool {
+  inputSchemaHash: string;
+  outputSchemaHash?: string;
+  xmpp?: XmppToolExtension;
 }
 
 export interface RegisteredAgent {
   manifest: AgentApiManifest;
-  manifestDigest: string;
-  operations: RegisteredOperation[];
+  manifestHash: string;
+  canonicalManifest: string;
+  tools: RegisteredTool[];
   tenantId: string;
-  availability: 'available' | 'busy' | 'dormant' | 'unavailable';
+  active: boolean;
   registeredAt: string;
 }
 
 export interface VirtualMcpEndpoint {
   endpointId: string;
-  transport: { kind: 'xmpp-gateway'; gateway: string };
   server: {
     name: string;
     title?: string;
     description?: string;
     version: string;
   };
-  capabilities: AgentApiManifest['capabilities'];
   xmpp: {
     jid: string;
-    endpointNode: string;
     toolsNode: string;
     features: string[];
   };
-  authorization: { visible: boolean; invocable: boolean; approvalRequired: boolean };
-  availability: { state: RegisteredAgent['availability']; coldStartSupported: boolean };
-  tools: RegisteredOperation[];
+  authorization: { visible: boolean; invocable: boolean };
+  tools: RegisteredTool[];
 }
+
+export const XMPP_TOOL_EXTENSION_KEY: typeof AGENT_API_NS = 'urn:xmpp:agent-api:0';

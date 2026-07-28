@@ -114,6 +114,9 @@ registerResource({
         }
         const id = `ag-${randomUUID()}`;
         const group: AgentGroup = { id, name, folder, agent_provider: null, created_at: new Date().toISOString() };
+        // Persist the parent row before provisioning the workspace folder and
+        // the FK-backed `container_configs` row.
+        provisionAgentGroup(group);
         // Provision the workspace folder and the `container_configs` row that
         // `getContainerConfig` and the spawn path require. Without this, a
         // group created via `ncl groups create` would throw "Container config
@@ -126,7 +129,6 @@ registerResource({
         // `groups config update --provider` still wins.
         initGroupFilesystem(group);
         if (timezone) updateContainerConfigScalars(id, { timezone });
-        provisionAgentGroup(group);
         return getAgentGroupByFolder(folder);
       },
     },

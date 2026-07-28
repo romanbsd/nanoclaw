@@ -1,101 +1,191 @@
-import { DEFAULT_PROTOCOL_NAMESPACES } from '@agent-xmpp/protocol';
-import { DISCO_ITEMS_NS, SEARCH_NS, type Element } from '@agent-xmpp/gateway';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { closeDb, getDb, initTestDb, runMigrations } from '../db/index.js';
+import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
+import { buildHash, xml } from '@agent-xmpp/gateway';
+
+import { closeDb, initTestDb, runMigrations } from '../db/index.js';
+import type { GatewayAuthorizationPolicy, GatewayPrincipal } from '../modules/xmpp-agent-gateway/policy.js';
+import { closeSchemaWorkers } from '../modules/xmpp-agent-gateway/schema.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 import { createXmppAgentIqHandler } from './xmpp-agent-iq.js';
 
-const componentJid = 'gateway.example.org';
-const agentJid = `alpha@${componentJid}`;
-
-function element(name: string, attrs: Record<string, string> = {}, ...children: Array<Element | string>): Element {
-  const value = {
-    name,
-    attrs,
-    children,
-    getChild(childName: string, xmlns?: string) {
-      return children.find(
-        (child): child is Element =>
-          typeof child !== 'string' && child.name === childName && (!xmlns || child.attrs.xmlns === xmlns),
-      );
-    },
-    getChildren(childName: string) {
-      return children.filter((child): child is Element => typeof child !== 'string' && child.name === childName);
-    },
-    getChildText(childName: string) {
-      return this.getChild(childName)?.getText();
-    },
-    getText() {
-      return children.filter((child): child is string => typeof child === 'string').join('');
-    },
-    is(childName: string) {
-      return name === childName;
-    },
-  };
-  return value as Element;
-}
-
-function request(from: string, type: 'get' | 'set', payload: Element): Element {
-  return element('iq', { from, to: componentJid, type, id: `iq-${Date.now()}` }, payload);
-}
-
-function itemJids(result: Element | null, namespace: string): string[] {
-  return (
-    result
-      ?.getChild('query', namespace)
-      ?.getChildren('item')
-      .map((item: Element) => String(item.attrs.jid)) ?? []
-  );
-}
-
-describe('XMPP agent IQ tenant visibility', () => {
-  beforeEach(() => {
-    initTestDb();
-    runMigrations(getDb());
-  });
-
-  afterEach(() => closeDb());
-
-  it('applies the same tenant policy to custom directory, node-less directory, and search', () => {
-    const store = new XmppAgentGatewayStore();
-    store.registerManifest(
-      {
-        specVersion: DEFAULT_PROTOCOL_NAMESPACES.api,
-        agent: { jid: agentJid, name: 'alpha', title: 'Alpha', version: '1.0.0' },
-        capabilities: {},
-        operations: [],
+const componentJid = 'gateway.agents.test';
+const manifest: AgentApiManifest = {
+  manifestSpecVersion: '0',
+  agent: { jid: 'weather@agents.test', name: 'weather', version: '1.0.0' },
+  tools: [
+    {
+      name: 'forecast/current',
+      inputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: { city: { type: 'string' } },
+        required: ['city'],
+        additionalProperties: false,
       },
-      'integration-tenant',
-    );
-    const handle = createXmppAgentIqHandler({
-      componentJid,
-      tenantForSender: (sender) => (sender.startsWith('peer@') ? 'integration-tenant' : 'default'),
-      store,
-    });
+      [AGENT_API_NS]: {},
+    },
+  ],
+};
 
-    const visibleDirectory = handle(
-      request(
-        'peer@example.org/desktop',
-        'get',
-        element('query', { xmlns: DISCO_ITEMS_NS, node: DEFAULT_PROTOCOL_NAMESPACES.directory }),
+const local = (jid: string): GatewayPrincipal => ({
+  bareJid: jid.split('/')[0]!,
+  fullJid: jid,
+  tenantId: 'tenant-a',
+  locality: 'local',
+  known: true,
+});
+
+const policy: GatewayAuthorizationPolicy = {
+  principal: local,
+  maySee: (principal, tenantId) => principal.known && principal.tenantId === tenantId,
+  mayInvoke: (principal, tenantId) => principal.known && principal.tenantId === tenantId,
+  maySelfRegister: (principal, jid) => principal.locality === 'local' && principal.bareJid === jid,
+  mayAdmin: (principal) => principal.bareJid === 'owner@agents.test',
+  mayRunTool: () => true,
+};
+
+beforeEach(() => runMigrations(initTestDb()));
+afterEach(() => closeDb());
+afterAll(async () => closeSchemaWorkers());
+
+describe('ProtoXEP XMPP agent IQ handler', () => {
+  it('self-registers immutably and requires explicit administrative activation', async () => {
+    const store = new XmppAgentGatewayStore();
+    const handle = createXmppAgentIqHandler({ componentJid, policy, store });
+    const registration = xml(
+      'iq',
+      { type: 'set', id: 'register-1', from: `${manifest.agent.jid}/worker`, to: componentJid },
+      xml(
+        'register',
+        { xmlns: 'urn:xmpp:agent-api:0' },
+        xml('manifest', { 'media-type': JSON_MEDIA_TYPE }, JSON.stringify(manifest)),
       ),
     );
-    expect(itemJids(visibleDirectory, DISCO_ITEMS_NS)).toEqual([agentJid]);
+    const registered = await handle(registration);
+    expect(registered?.getChild('registered', 'urn:xmpp:agent-api:0')).toBeDefined();
+    expect(store.getAgent(manifest.agent.jid)).toBeNull();
 
-    const hiddenDirectory = handle(
-      request('john@example.org/desktop', 'get', element('query', { xmlns: DISCO_ITEMS_NS })),
+    const inactive = store.getAgent(manifest.agent.jid, manifest.agent.version, true)!;
+    const activation = xml(
+      'iq',
+      { type: 'set', id: 'activate-1', from: 'owner@agents.test/console', to: componentJid },
+      xml(
+        'activate',
+        { xmlns: 'urn:xmpp:agent-api:0', jid: manifest.agent.jid, version: manifest.agent.version },
+        buildHash(inactive.manifestHash),
+      ),
     );
-    expect(itemJids(hiddenDirectory, DISCO_ITEMS_NS)).toEqual([]);
+    const activated = await handle(activation);
+    expect(activated?.getChild('active', 'urn:xmpp:agent-api:0')).toBeDefined();
+    expect(store.getAgent(manifest.agent.jid)?.active).toBe(true);
+  });
 
-    const hiddenSearch = handle(
-      request('john@example.org/desktop', 'set', element('query', { xmlns: SEARCH_NS }, element('nick', {}, 'alpha'))),
-    );
-    expect(itemJids(hiddenSearch, SEARCH_NS)).toEqual([]);
+  it('discovers and invokes an active endpoint with exact ProtoXEP namespaces', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const handle = createXmppAgentIqHandler({ componentJid, policy, store });
 
-    const visibleSearch = handle(
-      request('peer@example.org/desktop', 'set', element('query', { xmlns: SEARCH_NS }, element('nick', {}, 'alpha'))),
+    const directory = await handle(
+      xml(
+        'iq',
+        { type: 'get', id: 'directory-1', from: 'caller@agents.test/device', to: componentJid },
+        xml('query', { xmlns: 'http://jabber.org/protocol/disco#items', node: 'urn:xmpp:agent-directory:0' }),
+      ),
     );
-    expect(itemJids(visibleSearch, SEARCH_NS)).toEqual([agentJid]);
+    expect(directory?.getChild('query', 'http://jabber.org/protocol/disco#items')?.getChildren('item')).toHaveLength(1);
+
+    const schema = await handle(
+      xml(
+        'iq',
+        { type: 'get', id: 'schema-1', from: 'caller@agents.test/device', to: manifest.agent.jid },
+        xml(
+          'schema-request',
+          {
+            xmlns: AGENT_API_NS,
+            tool: 'forecast/current',
+            version: manifest.agent.version,
+            direction: 'input',
+          },
+          xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+        ),
+      ),
+    );
+    expect(schema?.getChild('schema', AGENT_API_NS)?.getChildText('json')).toContain('"city"');
+
+    const invocation = await handle(
+      xml(
+        'iq',
+        { type: 'set', id: 'invoke-1', from: 'caller@agents.test/device', to: manifest.agent.jid },
+        xml(
+          'invoke',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'request-id': 'request-abcdefghijklmnop',
+            tool: 'forecast/current',
+            'api-version': manifest.agent.version,
+          },
+          xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+          xml('arguments', { 'media-type': JSON_MEDIA_TYPE }, '{"city":"Riga"}'),
+        ),
+      ),
+    );
+    expect(invocation?.getChild('accepted', 'urn:xmpp:agent-task:0')).toMatchObject({
+      attrs: { revision: '0', 'request-id': 'request-abcdefghijklmnop' },
+    });
+    expect(store.dueDispatches()).toHaveLength(1);
+  });
+
+  it('maps semantic gateway failures without inspecting error messages', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const handle = createXmppAgentIqHandler({ componentJid, policy, store });
+    const invoke = (tool: string, argumentsJson: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'set', id: `invoke-${tool}`, from: 'caller@agents.test/device', to: manifest.agent.jid },
+          xml(
+            'invoke',
+            {
+              xmlns: 'urn:xmpp:agent-task:0',
+              'request-id': 'request-abcdefghijklmnop',
+              tool,
+              'api-version': manifest.agent.version,
+            },
+            xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+            xml('arguments', { 'media-type': JSON_MEDIA_TYPE }, argumentsJson),
+          ),
+        ),
+      );
+
+    const invalid = await invoke('forecast/current', '{}');
+    expect(invalid?.getChild('error')?.getChild('not-acceptable', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+
+    const hidden = await invoke('missing-tool', '{"city":"Riga"}');
+    expect(hidden?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+  });
+
+  it('makes unknown and unauthorized endpoint lookups observationally equivalent', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-b');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const handle = createXmppAgentIqHandler({ componentJid, policy, store });
+    const lookup = (to: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'get', id: `lookup-${to}`, from: 'caller@agents.test/device', to },
+          xml('query', { xmlns: 'http://jabber.org/protocol/disco#info' }),
+        ),
+      );
+    const [unauthorized, unknown] = await Promise.all([lookup(manifest.agent.jid), lookup('missing@agents.test')]);
+    const condition = (response: Awaited<ReturnType<typeof lookup>>) =>
+      response?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas');
+    expect(condition(unauthorized)).toBeDefined();
+    expect(condition(unknown)).toBeDefined();
+    expect(unauthorized?.getChildText('text')).toBe(unknown?.getChildText('text'));
   });
 });

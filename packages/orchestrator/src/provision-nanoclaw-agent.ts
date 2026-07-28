@@ -1,8 +1,12 @@
-import { DEFAULT_PROTOCOL_NAMESPACES, type AgentApiManifest, type AgentXmppNamespaces } from '@agent-xmpp/protocol';
+import { type AgentApiManifest, type AgentXmppNamespaces } from '@agent-xmpp/protocol';
 import { provisionAgentIdentity } from './provision-identity.js';
 import { OpenfireClient, loadOpenfireConfigFromEnv, usernameFromJid } from './openfire-client.js';
 import type { OpenfireClientConfig } from './openfire-client.js';
 import type { McpServerSpec, XmppAgentHost } from './nanoclaw-host.js';
+
+function omitUndefined<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
+}
 
 export interface ProvisionNanoclawAgentRequest {
   name: string;
@@ -65,16 +69,11 @@ export async function provisionNanoclawAgent(
 
   try {
     const supplied = request.agentApiManifest;
-    const manifest: AgentApiManifest = {
-      specVersion: options.protocolNamespaces?.api ?? DEFAULT_PROTOCOL_NAMESPACES.api,
-      capabilities: supplied?.capabilities ?? {
-        tools: { listChanged: true },
-        progress: true,
-        cancellation: true,
-        inputRequired: true,
-        structuredOutput: true,
-      },
-      operations: supplied?.operations ?? [
+    const manifest = omitUndefined({
+      manifestSpecVersion: '0',
+      implementation: supplied?.implementation,
+      mcpProtocolVersion: supplied?.mcpProtocolVersion,
+      tools: supplied?.tools ?? [
         {
           name: 'conversation.respond',
           description: 'Ask this agent to handle a conversational request.',
@@ -92,7 +91,7 @@ export async function provisionNanoclawAgent(
           },
         },
       ],
-      agent: {
+      agent: omitUndefined({
         jid: identity.jid,
         name: supplied?.agent?.name ?? request.agentId,
         title: supplied?.agent?.title ?? request.displayName,
@@ -100,8 +99,8 @@ export async function provisionNanoclawAgent(
         version: supplied?.agent?.version ?? '1.0.0',
         vendor: supplied?.agent?.vendor,
         homepage: supplied?.agent?.homepage,
-      },
-    };
+      }),
+    }) as AgentApiManifest;
     const result = await options.host.provisionAgent({
       ...request,
       jid: identity.jid,

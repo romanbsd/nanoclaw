@@ -11,36 +11,33 @@ import {
   initTestDb,
   runMigrations,
 } from '../../db/index.js';
-import { getOrchestratorAgentByGroupId } from './orchestrator-store.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from './identity.js';
 import { NanoclawXmppAgentHost } from './orchestrator-host.js';
+import { getOrchestratorAgentByGroupId } from './orchestrator-store.js';
+import { XmppAgentGatewayStore } from './store.js';
 
 function manifest(jid: string) {
   return {
-    specVersion: 'urn:solstice:agent-api:1' as const,
-    capabilities: {},
-    operations: [
+    manifestSpecVersion: '0' as const,
+    agent: { jid, name: 'agent', title: 'Agent', version: '1.0.0' },
+    tools: [
       {
         name: 'conversation.respond',
         description: 'Respond.',
-        inputSchema: { type: 'object', properties: {} },
+        inputSchema: { type: 'object' as const, properties: {} },
+        'urn:xmpp:agent-api:0': {},
       },
     ],
-    agent: { jid, name: 'agent', title: 'Agent', version: '1.0.0' },
   };
 }
 
-describe('NanoclawXmppAgentHost', () => {
+describe('NanoclawXmppAgentHost ProtoXEP provisioning', () => {
   const host = new NanoclawXmppAgentHost();
 
-  beforeEach(() => {
-    initTestDb();
-    runMigrations(getDb());
-  });
-
+  beforeEach(() => runMigrations(initTestDb()));
   afterEach(() => closeDb());
 
-  it('owns NanoClaw provisioning, reads, and cleanup behind one boundary', async () => {
+  it('registers and explicitly activates the injected local JID', async () => {
     const result = await host.provisionAgent({
       name: 'Test Agent',
       agentId: 'test-agent',
@@ -51,22 +48,23 @@ describe('NanoclawXmppAgentHost', () => {
       model: 'mock',
       mockScenario: 'accountant',
       spawnEnv: { MOCK_ACCOUNTANT_JID: 'other@example.org' },
-      agentApiManifest: manifest('test-agent@example.org'),
+      agentApiManifest: manifest('untrusted@example.net'),
     });
 
-    const group = getAgentGroup(result.agentGroupId);
-    expect(group?.name).toBe('Test Agent');
-    expect(getXmppAgentIdentity(group!.id)?.jid).toBe('test-agent@example.org');
+    const group = getAgentGroup(result.agentGroupId)!;
+    expect(group.name).toBe('Test Agent');
+    expect(getXmppAgentIdentity(group.id)?.jid).toBe('test-agent@example.org');
     expect(getAgentGroupByXmppJid('test-agent@example.org')?.id).toBe(result.agentGroupId);
     expect(getContainerConfig(result.agentGroupId)?.provider).toBe('mock');
-
-    const messagingGroup = getMessagingGroupByPlatform('xmpp', 'test-agent@example.org', 'xmpp');
-    expect(messagingGroup?.id).toBe(result.messagingGroupId);
     expect(getMessagingGroupAgentByPair(result.messagingGroupId, result.agentGroupId)).toBeDefined();
     expect(getOrchestratorAgentByGroupId(result.agentGroupId)?.mock_scenario).toBe('accountant');
     expect(host.getAgent(result.orchestratorId)?.spawnEnv).toMatchObject({
       XMPP_AGENT_JID: 'test-agent@example.org',
       MOCK_ACCOUNTANT_JID: 'other@example.org',
+    });
+    expect(new XmppAgentGatewayStore().getAgent('test-agent@example.org')).toMatchObject({
+      active: true,
+      manifest: { agent: { jid: 'test-agent@example.org' } },
     });
 
     await host.deleteAgent(result.orchestratorId);
@@ -85,16 +83,19 @@ describe('NanoclawXmppAgentHost', () => {
         provider: 'mock',
         agentApiManifest: {
           ...manifest('fail-agent@example.org'),
-          operations: [
+          tools: [
             {
               name: 'broken',
-              description: 'Invalid non-object input root.',
-              inputSchema: { type: 'string' },
+              inputSchema: {
+                type: 'object',
+                properties: { value: { $ref: 'https://attacker.invalid/schema' } },
+              },
+              'urn:xmpp:agent-api:0': {},
             },
           ],
         },
       }),
-    ).rejects.toThrow('inputSchema must have an object root');
+    ).rejects.toThrow('forbidden external');
 
     expect(getAgentGroupByFolder('fail-agent')).toBeUndefined();
     expect(getAgentGroupByXmppJid('fail-agent@example.org')).toBeUndefined();

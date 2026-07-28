@@ -1,58 +1,60 @@
-import { randomUUID } from 'crypto';
+import { randomBytes } from 'node:crypto';
 
 import {
-  DEFAULT_PROTOCOL_NAMESPACES,
+  AGENT_ENDPOINT_NS,
+  AGENT_TASK_NS,
+  AGENT_TOOLS_NS,
   terminalTaskStates,
   type AgentApiManifest,
+  type AgentTaskError,
   type AgentTaskEvent,
+  type AgentTaskEventType,
   type AgentTaskRecord,
   type AgentTaskState,
-  type AgentXmppNamespaces,
+  type McpToolResult,
+  type PendingTaskInput,
   type RegisteredAgent,
-  type RegisteredOperation,
   type VirtualMcpEndpoint,
 } from '@agent-xmpp/protocol';
 
 import { getDb } from '../../db/connection.js';
-import { digestJson, validateManifest } from './schema.js';
+import { GatewayError } from './errors.js';
+import { canonicalJson, digestJson, registeredTools, validateManifest } from './schema.js';
 
-interface ApiRow {
+interface ManifestRow {
   jid: string;
   version: string;
   tenant_id: string;
-  manifest_json: string;
-  manifest_digest: string;
-  availability: RegisteredAgent['availability'];
+  active_version: string | null;
+  canonical_json: string;
+  manifest_hash: string;
   registered_at: string;
+  removed_at: string | null;
 }
 
 interface TaskRow {
   task_id: string;
-  root_task_id: string;
-  parent_task_id: string | null;
+  remote_task_id: string | null;
+  request_id: string;
   caller_jid: string;
-  caller_session_id: string | null;
+  notification_jid: string;
   target_jid: string;
   tenant_id: string;
-  workspace_id: string | null;
-  endpoint_id: string;
-  operation: string;
+  tool_name: string;
   api_version: string;
-  input_schema_digest: string;
-  output_schema_digest: string | null;
+  manifest_hash: string;
   arguments_json: string;
+  request_fingerprint: string;
   state: AgentTaskState;
-  attempt: number;
-  idempotency_key: string | null;
-  correlation_id: string;
-  deadline: string | null;
+  revision: number;
+  caller_session_id: string | null;
   result_json: string | null;
   error_json: string | null;
   summary: string | null;
+  deadline: string | null;
+  retain_until: string;
   created_at: string;
-  accepted_at: string | null;
-  started_at: string | null;
-  completed_at: string | null;
+  updated_at: string;
 }
 
 export interface AgentTaskDelivery {
@@ -63,154 +65,645 @@ export interface AgentTaskDelivery {
   deliveredAt?: string;
 }
 
-export class XmppAgentGatewayStore {
-  constructor(private readonly namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES) {}
+export interface AgentTaskWaiter {
+  requestId: string;
+  agentGroupId: string;
+  sessionId: string;
+}
 
+export interface TaskAdmission {
+  callerJid: string;
+  notificationJid: string;
+  targetJid: string;
+  tenantId: string;
+  requestId: string;
+  fingerprint: string;
+  tool: string;
+  apiVersion: string;
+  manifestHash: string;
+  arguments: unknown;
+  callerSessionId?: string;
+  deadline?: string;
+  retainUntil: string;
+  dispatch: { kind: string; payload: Record<string, unknown> };
+}
+
+export interface AdmissionResult {
+  task: AgentTaskRecord;
+  replay: boolean;
+}
+
+export interface DispatchRow {
+  dispatchId: string;
+  taskId: string;
+  stableMessageId: string;
+  kind: TaskMailboxEventName;
+  payload: Record<string, unknown>;
+  attempts: number;
+}
+
+export type TaskMailboxEventName = 'task_invoke' | 'task_cancel' | 'task_input';
+
+export interface TaskTransition {
+  taskId: string;
+  expectedRevision: number;
+  eventId: string;
+  type: AgentTaskEventType;
+  state?: AgentTaskState;
+  payload: Record<string, unknown>;
+  result?: McpToolResult;
+  error?: AgentTaskError;
+  summary?: string;
+  pendingInput?: PendingTaskInput | null;
+}
+
+export interface RemoteTaskSnapshot {
+  state: AgentTaskState;
+  revision: number;
+  updatedAt: string;
+  retainUntil: string;
+  pendingInput?: PendingTaskInput;
+  result?: McpToolResult;
+  error?: AgentTaskError;
+  summary?: string;
+}
+
+export interface RegistrationVersion {
+  version: string;
+  manifestHash: string;
+  active: boolean;
+  removed: boolean;
+  removable: boolean;
+}
+
+const TRANSITIONS: Readonly<Record<AgentTaskState, ReadonlySet<AgentTaskState>>> = {
+  accepted: new Set(['running', 'input_required', 'cancelling', 'cancelled', 'failed', 'completed']),
+  running: new Set(['input_required', 'cancelling', 'cancelled', 'failed', 'completed']),
+  input_required: new Set(['running', 'cancelling', 'cancelled', 'failed', 'completed']),
+  cancelling: new Set(['cancelled', 'failed', 'completed']),
+  cancelled: new Set(),
+  failed: new Set(),
+  completed: new Set(),
+};
+
+export class XmppAgentGatewayStore {
   registerManifest(value: unknown, tenantId: string): RegisteredAgent {
-    const manifest = validateManifest(value, this.namespaces.api);
-    const registeredAt = new Date().toISOString();
-    const manifestDigest = digestJson(manifest);
-    getDb()
-      .prepare(
-        `INSERT INTO xmpp_agent_apis
-          (jid, version, tenant_id, manifest_json, manifest_digest, availability, registered_at)
-         VALUES (?, ?, ?, ?, ?, 'dormant', ?)
-         ON CONFLICT(jid, version) DO UPDATE SET
-           tenant_id = excluded.tenant_id,
-           manifest_json = excluded.manifest_json,
-           manifest_digest = excluded.manifest_digest,
-           registered_at = excluded.registered_at`,
-      )
-      .run(
-        manifest.agent.jid,
-        manifest.agent.version,
-        tenantId,
-        JSON.stringify(manifest),
-        manifestDigest,
-        registeredAt,
-      );
-    return this.toRegisteredAgent({
-      jid: manifest.agent.jid,
-      version: manifest.agent.version,
-      tenant_id: tenantId,
-      manifest_json: JSON.stringify(manifest),
-      manifest_digest: manifestDigest,
-      availability: 'dormant',
-      registered_at: registeredAt,
-    });
+    const manifest = validateManifest(value);
+    const canonicalManifest = canonicalJson(manifest);
+    const manifestHash = digestJson(manifest);
+    const now = new Date().toISOString();
+    const db = getDb();
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO xmpp_agent_endpoints (jid, tenant_id, active_version, created_at, updated_at)
+         VALUES (?, ?, NULL, ?, ?)
+         ON CONFLICT(jid) DO NOTHING`,
+      ).run(manifest.agent.jid, tenantId, now, now);
+      const endpoint = db
+        .prepare('SELECT tenant_id FROM xmpp_agent_endpoints WHERE jid = ?')
+        .get(manifest.agent.jid) as { tenant_id: string } | undefined;
+      if (!endpoint || endpoint.tenant_id !== tenantId) {
+        throw new GatewayError('conflict', 'endpoint tenant conflict');
+      }
+      const existing = db
+        .prepare('SELECT manifest_hash FROM xmpp_agent_manifests WHERE jid = ? AND version = ?')
+        .get(manifest.agent.jid, manifest.agent.version) as { manifest_hash: string } | undefined;
+      if (existing) {
+        if (existing.manifest_hash !== manifestHash) {
+          throw new GatewayError('conflict', 'manifest version conflict');
+        }
+        db.prepare(
+          'UPDATE xmpp_agent_manifests SET removed_at = NULL WHERE jid = ? AND version = ? AND manifest_hash = ?',
+        ).run(manifest.agent.jid, manifest.agent.version, manifestHash);
+        return;
+      }
+      db.prepare(
+        `INSERT INTO xmpp_agent_manifests
+           (jid, version, canonical_json, manifest_hash, registered_at, removed_at)
+         VALUES (?, ?, ?, ?, ?, NULL)`,
+      ).run(manifest.agent.jid, manifest.agent.version, canonicalManifest, manifestHash, now);
+    })();
+    return this.getAgent(manifest.agent.jid, manifest.agent.version, true)!;
   }
 
-  getAgent(jid: string, version?: string): RegisteredAgent | null {
+  activateManifest(jid: string, version: string, hash: string): RegisteredAgent {
+    const db = getDb();
+    const changed = db
+      .prepare(
+        `UPDATE xmpp_agent_endpoints SET active_version = ?, updated_at = ?
+         WHERE jid = ? AND EXISTS (
+           SELECT 1 FROM xmpp_agent_manifests
+           WHERE jid = ? AND version = ? AND manifest_hash = ? AND removed_at IS NULL
+         )`,
+      )
+      .run(version, new Date().toISOString(), jid, jid, version, hash);
+    if (changed.changes !== 1) throw new GatewayError('conflict', 'manifest not found or hash conflict');
+    return this.getAgent(jid)!;
+  }
+
+  deactivateEndpoint(jid: string): void {
+    const changed = getDb()
+      .prepare('UPDATE xmpp_agent_endpoints SET active_version = NULL, updated_at = ? WHERE jid = ?')
+      .run(new Date().toISOString(), jid);
+    if (changed.changes !== 1) throw new GatewayError('not-found', 'endpoint not found');
+  }
+
+  registrationStatus(jid: string): { jid: string; activeVersion?: string; versions: RegistrationVersion[] } | null {
+    const db = getDb();
+    const endpoint = db.prepare('SELECT active_version FROM xmpp_agent_endpoints WHERE jid = ?').get(jid) as
+      | { active_version: string | null }
+      | undefined;
+    if (!endpoint) return null;
+    const now = new Date().toISOString();
+    const rows = db
+      .prepare(
+        `SELECT m.version, m.manifest_hash, m.removed_at,
+           EXISTS (
+             SELECT 1 FROM xmpp_agent_tasks t
+             WHERE t.target_jid = m.jid AND t.api_version = m.version
+               AND datetime(t.retain_until) > datetime(?)
+           ) AS retained
+         FROM xmpp_agent_manifests m WHERE m.jid = ? ORDER BY m.registered_at, m.version`,
+      )
+      .all(now, jid) as Array<{
+      version: string;
+      manifest_hash: string;
+      removed_at: string | null;
+      retained: number;
+    }>;
+    return {
+      jid,
+      activeVersion: endpoint.active_version ?? undefined,
+      versions: rows.map((row) => ({
+        version: row.version,
+        manifestHash: row.manifest_hash,
+        active: endpoint.active_version === row.version,
+        removed: row.removed_at !== null,
+        removable: endpoint.active_version !== row.version && row.retained === 0 && row.removed_at === null,
+      })),
+    };
+  }
+
+  removeVersion(jid: string, version: string): void {
+    const db = getDb();
+    db.transaction(() => {
+      const endpoint = db.prepare('SELECT active_version FROM xmpp_agent_endpoints WHERE jid = ?').get(jid) as
+        | { active_version: string | null }
+        | undefined;
+      if (!endpoint) throw new GatewayError('not-found', 'endpoint not found');
+      if (endpoint.active_version === version) {
+        throw new GatewayError('conflict', 'active manifest cannot be removed');
+      }
+      const retained = db
+        .prepare(
+          `SELECT 1 FROM xmpp_agent_tasks
+           WHERE target_jid = ? AND api_version = ? AND datetime(retain_until) > datetime(?) LIMIT 1`,
+        )
+        .get(jid, version, new Date().toISOString());
+      if (retained) throw new GatewayError('conflict', 'manifest is retained by a task');
+      const changed = db
+        .prepare('UPDATE xmpp_agent_manifests SET removed_at = ? WHERE jid = ? AND version = ? AND removed_at IS NULL')
+        .run(new Date().toISOString(), jid, version);
+      if (changed.changes !== 1) throw new GatewayError('not-found', 'manifest not found');
+    })();
+  }
+
+  removeEndpoint(jid: string): void {
+    const db = getDb();
+    db.transaction(() => {
+      const status = this.registrationStatus(jid);
+      if (!status) throw new GatewayError('not-found', 'endpoint not found');
+      if (status.versions.some((version) => !version.removed && !version.removable && !version.active)) {
+        throw new GatewayError('conflict', 'manifest is retained by a task');
+      }
+      const retainedActive = status.versions.some((version) => version.active && !version.removable);
+      if (retainedActive) {
+        const row = db
+          .prepare(
+            `SELECT 1 FROM xmpp_agent_tasks
+             WHERE target_jid = ? AND api_version = ?
+               AND datetime(retain_until) > datetime(?) LIMIT 1`,
+          )
+          .get(jid, status.activeVersion, new Date().toISOString());
+        if (row) throw new GatewayError('conflict', 'manifest is retained by a task');
+      }
+      const now = new Date().toISOString();
+      db.prepare('UPDATE xmpp_agent_endpoints SET active_version = NULL, updated_at = ? WHERE jid = ?').run(now, jid);
+      db.prepare('UPDATE xmpp_agent_manifests SET removed_at = COALESCE(removed_at, ?) WHERE jid = ?').run(now, jid);
+    })();
+  }
+
+  getAgent(jid: string, version?: string, includeInactive = false): RegisteredAgent | null {
     const row = version
-      ? (getDb().prepare('SELECT * FROM xmpp_agent_apis WHERE jid = ? AND version = ?').get(jid, version) as
-          | ApiRow
-          | undefined)
-      : (getDb().prepare('SELECT * FROM xmpp_agent_apis WHERE jid = ? ORDER BY registered_at DESC LIMIT 1').get(jid) as
-          | ApiRow
-          | undefined);
-    return row ? this.toRegisteredAgent(row) : null;
+      ? (getDb()
+          .prepare(
+            `SELECT m.*, e.tenant_id, e.active_version
+             FROM xmpp_agent_manifests m JOIN xmpp_agent_endpoints e ON e.jid = m.jid
+             WHERE m.jid = ? AND m.version = ? AND m.removed_at IS NULL`,
+          )
+          .get(jid, version) as ManifestRow | undefined)
+      : (getDb()
+          .prepare(
+            `SELECT m.*, e.tenant_id, e.active_version
+             FROM xmpp_agent_endpoints e JOIN xmpp_agent_manifests m
+               ON m.jid = e.jid AND m.version = e.active_version
+             WHERE e.jid = ? AND m.removed_at IS NULL`,
+          )
+          .get(jid) as ManifestRow | undefined);
+    if (!row || (!includeInactive && version !== undefined && row.active_version !== version)) return null;
+    return fromManifestRow(row);
   }
 
   listAgents(tenantId: string): RegisteredAgent[] {
     const rows = getDb()
       .prepare(
-        `SELECT a.* FROM xmpp_agent_apis a
-         WHERE a.tenant_id = ? AND NOT EXISTS (
-           SELECT 1 FROM xmpp_agent_apis b
-           WHERE b.jid = a.jid AND (
-             b.registered_at > a.registered_at OR
-             (b.registered_at = a.registered_at AND b.rowid > a.rowid)
-           )
-         ) ORDER BY a.jid`,
+        `SELECT m.*, e.tenant_id, e.active_version
+         FROM xmpp_agent_endpoints e JOIN xmpp_agent_manifests m
+           ON m.jid = e.jid AND m.version = e.active_version
+         WHERE e.tenant_id = ? AND m.removed_at IS NULL ORDER BY e.jid`,
       )
-      .all(tenantId) as ApiRow[];
-    return rows.map((row) => this.toRegisteredAgent(row));
+      .all(tenantId) as ManifestRow[];
+    return rows.map(fromManifestRow);
   }
 
   discover(tenantId: string, query: string, limit = 10): VirtualMcpEndpoint[] {
-    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const normalized = query.trim().toLocaleLowerCase();
     return this.listAgents(tenantId)
-      .map((agent) => ({ agent, score: searchScore(agent, words) }))
-      .filter(({ score }) => words.length === 0 || score > 0)
-      .sort((a, b) => b.score - a.score || a.agent.manifest.agent.jid.localeCompare(b.agent.manifest.agent.jid))
-      .slice(0, Math.max(1, Math.min(limit, 50)))
-      .map(({ agent }) => endpointDescriptor(agent, this.namespaces));
+      .filter((agent) => {
+        if (!normalized) return true;
+        const identity = agent.manifest.agent;
+        return [identity.jid.split('@')[0], identity.name, identity.title ?? ''].some((value) =>
+          value.toLocaleLowerCase().includes(normalized),
+        );
+      })
+      .slice(0, Math.max(0, Math.min(limit, 100)))
+      .map(endpointDescriptor);
   }
 
-  createTask(task: AgentTaskRecord): AgentTaskRecord {
-    if (task.idempotencyKey) {
-      const existing = getDb()
+  admitTask(admission: TaskAdmission): AdmissionResult {
+    const db = getDb();
+    return db.transaction(() => {
+      const replay = db
         .prepare(
-          `SELECT * FROM xmpp_agent_tasks
-           WHERE caller_jid = ? AND endpoint_id = ? AND operation = ? AND api_version = ? AND idempotency_key = ?`,
+          `SELECT r.request_fingerprint, t.* FROM xmpp_agent_invocation_replays r
+           JOIN xmpp_agent_tasks t ON t.task_id = r.task_id
+           WHERE r.caller_jid = ? AND r.target_jid = ? AND r.request_id = ?`,
         )
-        .get(task.callerJid, task.endpointId, task.operation, task.apiVersion, task.idempotencyKey) as
-        | TaskRow
+        .get(admission.callerJid, admission.targetJid, admission.requestId) as
+        | (TaskRow & { request_fingerprint: string })
         | undefined;
-      if (existing) return fromTaskRow(existing);
-    }
-    getDb()
-      .prepare(
+      if (replay) {
+        if (replay.request_fingerprint !== admission.fingerprint) {
+          throw new GatewayError('conflict', 'request replay conflict');
+        }
+        return { task: fromTaskRow(replay), replay: true };
+      }
+      const now = new Date().toISOString();
+      const taskId = randomId('task');
+      db.prepare(
         `INSERT INTO xmpp_agent_tasks (
-          task_id, root_task_id, parent_task_id, caller_jid, caller_session_id, target_jid, tenant_id,
-          workspace_id, endpoint_id, operation, api_version, input_schema_digest, output_schema_digest,
-          arguments_json, state, attempt, idempotency_key, correlation_id, deadline, created_at, accepted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        task.taskId,
-        task.rootTaskId,
-        task.parentTaskId ?? null,
-        task.callerJid,
-        task.callerSessionId ?? null,
-        task.targetJid,
-        task.tenantId,
-        task.workspaceId ?? null,
-        task.endpointId,
-        task.operation,
-        task.apiVersion,
-        task.inputSchemaDigest,
-        task.outputSchemaDigest ?? null,
-        JSON.stringify(task.arguments),
-        task.state,
-        task.attempt,
-        task.idempotencyKey ?? null,
-        task.correlationId,
-        task.deadline ?? null,
-        task.createdAt,
-        task.acceptedAt ?? null,
+          task_id, request_id, caller_jid, notification_jid, target_jid, tenant_id,
+          tool_name, api_version, manifest_hash, arguments_json, request_fingerprint,
+          state, revision, caller_session_id, deadline, retain_until, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', 0, ?, ?, ?, ?, ?)`,
+      ).run(
+        taskId,
+        admission.requestId,
+        admission.callerJid,
+        admission.notificationJid,
+        admission.targetJid,
+        admission.tenantId,
+        admission.tool,
+        admission.apiVersion,
+        admission.manifestHash,
+        canonicalJson(admission.arguments),
+        admission.fingerprint,
+        admission.callerSessionId ?? null,
+        admission.deadline ?? null,
+        admission.retainUntil,
+        now,
+        now,
       );
-    return task;
+      db.prepare(
+        `INSERT INTO xmpp_agent_invocation_replays
+          (caller_jid, target_jid, request_id, request_fingerprint, task_id, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        admission.callerJid,
+        admission.targetJid,
+        admission.requestId,
+        admission.fingerprint,
+        taskId,
+        admission.retainUntil,
+      );
+      db.prepare(
+        `INSERT INTO xmpp_agent_dispatch_outbox
+          (dispatch_id, task_id, stable_message_id, kind, payload_json, next_attempt_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        randomId('dispatch'),
+        taskId,
+        `xmpp-task-${taskId}`,
+        admission.dispatch.kind,
+        canonicalJson(admission.dispatch.payload),
+        now,
+        now,
+      );
+      return { task: this.getTask(taskId)!, replay: false };
+    })();
   }
 
   getTask(taskId: string): AgentTaskRecord | null {
     const row = getDb().prepare('SELECT * FROM xmpp_agent_tasks WHERE task_id = ?').get(taskId) as TaskRow | undefined;
-    return row ? fromTaskRow(row) : null;
+    return row ? this.withPendingInput(fromTaskRow(row)) : null;
+  }
+
+  getTaskByWireId(taskId: string): AgentTaskRecord | null {
+    const row = getDb()
+      .prepare('SELECT * FROM xmpp_agent_tasks WHERE task_id = ? OR remote_task_id = ?')
+      .get(taskId, taskId) as TaskRow | undefined;
+    return row ? this.withPendingInput(fromTaskRow(row)) : null;
+  }
+
+  setRemoteTaskId(taskId: string, remoteTaskId: string, retainUntil: string): AgentTaskRecord {
+    const changed = getDb()
+      .prepare(
+        `UPDATE xmpp_agent_tasks SET remote_task_id = ?, retain_until = ?, updated_at = ?
+         WHERE task_id = ? AND (remote_task_id IS NULL OR remote_task_id = ?)`,
+      )
+      .run(remoteTaskId, retainUntil, new Date().toISOString(), taskId, remoteTaskId);
+    if (changed.changes !== 1) throw new GatewayError('conflict', 'remote task acceptance conflict');
+    return this.getTask(taskId)!;
+  }
+
+  getRemoteTaskId(taskId: string): string | null {
+    const row = getDb().prepare('SELECT remote_task_id FROM xmpp_agent_tasks WHERE task_id = ?').get(taskId) as
+      | { remote_task_id: string | null }
+      | undefined;
+    return row?.remote_task_id ?? null;
+  }
+
+  recoverRemoteSnapshot(taskId: string, expectedRevision: number, snapshot: RemoteTaskSnapshot): AgentTaskRecord {
+    const db = getDb();
+    return db.transaction(() => {
+      const current = this.getTask(taskId);
+      if (!current) throw new GatewayError('not-found', 'task not found');
+      if (current.revision !== expectedRevision) return current;
+      if (snapshot.revision < current.revision) return current;
+      if (snapshot.revision === current.revision) {
+        if (snapshot.state !== current.state) {
+          throw new GatewayError('conflict', 'conflicting task recovery snapshot');
+        }
+        return current;
+      }
+      if (terminalTaskStates.has(current.state)) {
+        throw new GatewayError('conflict', 'terminal task is immutable');
+      }
+      const changed = db
+        .prepare(
+          `UPDATE xmpp_agent_tasks SET state = ?, revision = ?, result_json = ?,
+             error_json = ?, summary = ?, retain_until = ?, updated_at = ?
+           WHERE task_id = ? AND revision = ?`,
+        )
+        .run(
+          snapshot.state,
+          snapshot.revision,
+          snapshot.result === undefined ? null : canonicalJson(snapshot.result),
+          snapshot.error === undefined ? null : canonicalJson(snapshot.error),
+          snapshot.summary ?? null,
+          snapshot.retainUntil,
+          snapshot.updatedAt,
+          taskId,
+          expectedRevision,
+        );
+      if (changed.changes !== 1) throw new GatewayError('conflict', 'stale task recovery snapshot');
+      db.prepare('DELETE FROM xmpp_agent_pending_inputs WHERE task_id = ?').run(taskId);
+      if (snapshot.pendingInput) {
+        this.insertPendingInput(taskId, snapshot.pendingInput);
+      }
+      return this.getTask(taskId)!;
+    })();
+  }
+
+  activeTaskCount(targetJid: string): number {
+    return (
+      getDb()
+        .prepare(
+          `SELECT COUNT(*) AS count FROM xmpp_agent_tasks
+           WHERE target_jid = ? AND state NOT IN ('cancelled','failed','completed')`,
+        )
+        .get(targetJid) as { count: number }
+    ).count;
+  }
+
+  commitTransition(transition: TaskTransition): AgentTaskRecord {
+    const db = getDb();
+    return db.transaction(() => {
+      const existing = db.prepare('SELECT * FROM xmpp_agent_task_events WHERE event_id = ?').get(transition.eventId) as
+        | { task_id: string; revision: number; type: string; state: AgentTaskState; canonical_payload: string }
+        | undefined;
+      const payload = canonicalJson(transition.payload);
+      const current = this.getTask(transition.taskId);
+      if (!current) throw new GatewayError('not-found', 'task not found');
+      const nextState = transition.state ?? current.state;
+      if (existing) {
+        if (
+          existing.task_id !== transition.taskId ||
+          existing.revision !== transition.expectedRevision + 1 ||
+          existing.type !== transition.type ||
+          existing.state !== nextState ||
+          existing.canonical_payload !== payload
+        ) {
+          throw new GatewayError('conflict', 'conflicting event replay');
+        }
+        return this.getTask(transition.taskId)!;
+      }
+      if (current.revision !== transition.expectedRevision) {
+        throw new GatewayError('conflict', 'stale task revision');
+      }
+      if (nextState !== current.state && !TRANSITIONS[current.state].has(nextState)) {
+        throw new GatewayError('conflict', `invalid task transition ${current.state} -> ${nextState}`);
+      }
+      if (terminalTaskStates.has(current.state)) {
+        throw new GatewayError('conflict', 'terminal task is immutable');
+      }
+      const revision = current.revision + 1;
+      const now = new Date().toISOString();
+      db.prepare(
+        `UPDATE xmpp_agent_tasks SET state = ?, revision = ?,
+           result_json = COALESCE(?, result_json), error_json = COALESCE(?, error_json),
+           summary = COALESCE(?, summary), updated_at = ? WHERE task_id = ? AND revision = ?`,
+      ).run(
+        nextState,
+        revision,
+        transition.result === undefined ? null : canonicalJson(transition.result),
+        transition.error === undefined ? null : canonicalJson(transition.error),
+        transition.summary ?? null,
+        now,
+        transition.taskId,
+        transition.expectedRevision,
+      );
+      db.prepare(
+        `INSERT INTO xmpp_agent_task_events
+          (task_id, revision, event_id, type, state, canonical_payload, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(transition.taskId, revision, transition.eventId, transition.type, nextState, payload, now);
+      if (transition.pendingInput === null || nextState !== 'input_required') {
+        db.prepare('DELETE FROM xmpp_agent_pending_inputs WHERE task_id = ?').run(transition.taskId);
+      } else if (transition.pendingInput) {
+        this.insertPendingInput(transition.taskId, transition.pendingInput);
+      }
+      return this.getTask(transition.taskId)!;
+    })();
+  }
+
+  listEvents(taskId: string, afterRevision = 0): AgentTaskEvent[] {
+    return (
+      getDb()
+        .prepare(
+          `SELECT task_id, revision, event_id, type, canonical_payload, created_at
+           FROM xmpp_agent_task_events WHERE task_id = ? AND revision > ? ORDER BY revision`,
+        )
+        .all(taskId, afterRevision) as Array<{
+        task_id: string;
+        revision: number;
+        event_id: string;
+        type: AgentTaskEventType;
+        canonical_payload: string;
+        created_at: string;
+      }>
+    ).map((row) => ({
+      taskId: row.task_id,
+      revision: row.revision,
+      eventId: row.event_id,
+      type: row.type,
+      payload: JSON.parse(row.canonical_payload) as Record<string, unknown>,
+      createdAt: row.created_at,
+    }));
+  }
+
+  dueDispatches(now = new Date().toISOString(), limit = 100): DispatchRow[] {
+    return (
+      getDb()
+        .prepare(
+          `SELECT dispatch_id, task_id, stable_message_id, kind, payload_json, attempts
+           FROM xmpp_agent_dispatch_outbox
+           WHERE delivered_at IS NULL AND datetime(next_attempt_at) <= datetime(?)
+           ORDER BY created_at LIMIT ?`,
+        )
+        .all(now, limit) as Array<{
+        dispatch_id: string;
+        task_id: string;
+        stable_message_id: string;
+        kind: TaskMailboxEventName;
+        payload_json: string;
+        attempts: number;
+      }>
+    ).map((row) => ({
+      dispatchId: row.dispatch_id,
+      taskId: row.task_id,
+      stableMessageId: row.stable_message_id,
+      kind: row.kind,
+      payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+      attempts: row.attempts,
+    }));
+  }
+
+  enqueueDispatch(
+    taskId: string,
+    kind: TaskMailboxEventName,
+    payload: Record<string, unknown>,
+    stableSuffix: string,
+  ): void {
+    const now = new Date().toISOString();
+    getDb()
+      .prepare(
+        `INSERT INTO xmpp_agent_dispatch_outbox
+          (dispatch_id, task_id, stable_message_id, kind, payload_json, next_attempt_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(stable_message_id) DO NOTHING`,
+      )
+      .run(randomId('dispatch'), taskId, `xmpp-task-${taskId}-${stableSuffix}`, kind, canonicalJson(payload), now, now);
+  }
+
+  acknowledgeDispatch(dispatchId: string): void {
+    getDb()
+      .prepare('UPDATE xmpp_agent_dispatch_outbox SET delivered_at = ? WHERE dispatch_id = ?')
+      .run(new Date().toISOString(), dispatchId);
+  }
+
+  retryDispatch(dispatchId: string, attempts: number, error: string): void {
+    const delayMs = Math.min(60_000, 1_000 * 2 ** Math.min(attempts, 6));
+    getDb()
+      .prepare(
+        `UPDATE xmpp_agent_dispatch_outbox SET attempts = ?, next_attempt_at = ?,
+           last_error = ? WHERE dispatch_id = ?`,
+      )
+      .run(attempts + 1, new Date(Date.now() + delayMs).toISOString(), error.slice(0, 1024), dispatchId);
+  }
+
+  issueHandle(
+    kind: 'agent' | 'task',
+    objectId: string,
+    agentGroupId: string,
+    sessionId: string,
+    expiresAt: string,
+  ): string {
+    const db = getDb();
+    const existing = db
+      .prepare(
+        `SELECT handle FROM xmpp_agent_handles
+         WHERE kind = ? AND object_id = ? AND agent_group_id = ? AND session_id = ?
+           AND datetime(expires_at) > datetime(?)`,
+      )
+      .get(kind, objectId, agentGroupId, sessionId, new Date().toISOString()) as { handle: string } | undefined;
+    if (existing) return existing.handle;
+    const handle = `${kind}:${randomBytes(16).toString('base64url')}`;
+    db.prepare(
+      `INSERT INTO xmpp_agent_handles
+        (handle, kind, object_id, agent_group_id, session_id, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(handle, kind, objectId, agentGroupId, sessionId, expiresAt, new Date().toISOString());
+    return handle;
+  }
+
+  resolveHandle(kind: 'agent' | 'task', handle: string, agentGroupId: string, sessionId: string): string | null {
+    const row = getDb()
+      .prepare(
+        `SELECT object_id FROM xmpp_agent_handles
+         WHERE handle = ? AND kind = ? AND agent_group_id = ? AND session_id = ?
+           AND datetime(expires_at) > datetime(?)`,
+      )
+      .get(handle, kind, agentGroupId, sessionId, new Date().toISOString()) as { object_id: string } | undefined;
+    return row?.object_id ?? null;
   }
 
   addTaskWaiter(taskId: string, requestId: string, agentGroupId: string, sessionId: string): void {
     getDb()
       .prepare(
         `INSERT OR IGNORE INTO xmpp_agent_task_waiters
-         (task_id, request_id, agent_group_id, session_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+         (task_id, request_id, agent_group_id, session_id, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
       )
       .run(taskId, requestId, agentGroupId, sessionId, new Date().toISOString());
   }
 
-  takeTaskWaiters(taskId: string): Array<{ requestId: string; agentGroupId: string; sessionId: string }> {
-    const db = getDb();
-    const rows = db
+  listTaskWaiters(taskId: string): AgentTaskWaiter[] {
+    const rows = getDb()
       .prepare(
-        `SELECT request_id, agent_group_id, session_id FROM xmpp_agent_task_waiters
-         WHERE task_id = ? ORDER BY created_at`,
+        `SELECT request_id, agent_group_id, session_id
+         FROM xmpp_agent_task_waiters WHERE task_id = ? ORDER BY created_at`,
       )
       .all(taskId) as Array<{ request_id: string; agent_group_id: string; session_id: string }>;
-    db.prepare('DELETE FROM xmpp_agent_task_waiters WHERE task_id = ?').run(taskId);
     return rows.map((row) => ({
       requestId: row.request_id,
       agentGroupId: row.agent_group_id,
       sessionId: row.session_id,
     }));
+  }
+
+  removeTaskWaiter(taskId: string, requestId: string): void {
+    getDb().prepare('DELETE FROM xmpp_agent_task_waiters WHERE task_id = ? AND request_id = ?').run(taskId, requestId);
   }
 
   setTaskDelivery(taskId: string, delivery: Omit<AgentTaskDelivery, 'deliveredAt'>): void {
@@ -219,11 +712,8 @@ export class XmppAgentGatewayStore {
         `INSERT INTO xmpp_agent_task_deliveries
            (task_id, channel_type, platform_id, thread_id, instance, delivered_at)
          VALUES (?, ?, ?, ?, ?, NULL)
-         ON CONFLICT(task_id) DO UPDATE SET
-           channel_type = excluded.channel_type,
-           platform_id = excluded.platform_id,
-           thread_id = excluded.thread_id,
-           instance = excluded.instance`,
+         ON CONFLICT(task_id) DO UPDATE SET channel_type=excluded.channel_type,
+           platform_id=excluded.platform_id, thread_id=excluded.thread_id, instance=excluded.instance`,
       )
       .run(taskId, delivery.channelType, delivery.platformId, delivery.threadId, delivery.instance);
   }
@@ -232,8 +722,7 @@ export class XmppAgentGatewayStore {
     const row = getDb()
       .prepare(
         `SELECT channel_type, platform_id, thread_id, instance, delivered_at
-           FROM xmpp_agent_task_deliveries
-          WHERE task_id = ?`,
+         FROM xmpp_agent_task_deliveries WHERE task_id = ?`,
       )
       .get(taskId) as
       | {
@@ -244,14 +733,15 @@ export class XmppAgentGatewayStore {
           delivered_at: string | null;
         }
       | undefined;
-    if (!row) return undefined;
-    return {
-      channelType: row.channel_type,
-      platformId: row.platform_id,
-      threadId: row.thread_id,
-      instance: row.instance,
-      deliveredAt: row.delivered_at ?? undefined,
-    };
+    return row
+      ? {
+          channelType: row.channel_type,
+          platformId: row.platform_id,
+          threadId: row.thread_id,
+          instance: row.instance,
+          deliveredAt: row.delivered_at ?? undefined,
+        }
+      : undefined;
   }
 
   markTaskDelivered(taskId: string): void {
@@ -260,162 +750,183 @@ export class XmppAgentGatewayStore {
       .run(new Date().toISOString(), taskId);
   }
 
-  transition(taskId: string, state: AgentTaskState, patch: Partial<AgentTaskRecord> = {}): AgentTaskRecord {
-    const current = this.getTask(taskId);
-    if (!current) throw new Error(`unknown task: ${taskId}`);
-    if (terminalTaskStates.has(current.state)) {
-      if (current.state === state) return current;
-      throw new Error(`task ${taskId} is terminal (${current.state})`);
-    }
-    const completedAt = terminalTaskStates.has(state) ? new Date().toISOString() : patch.completedAt;
-    getDb()
-      .prepare(
-        `UPDATE xmpp_agent_tasks SET state = ?, result_json = ?, error_json = ?, summary = ?,
-          started_at = COALESCE(?, started_at), completed_at = COALESCE(?, completed_at)
-         WHERE task_id = ?`,
-      )
-      .run(
-        state,
-        patch.result === undefined ? null : JSON.stringify(patch.result),
-        patch.error === undefined ? null : JSON.stringify(patch.error),
-        patch.summary ?? null,
-        patch.startedAt ?? null,
-        completedAt ?? null,
-        taskId,
-      );
-    return this.getTask(taskId)!;
-  }
-
-  /** Persist a lifecycle event and its resulting task state atomically. */
-  applyEvent(event: AgentTaskEvent, state?: AgentTaskState, patch: Partial<AgentTaskRecord> = {}): AgentTaskRecord {
+  sweep(now = new Date().toISOString()): {
+    expiredTasks: number;
+    expiredInputs: number;
+    retainedTasks: number;
+    deletedRows: number;
+  } {
     const db = getDb();
     return db.transaction(() => {
-      this.appendEvent(event);
-      if (state) return this.transition(event.taskId, state, patch);
-      const task = this.getTask(event.taskId);
-      if (!task) throw new Error(`unknown task: ${event.taskId}`);
-      return task;
+      const expired = db
+        .prepare(
+          `SELECT task_id, revision FROM xmpp_agent_tasks
+           WHERE state NOT IN ('cancelled','failed','completed')
+             AND deadline IS NOT NULL AND datetime(deadline) <= datetime(?)`,
+        )
+        .all(now) as Array<{ task_id: string; revision: number }>;
+      for (const task of expired) {
+        this.commitTransition({
+          taskId: task.task_id,
+          expectedRevision: task.revision,
+          eventId: randomId('evt'),
+          type: 'failed',
+          state: 'failed',
+          payload: {
+            error: { code: 'deadline-expired', message: 'Task deadline expired', retryable: false },
+          },
+          error: { code: 'deadline-expired', message: 'Task deadline expired', retryable: false },
+        });
+      }
+      const expiredInputs = db
+        .prepare(
+          `SELECT p.task_id, t.revision FROM xmpp_agent_pending_inputs p
+           JOIN xmpp_agent_tasks t ON t.task_id = p.task_id
+           WHERE t.state = 'input_required' AND p.answered_at IS NULL
+             AND p.expires_at IS NOT NULL AND datetime(p.expires_at) <= datetime(?)`,
+        )
+        .all(now) as Array<{ task_id: string; revision: number }>;
+      for (const task of expiredInputs) {
+        const error = {
+          code: 'nanoclaw:input-expired',
+          message: 'Task input request expired',
+          retryable: false,
+        };
+        this.commitTransition({
+          taskId: task.task_id,
+          expectedRevision: task.revision,
+          eventId: randomId('evt'),
+          type: 'failed',
+          state: 'failed',
+          payload: { error },
+          error,
+          pendingInput: null,
+        });
+      }
+      const handles = db.prepare('DELETE FROM xmpp_agent_handles WHERE datetime(expires_at) <= datetime(?)').run(now);
+      const replays = db
+        .prepare('DELETE FROM xmpp_agent_invocation_replays WHERE datetime(expires_at) <= datetime(?)')
+        .run(now);
+      const retained = db
+        .prepare(
+          `DELETE FROM xmpp_agent_tasks
+           WHERE state IN ('cancelled','failed','completed') AND datetime(retain_until) <= datetime(?)`,
+        )
+        .run(now);
+      return {
+        expiredTasks: expired.length,
+        expiredInputs: expiredInputs.length,
+        retainedTasks: retained.changes,
+        deletedRows: handles.changes + replays.changes,
+      };
     })();
   }
 
-  appendEvent(event: AgentTaskEvent): void {
-    // ponytail: MAX(sequence)+1 then INSERT is not atomic — safe only because the
-    // host is the single writer of this DB. Add a per-task lock if that ever changes.
-    const next = (
-      getDb()
-        .prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS n FROM xmpp_agent_task_events WHERE task_id = ?')
-        .get(event.taskId) as { n: number }
-    ).n;
-    getDb()
+  private withPendingInput(task: AgentTaskRecord): AgentTaskRecord {
+    const row = getDb()
       .prepare(
-        'INSERT INTO xmpp_agent_task_events (event_id, task_id, sequence, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        `SELECT request_id, question, schema_json, created_at, expires_at
+         FROM xmpp_agent_pending_inputs WHERE task_id = ? AND answered_at IS NULL`,
       )
-      .run(`event-${randomUUID()}`, event.taskId, next, event.type, JSON.stringify(event), new Date().toISOString());
-  }
-
-  getInputRequest(taskId: string, requestId: string): Extract<AgentTaskEvent, { type: 'input_required' }> | null {
-    const rows = getDb()
-      .prepare(
-        "SELECT payload_json FROM xmpp_agent_task_events WHERE task_id = ? AND type = 'input_required' ORDER BY sequence DESC",
-      )
-      .all(taskId) as Array<{ payload_json: string }>;
-    for (const row of rows) {
-      const event = JSON.parse(row.payload_json) as Extract<AgentTaskEvent, { type: 'input_required' }>;
-      if (event.requestId === requestId) return event;
-    }
-    return null;
-  }
-
-  private toRegisteredAgent(row: ApiRow): RegisteredAgent {
-    const manifest = JSON.parse(row.manifest_json) as AgentApiManifest;
-    const operations: RegisteredOperation[] = manifest.operations.map((operation) => ({
-      ...operation,
-      inputSchemaDigest: digestJson(operation.inputSchema),
-      outputSchemaDigest: operation.outputSchema ? digestJson(operation.outputSchema) : undefined,
-    }));
+      .get(task.taskId) as
+      | {
+          request_id: string;
+          question: string;
+          schema_json: string;
+          created_at: string;
+          expires_at: string | null;
+        }
+      | undefined;
+    if (!row) return task;
     return {
-      manifest,
-      manifestDigest: row.manifest_digest,
-      operations,
-      tenantId: row.tenant_id,
-      availability: row.availability,
-      registeredAt: row.registered_at,
+      ...task,
+      pendingInput: {
+        requestId: row.request_id,
+        question: row.question,
+        inputSchema: JSON.parse(row.schema_json) as Record<string, unknown>,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at ?? undefined,
+      },
     };
   }
+
+  private insertPendingInput(taskId: string, pending: PendingTaskInput): void {
+    getDb()
+      .prepare(
+        `INSERT INTO xmpp_agent_pending_inputs
+          (task_id, request_id, question, schema_json, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        taskId,
+        pending.requestId,
+        pending.question,
+        canonicalJson(pending.inputSchema),
+        pending.createdAt,
+        pending.expiresAt ?? null,
+      );
+  }
 }
 
-function searchScore(agent: RegisteredAgent, words: string[]): number {
-  const haystack = [
-    agent.manifest.agent.jid,
-    agent.manifest.agent.name,
-    agent.manifest.agent.title,
-    agent.manifest.agent.description,
-    ...agent.operations.flatMap((op) => [op.name, op.title, op.description, ...(op.tags ?? [])]),
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-  return words.reduce((score, word) => score + (haystack.includes(word) ? 1 : 0), 0);
-}
-
-export function endpointDescriptor(
-  agent: RegisteredAgent,
-  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
-): VirtualMcpEndpoint {
-  const jid = agent.manifest.agent.jid;
+function fromManifestRow(row: ManifestRow): RegisteredAgent {
+  const manifest = JSON.parse(row.canonical_json) as AgentApiManifest;
   return {
-    endpointId: `xmpp+mcp://${jid}`,
-    transport: { kind: 'xmpp-gateway', gateway: jid.split('@')[1] ?? '' },
-    server: {
-      name: agent.manifest.agent.name,
-      title: agent.manifest.agent.title,
-      description: agent.manifest.agent.description,
-      version: agent.manifest.agent.version,
-    },
-    capabilities: agent.manifest.capabilities,
-    xmpp: {
-      jid,
-      endpointNode: namespaces.endpoint,
-      toolsNode: namespaces.api,
-      features: [namespaces.task],
-    },
-    authorization: {
-      visible: true,
-      invocable: true,
-      approvalRequired: agent.operations.some((op) => op.authorization?.approvalRequired === true),
-    },
-    availability: { state: agent.availability, coldStartSupported: true },
-    tools: agent.operations,
+    manifest,
+    manifestHash: row.manifest_hash,
+    canonicalManifest: row.canonical_json,
+    tools: registeredTools(manifest),
+    tenantId: row.tenant_id,
+    active: row.active_version === row.version,
+    registeredAt: row.registered_at,
   };
 }
 
 function fromTaskRow(row: TaskRow): AgentTaskRecord {
   return {
     taskId: row.task_id,
-    rootTaskId: row.root_task_id,
-    parentTaskId: row.parent_task_id ?? undefined,
+    requestId: row.request_id,
     callerJid: row.caller_jid,
-    callerSessionId: row.caller_session_id ?? undefined,
+    notificationJid: row.notification_jid,
     targetJid: row.target_jid,
     tenantId: row.tenant_id,
-    workspaceId: row.workspace_id ?? undefined,
-    endpointId: row.endpoint_id,
-    operation: row.operation,
+    tool: row.tool_name,
     apiVersion: row.api_version,
-    inputSchemaDigest: row.input_schema_digest,
-    outputSchemaDigest: row.output_schema_digest ?? undefined,
+    manifestHash: row.manifest_hash,
     arguments: JSON.parse(row.arguments_json),
     state: row.state,
-    attempt: row.attempt,
-    idempotencyKey: row.idempotency_key ?? undefined,
-    correlationId: row.correlation_id,
+    revision: row.revision,
+    fingerprint: row.request_fingerprint,
+    callerSessionId: row.caller_session_id ?? undefined,
     createdAt: row.created_at,
-    acceptedAt: row.accepted_at ?? undefined,
-    startedAt: row.started_at ?? undefined,
-    completedAt: row.completed_at ?? undefined,
+    updatedAt: row.updated_at,
     deadline: row.deadline ?? undefined,
-    result: row.result_json ? JSON.parse(row.result_json) : undefined,
-    error: row.error_json ? JSON.parse(row.error_json) : undefined,
+    retainUntil: row.retain_until,
+    result: row.result_json ? (JSON.parse(row.result_json) as McpToolResult) : undefined,
+    error: row.error_json ? (JSON.parse(row.error_json) as AgentTaskError) : undefined,
     summary: row.summary ?? undefined,
   };
+}
+
+function endpointDescriptor(agent: RegisteredAgent): VirtualMcpEndpoint {
+  const identity = agent.manifest.agent;
+  return {
+    endpointId: identity.jid,
+    server: {
+      name: identity.name,
+      title: identity.title,
+      description: identity.description,
+      version: identity.version,
+    },
+    xmpp: {
+      jid: identity.jid,
+      toolsNode: `${AGENT_TOOLS_NS}#${identity.version}`,
+      features: [AGENT_ENDPOINT_NS, AGENT_TASK_NS],
+    },
+    authorization: { visible: true, invocable: true },
+    tools: agent.tools,
+  };
+}
+
+export function randomId(prefix: 'task' | 'evt' | 'input' | 'dispatch' | 'agent'): string {
+  return `${prefix}-${randomBytes(16).toString('base64url')}`;
 }

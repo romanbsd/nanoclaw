@@ -1,4 +1,4 @@
-import { DEFAULT_PROTOCOL_NAMESPACES, type AgentTaskRecord, type OutboundDeliverRequest } from '@agent-xmpp/protocol';
+import { DEFAULT_PROTOCOL_NAMESPACES, type OutboundDeliverRequest } from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
 
 import type { GatewayConfig } from './config.js';
@@ -9,7 +9,7 @@ import { StanzaRouter, type ResolveVirtualAgentFn } from './stanza-router.js';
 import type { GatewayRuntimeMailbox } from './runtime-mailbox.js';
 import { applyStoreHints, buildOutboundStanza } from './xep-plugins/message.js';
 import { isMucJid } from './xep-plugins/muc.js';
-import { buildTaskEvent, buildTaskInvocation, type TaskWireEvent } from './task-stanza-codec.js';
+import { buildTaskEvent, type TaskWireEvent } from './task-stanza-codec.js';
 import {
   createComponentSession,
   type IqGetHandler,
@@ -159,10 +159,6 @@ export class EmbeddedXmppGateway {
     return this.sendTracked(stanza);
   }
 
-  async deliverTask(task: AgentTaskRecord): Promise<string> {
-    return this.sendTracked(buildTaskInvocation(task, this.config.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES));
-  }
-
   async deliverTaskEvent(event: TaskWireEvent): Promise<string> {
     return this.sendTracked(buildTaskEvent(event, this.config.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES));
   }
@@ -188,11 +184,15 @@ export class EmbeddedXmppGateway {
 }
 
 export type { GatewayRuntimeMailbox } from './runtime-mailbox.js';
-export type { Element } from '@xmpp/xml';
+export { xml, type Element } from '@xmpp/xml';
 export { IqResponseError } from './xmpp-component.js';
 export type { IqRequestOptions } from './xmpp-component.js';
 export * from './agent-api-disco.js';
 export * from './task-stanza-codec.js';
+export * from './hash-codec.js';
+export * from './json-codec.js';
+export * from './rsm-codec.js';
+export * from './protocol-error.js';
 export * from './xep-plugins/ping.js';
 export * from './xep-plugins/presence.js';
 export * from './xep-plugins/search.js';

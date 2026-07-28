@@ -131,9 +131,9 @@ export function extractRouting(messages: MessageInRow[]): RoutingContext {
     .map((m) => parseContent(m.content))
     .map((content) => ({
       taskId: typeof content.task?.taskId === 'string' ? content.task.taskId : undefined,
-      operation: typeof content.task?.operation === 'string' ? content.task.operation : undefined,
+      tool: typeof content.task?.tool === 'string' ? content.task.tool : undefined,
     }));
-  const conversation = agentTasks.length > 0 && agentTasks.every((task) => task.operation === 'conversation.respond');
+  const conversation = agentTasks.length > 0 && agentTasks.every((task) => task.tool === 'conversation.respond');
   return {
     platformId: routed?.platform_id ?? null,
     platformKey: routed?.platform_key ?? routed?.platform_id ?? null,
@@ -239,11 +239,11 @@ function originAttr(msg: MessageInRow): string {
 function formatTaskMessage(msg: MessageInRow): string {
   const content = parseContent(msg.content);
   const time = formatLocalTime(msg.timestamp, TIMEZONE);
-  const operation = content.task?.operation;
-  if (msg.kind === 'agent-task' && operation === 'conversation.respond') {
+  const tool = content.task?.tool;
+  if (msg.kind === 'agent-task' && tool === 'conversation.respond') {
     const argumentsValue = content.payload?.arguments ?? content.task?.arguments ?? {};
     return `<conversation_request time="${escapeXml(time)}">\n${JSON.stringify(
-      { operation, arguments: argumentsValue },
+      { tool, arguments: argumentsValue },
       null,
       2,
     )}\n\nReturn a natural-language response. The runtime will correlate it with the caller and handle delivery.\n</conversation_request>`;
@@ -261,10 +261,9 @@ function formatTaskMessage(msg: MessageInRow): string {
     msg.kind === 'agent-task'
       ? {
           taskId: content.task?.taskId,
-          operation: content.task?.operation,
+          tool: content.task?.tool,
           arguments: content.payload?.arguments ?? content.task?.arguments,
           event: content.event,
-          operationSpec: content.payload?.operation,
           payload: content.event === 'task_invoke' ? undefined : content.payload,
         }
       : { ...content };

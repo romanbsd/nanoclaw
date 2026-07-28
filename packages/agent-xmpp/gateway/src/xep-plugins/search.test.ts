@@ -8,15 +8,15 @@ import { buildSearchFields, buildSearchResults } from './search.js';
 function agent(jid: string, name: string, title = name): RegisteredAgent {
   return {
     manifest: {
-      specVersion: 'urn:test:api',
+      manifestSpecVersion: '0',
       agent: { jid, name, title, version: '1.0.0' },
-      capabilities: {},
-      operations: [],
+      tools: [],
     },
-    manifestDigest: `digest-${name}`,
-    operations: [],
+    manifestHash: `digest-${name}`,
+    canonicalManifest: '{}',
+    tools: [],
     tenantId: 'tenant-a',
-    availability: 'available',
+    active: true,
     registeredAt: '2026-07-27T00:00:00.000Z',
   };
 }
@@ -123,8 +123,8 @@ describe('Jabber Search (XEP-0055)', () => {
     }
   });
 
-  it('caps unfiltered results at 50 agents', () => {
-    const manyAgents = Array.from({ length: 60 }, (_, index) =>
+  it('caps unfiltered results at 100 agents', () => {
+    const manyAgents = Array.from({ length: 120 }, (_, index) =>
       agent(`agent-${String(index).padStart(2, '0')}@agents.test`, `Agent ${index}`),
     );
     const result = buildSearchResults(
@@ -132,7 +132,7 @@ describe('Jabber Search (XEP-0055)', () => {
       'agents.test',
       manyAgents,
     );
-    expect(result.getChild('query', SEARCH_NS)?.getChildren('item')).toHaveLength(50);
+    expect(result.getChild('query', SEARCH_NS)?.getChildren('item')).toHaveLength(100);
   });
 
   it('accepts and returns XEP-0004 search forms', () => {

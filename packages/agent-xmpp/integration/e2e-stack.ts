@@ -17,6 +17,13 @@ export interface E2eStackConfig {
   gatewayJid: string;
 }
 
+export interface FederatedE2eStackConfig {
+  primary: E2eStackConfig;
+  remoteDomain: string;
+  remoteXmppService: string;
+  remoteOpenfireUrl: string;
+}
+
 export function e2eConfig(): E2eStackConfig {
   const xmppDomain = process.env.XMPP_DOMAIN || 'example.org';
   const xmppPort = process.env.E2E_XMPP_PORT || '15222';
@@ -83,6 +90,32 @@ export async function startOpenfireOnly(): Promise<E2eStackConfig> {
 
 export async function stopOpenfireOnly(): Promise<void> {
   if (!process.env.KEEP_E2E) await compose('down', '-v').catch(() => undefined);
+}
+
+export async function startFederatedOpenfire(): Promise<FederatedE2eStackConfig> {
+  const primary = e2eConfig();
+  const remoteDomain = process.env.XMPP_REMOTE_DOMAIN || 'remote.test';
+  const remoteXmppPort = process.env.E2E_REMOTE_XMPP_PORT || '25222';
+  const remoteOpenfireUrl = `http://127.0.0.1:${process.env.E2E_REMOTE_ADMIN_PORT || '29090'}`;
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  if (!process.env.KEEP_E2E) await compose('--profile', 'federated', 'down', '-v');
+  console.log('[e2e] starting federated Openfire pair...');
+  await compose('--profile', 'federated', 'up', '-d', 'openfire', 'openfire-remote');
+  await Promise.all([waitForUrl(`${primary.openfireUrl}/login.jsp`), waitForUrl(`${remoteOpenfireUrl}/login.jsp`)]);
+  await new Promise((resolve) => setTimeout(resolve, 15_000));
+  await runOpenfireBootstrap(primary);
+  return {
+    primary,
+    remoteDomain,
+    remoteXmppService: `xmpp://127.0.0.1:${remoteXmppPort}`,
+    remoteOpenfireUrl,
+  };
+}
+
+export async function stopFederatedOpenfire(): Promise<void> {
+  if (!process.env.KEEP_E2E) {
+    await compose('--profile', 'federated', 'down', '-v').catch(() => undefined);
+  }
 }
 
 /** Stop only the server process while preserving its configured volume. */

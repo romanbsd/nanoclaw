@@ -27,6 +27,8 @@
     "test:watch": "vitest",
     "build:xmpp": "pnpm --filter @agent-xmpp/protocol build && pnpm --filter @agent-xmpp/gateway build",
     "test:xmpp-e2e": "pnpm run build:xmpp && pnpm --filter @agent-xmpp/integration e2e:embedded",
+    "generate:protoxep": "node scripts/generate-protoxep-artifacts.mjs",
+    "check:protoxep": "node scripts/generate-protoxep-artifacts.mjs --check",
     "start:xmpp-orchestrator": "tsx src/modules/xmpp-agent-gateway/orchestrator-server.ts",
     "demo:xmpp-agents": "bash scripts/run-xmpp-two-agents-demo.sh"
   },
@@ -37,6 +39,7 @@
     "@clack/core": "^1.2.0",
     "@clack/prompts": "^1.2.0",
     "@onecli-sh/sdk": "2.2.1",
+    "ajv": "8.17.1",
     "better-sqlite3": "12.11.1",
     "chat": "4.29.0",
     "cron-parser": "5.5.0",

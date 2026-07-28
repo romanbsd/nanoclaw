@@ -4,3 +4,4 @@ export * from './agent-api.js';
 export * from './agent-task.js';
 export * from './bridge.js';
 export * from './jid.js';
+export * from './strict-json.js';

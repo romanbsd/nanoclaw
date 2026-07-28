@@ -105,10 +105,40 @@ describe('XmppComponentSession outbound IQ requests', () => {
     client.handlers.stanza?.(unsolicitedError);
     expect(onStanza).toHaveBeenCalledWith(unsolicitedError);
 
-    const response = xml('iq', { type: 'result', id });
+    const response = xml('iq', { type: 'result', id, from: 'upload.test' });
     client.handlers.stanza?.(response);
     await expect(responsePromise).resolves.toBe(response);
     expect(onStanza).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not correlate an IQ response from the wrong authenticated sender', async () => {
+    const session = await createStartedSession();
+    const onStanza = vi.fn();
+    session.onStanza(onStanza);
+    const request = xml('iq', {
+      type: 'get',
+      id: 'authenticated-response',
+      from: 'caller@agents.test',
+      to: 'target@remote.test',
+    });
+    const responsePromise = session.requestIq(request);
+    const forged = xml('iq', {
+      type: 'result',
+      id: 'authenticated-response',
+      from: 'attacker@remote.test',
+      to: 'caller@agents.test',
+    });
+    client.handlers.stanza?.(forged);
+    expect(onStanza).toHaveBeenCalledWith(forged);
+
+    const authentic = xml('iq', {
+      type: 'result',
+      id: 'authenticated-response',
+      from: 'target@remote.test/resource',
+      to: 'caller@agents.test/device',
+    });
+    client.handlers.stanza?.(authentic);
+    await expect(responsePromise).resolves.toBe(authentic);
   });
 
   it('rejects an IQ error with the response attached', async () => {

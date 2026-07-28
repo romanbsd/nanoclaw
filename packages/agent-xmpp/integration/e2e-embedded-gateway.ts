@@ -1,22 +1,28 @@
 #!/usr/bin/env tsx
 import assert from 'node:assert/strict';
 
-import type { AgentApiManifest, BridgeFormResponsePayload, BridgeInboundPayload } from '@agent-xmpp/protocol';
 import {
   AGENT_API_NS,
   AGENT_DIRECTORY_NS,
-  AGENT_OPERATION_NS,
+  AGENT_TASK_NS,
+  AGENT_TOOL_NS,
+  type AgentApiManifest,
+  type AgentTaskRecord,
+  type BridgeFormResponsePayload,
+  type BridgeInboundPayload,
+} from '@agent-xmpp/protocol';
+import {
+  EmbeddedXmppGateway,
   DISCO_INFO_NS,
   DISCO_ITEMS_NS,
-  MCP_ENDPOINT_NS,
-  EmbeddedXmppGateway,
   IqResponseError,
   PING_NS,
   SEARCH_NS,
   VCARD_TEMP_NS,
   buildTaskInvocation,
-  operationFromNode,
+  toolFromNode,
   parseTaskEvent,
+  toolsNode,
   type ParsedTaskInvocation,
   type TaskWireEvent,
   type GatewayRuntimeMailbox,
@@ -24,8 +30,10 @@ import {
 import { xml, type Element } from '@xmpp/xml';
 
 import { closeDb, getDb, initTestDb, runMigrations } from '../../../src/db/index.js';
+import { closeSchemaWorkers } from '../../../src/modules/xmpp-agent-gateway/schema.js';
 import { XmppAgentGatewayStore } from '../../../src/modules/xmpp-agent-gateway/store.js';
 import { createXmppAgentIqHandler } from '../../../src/channels/xmpp-agent-iq.js';
+import type { GatewayAuthorizationPolicy } from '../../../src/modules/xmpp-agent-gateway/policy.js';
 import {
   runOpenfireBootstrap,
   startOpenfireOnly,
@@ -163,16 +171,9 @@ class MailboxSpy implements GatewayRuntimeMailbox {
 
 function manifest(jid: string, name: string): AgentApiManifest {
   return {
-    specVersion: AGENT_API_NS,
+    manifestSpecVersion: '0',
     agent: { jid, name, title: name, description: `${name} integration agent`, version: '1.0.0' },
-    capabilities: {
-      tools: { listChanged: false },
-      progress: true,
-      cancellation: true,
-      inputRequired: true,
-      structuredOutput: true,
-    },
-    operations: [
+    tools: [
       {
         name: 'echo',
         title: 'Echo',
@@ -180,6 +181,11 @@ function manifest(jid: string, name: string): AgentApiManifest {
         inputSchema: { type: 'object', required: ['text'], properties: { text: { type: 'string' } } },
         outputSchema: { type: 'object', required: ['echo'], properties: { echo: { type: 'string' } } },
         annotations: { readOnlyHint: true, idempotentHint: true },
+        [AGENT_API_NS]: {
+          supportsProgress: true,
+          supportsCancellation: true,
+          supportsInput: true,
+        },
       },
     ],
   };
@@ -205,14 +211,36 @@ async function main(): Promise<void> {
   const config = await startOpenfireOnly();
   const componentJid = config.gatewayJid;
   const store = new XmppAgentGatewayStore();
-  const agents = [
+  const registeredAgents = [
     store.registerManifest(manifest(`alpha@${componentJid}`, 'alpha'), 'integration-tenant'),
     store.registerManifest(manifest(`beta@${componentJid}`, 'beta'), 'integration-tenant'),
   ];
+  const agents = registeredAgents.map((agent) =>
+    store.activateManifest(agent.manifest.agent.jid, agent.manifest.agent.version, agent.manifestHash),
+  );
   const mailbox = new MailboxSpy();
+  const policy: GatewayAuthorizationPolicy = {
+    principal(sender) {
+      const fullJid = String(sender);
+      const bareJid = fullJid.split('/')[0]!;
+      const integrationCaller = bareJid.startsWith('peer-agent@') || bareJid.startsWith('john@');
+      return {
+        bareJid,
+        fullJid,
+        tenantId: integrationCaller ? 'integration-tenant' : 'default',
+        locality: 'local',
+        known: true,
+      };
+    },
+    maySee: (principal, tenant) => principal.tenantId === tenant,
+    mayInvoke: (principal, tenant) => principal.tenantId === tenant,
+    maySelfRegister: (principal, jid) => principal.bareJid === jid,
+    mayAdmin: () => false,
+    mayRunTool: () => true,
+  };
   const iqHandler = createXmppAgentIqHandler({
     componentJid,
-    tenantForSender: (sender) => (sender.startsWith('peer-agent@') ? 'integration-tenant' : 'default'),
+    policy,
     store,
   });
   const gateway = new EmbeddedXmppGateway(
@@ -351,11 +379,13 @@ async function main(): Promise<void> {
 
     reporter.start('Serve agent vCards');
     const vcardId = `vcard-${Date.now()}`;
-    const vcard = user.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === vcardId);
+    const vcardResponses = user.collectStanzas((stanza) => stanza.is('iq') && stanza.attrs.id === vcardId, 500);
     await user.send(
       xml('iq', { type: 'get', id: vcardId, to: agents[0].manifest.agent.jid }, xml('vCard', { xmlns: VCARD_TEMP_NS })),
     );
-    const card = child(await vcard, 'vCard', VCARD_TEMP_NS);
+    const cardStanza = (await vcardResponses).find((stanza) => stanza.attrs.type === 'result');
+    assert.ok(cardStanza, 'gateway vCard result was not delivered');
+    const card = child(cardStanza, 'vCard', VCARD_TEMP_NS);
     assert.equal(card?.getChildText('FN'), agents[0].manifest.agent.title);
     assert.equal(card?.getChildText('JABBERID'), agents[0].manifest.agent.jid);
     reporter.pass();
@@ -436,36 +466,55 @@ async function main(): Promise<void> {
     reporter.pass();
 
     reporter.start('Complete the remote task lifecycle');
-    await peer.send(
-      buildTaskInvocation({
-        taskId: 'remote-task-1',
-        rootTaskId: 'remote-task-1',
-        callerJid: 'peer-agent@example.org',
-        targetJid: agents[1].manifest.agent.jid,
-        tenantId: 'integration-tenant',
-        endpointId: `xmpp+mcp://${agents[1].manifest.agent.jid}`,
-        operation: 'echo',
-        apiVersion: '1.0.0',
-        inputSchemaDigest: agents[1].operations[0].inputSchemaDigest,
-        outputSchemaDigest: agents[1].operations[0].outputSchemaDigest,
-        arguments: { text: 'remote task' },
-        state: 'accepted',
-        attempt: 1,
-        correlationId: 'remote-correlation-1',
-        createdAt: new Date().toISOString(),
-      }),
+    const peerBareJid = `peer-agent@${config.xmppDomain}`;
+    const invocationTask: AgentTaskRecord = {
+      taskId: 'caller-mirror-abcdefghijkl',
+      requestId: 'request-remote-abcdefgh',
+      callerJid: peerBareJid,
+      notificationJid: peerBareJid,
+      targetJid: agents[1].manifest.agent.jid,
+      tenantId: 'integration-tenant',
+      tool: 'echo',
+      apiVersion: agents[1].manifest.agent.version,
+      manifestHash: agents[1].manifestHash,
+      arguments: { text: 'remote task' },
+      state: 'accepted',
+      revision: 0,
+      fingerprint: 'integration-fingerprint',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      retainUntil: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    const invocation = buildTaskInvocation(invocationTask);
+    const acceptance = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === invocation.attrs.id && stanza.attrs.type === 'result',
     );
-    assert.equal((await mailbox.waitForTaskInvocation()).toJid, agents[1].manifest.agent.jid);
+    await peer.send(invocation);
+    const accepted = child(await acceptance, 'accepted', AGENT_TASK_NS);
+    assert.equal(accepted?.attrs['request-id'], invocationTask.requestId);
+    assert.equal(accepted?.attrs.revision, '0');
+    const acceptedTaskId = String(accepted?.attrs['task-id']);
 
-    const taskResult = peer.waitForStanza((stanza) => parseTaskEvent(stanza)?.taskId === 'remote-task-1');
+    const taskResult = peer.waitForStanza((stanza) => parseTaskEvent(stanza)?.taskId === acceptedTaskId);
     await gateway.deliverTaskEvent({
-      taskId: 'remote-task-1',
+      taskId: acceptedTaskId,
+      eventId: 'event-remote-abcdefghijkl',
+      revision: 1,
       type: 'completed',
       from: agents[1].manifest.agent.jid,
-      to: 'peer-agent@example.org',
-      payload: { result: { echo: 'remote task' } },
+      to: peerBareJid,
+      payload: {
+        result: {
+          content: [{ type: 'text', text: 'remote task' }],
+          structuredContent: { echo: 'remote task' },
+          isError: false,
+        },
+      },
     });
-    assert.deepEqual(parseTaskEvent(await taskResult)?.payload, { result: { echo: 'remote task' } });
+    assert.deepEqual(
+      (parseTaskEvent(await taskResult)?.payload.result as { structuredContent: unknown }).structuredContent,
+      { echo: 'remote task' },
+    );
     reporter.pass();
 
     reporter.start('Deliver agent replies to human users');
@@ -478,11 +527,13 @@ async function main(): Promise<void> {
     assert.equal((await reply).attrs.from, agents[0].manifest.agent.jid);
     reporter.pass();
 
-    reporter.start('Discover agents, operations, and schemas');
+    reporter.start('Discover the gateway feature set');
     let serverItemJids: Array<string | undefined> = [];
     for (let attempt = 0; attempt < 12 && !serverItemJids.includes(componentJid); attempt += 1) {
       const serverItemsId = `server-items-${Date.now()}-${attempt}`;
-      const serverItems = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === serverItemsId);
+      const serverItems = peer.waitForStanza(
+        (stanza) => stanza.is('iq') && stanza.attrs.id === serverItemsId && stanza.attrs.type === 'result',
+      );
       await peer.send(
         xml('iq', { type: 'get', id: serverItemsId, to: config.xmppDomain }, xml('query', { xmlns: DISCO_ITEMS_NS })),
       );
@@ -496,7 +547,9 @@ async function main(): Promise<void> {
 
     const directoryId = `directory-${Date.now()}`;
     const gatewayInfoId = `gateway-info-${Date.now()}`;
-    const gatewayInfo = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === gatewayInfoId);
+    const gatewayInfo = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === gatewayInfoId && stanza.attrs.type === 'result',
+    );
     await peer.send(
       xml('iq', { type: 'get', id: gatewayInfoId, to: componentJid }, xml('query', { xmlns: DISCO_INFO_NS })),
     );
@@ -504,13 +557,17 @@ async function main(): Promise<void> {
       child(await gatewayInfo, 'query', DISCO_INFO_NS)
         ?.getChildren('feature')
         .map((feature) => feature.attrs.var) ?? [];
-    assert.equal(AGENT_API_NS, 'urn:solstice:agent-api:1');
-    assert.ok(gatewayFeatures.includes(AGENT_API_NS));
+    assert.equal(AGENT_API_NS, 'urn:xmpp:agent-api:0');
     assert.ok(gatewayFeatures.includes(AGENT_DIRECTORY_NS));
+    assert.ok(gatewayFeatures.includes(`${AGENT_API_NS}#admin`));
     assert.ok(gatewayFeatures.includes(SEARCH_NS));
     assert.ok(!gatewayFeatures.includes('urn:xmpp:chat-markers:0'), 'gateway must not advertise unsupported XEP-0333');
+    reporter.pass();
 
-    const directory = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === directoryId);
+    reporter.start('Search the agent directory');
+    const directory = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === directoryId && stanza.attrs.type === 'result',
+    );
     await peer.send(
       xml(
         'iq',
@@ -530,7 +587,7 @@ async function main(): Promise<void> {
 
     const standardDirectoryId = `standard-directory-${Date.now()}`;
     const standardDirectory = user.waitForStanza(
-      (stanza) => stanza.is('iq') && stanza.attrs.id === standardDirectoryId,
+      (stanza) => stanza.is('iq') && stanza.attrs.id === standardDirectoryId && stanza.attrs.type === 'result',
     );
     await user.send(
       xml('iq', { type: 'get', id: standardDirectoryId, to: componentJid }, xml('query', { xmlns: DISCO_ITEMS_NS })),
@@ -539,11 +596,13 @@ async function main(): Promise<void> {
       child(await standardDirectory, 'query', DISCO_ITEMS_NS)
         ?.getChildren('item')
         .map((item) => item.attrs.jid),
-      [],
+      agents.map((agent) => agent.manifest.agent.jid),
     );
 
     const searchFieldsId = `search-fields-${Date.now()}`;
-    const searchFields = user.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === searchFieldsId);
+    const searchFields = user.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === searchFieldsId && stanza.attrs.type === 'result',
+    );
     await user.send(
       xml('iq', { type: 'get', id: searchFieldsId, to: componentJid }, xml('query', { xmlns: SEARCH_NS })),
     );
@@ -551,7 +610,9 @@ async function main(): Promise<void> {
     assert.ok(searchFieldsQuery?.getChild('nick'), 'XEP-0055 search form omitted the supported nick field');
 
     const searchId = `search-${Date.now()}`;
-    const search = user.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === searchId);
+    const search = user.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === searchId && stanza.attrs.type === 'result',
+    );
     await user.send(
       xml(
         'iq',
@@ -563,11 +624,13 @@ async function main(): Promise<void> {
       child(await search, 'query', SEARCH_NS)
         ?.getChildren('item')
         .map((item) => item.attrs.jid),
-      [],
+      [agents[1].manifest.agent.jid],
     );
 
     const peerSearchId = `peer-search-${Date.now()}`;
-    const peerSearch = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === peerSearchId);
+    const peerSearch = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === peerSearchId && stanza.attrs.type === 'result',
+    );
     await peer.send(
       xml(
         'iq',
@@ -581,63 +644,106 @@ async function main(): Promise<void> {
         .map((item) => item.attrs.jid),
       [agents[1].manifest.agent.jid],
     );
+    reporter.pass();
 
+    reporter.start('Discover endpoint tools and pinned schemas');
     const infoId = `info-${Date.now()}`;
-    const info = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === infoId);
+    const infoResponses = peer.collectStanzas((stanza) => stanza.is('iq') && stanza.attrs.id === infoId, 500);
     await peer.send(
-      xml(
-        'iq',
-        { type: 'get', id: infoId, to: agents[1].manifest.agent.jid },
-        xml('query', { xmlns: DISCO_INFO_NS, node: MCP_ENDPOINT_NS }),
-      ),
+      xml('iq', { type: 'get', id: infoId, to: agents[1].manifest.agent.jid }, xml('query', { xmlns: DISCO_INFO_NS })),
     );
-    const endpointQuery = child(await info, 'query', DISCO_INFO_NS);
-    assert.equal(endpointQuery?.getChild('identity')?.attrs.type, 'mcp-endpoint');
-    assert.ok(endpointQuery?.toString().includes('manifest_digest'));
-    assert.ok(endpointQuery?.toString().includes(agents[1].manifestDigest));
+    const infoStanzas = await infoResponses;
+    const info = infoStanzas.find((stanza) => stanza.attrs.type === 'result');
+    assert.ok(
+      info,
+      `gateway endpoint disco result was not delivered: ${infoStanzas.map((stanza) => stanza.toString()).join('\n')}`,
+    );
+    const endpointQuery = child(info, 'query', DISCO_INFO_NS);
+    assert.equal(endpointQuery?.getChild('identity')?.attrs.type, 'agent-endpoint');
+    assert.ok(endpointQuery?.toString().includes('manifest_hash_value'));
+    assert.ok(endpointQuery?.toString().includes(agents[1].manifestHash));
 
-    const operationListId = `operations-${Date.now()}`;
-    const operationList = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === operationListId);
+    const toolListId = `tools-${Date.now()}`;
+    const toolListResponses = peer.collectStanzas((stanza) => stanza.is('iq') && stanza.attrs.id === toolListId, 500);
     await peer.send(
       xml(
         'iq',
-        { type: 'get', id: operationListId, to: agents[1].manifest.agent.jid },
-        xml('query', { xmlns: DISCO_ITEMS_NS, node: AGENT_API_NS }),
+        { type: 'get', id: toolListId, to: agents[1].manifest.agent.jid },
+        xml('query', {
+          xmlns: DISCO_ITEMS_NS,
+          node: toolsNode(agents[1].manifest.agent.version),
+        }),
       ),
     );
-    const operationItem = child(await operationList, 'query', DISCO_ITEMS_NS)?.getChild('item');
-    assert.equal(operationFromNode(String(operationItem?.attrs.node)), 'echo');
+    const toolListStanzas = await toolListResponses;
+    const toolList = toolListStanzas.find((stanza) => stanza.attrs.type === 'result');
+    assert.ok(
+      toolList,
+      `gateway tool list result was not delivered: ${toolListStanzas.map((stanza) => stanza.toString()).join('\n')}`,
+    );
+    const toolItem = child(toolList, 'query', DISCO_ITEMS_NS)?.getChild('item');
+    assert.deepEqual(toolFromNode(String(toolItem?.attrs.node)), {
+      version: agents[1].manifest.agent.version,
+      name: 'echo',
+    });
 
-    const operationInfoId = `operation-info-${Date.now()}`;
-    const operationInfo = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === operationInfoId);
+    const toolInfoId = `tool-info-${Date.now()}`;
+    const toolInfoResponses = peer.collectStanzas((stanza) => stanza.is('iq') && stanza.attrs.id === toolInfoId, 500);
     await peer.send(
       xml(
         'iq',
-        { type: 'get', id: operationInfoId, to: agents[1].manifest.agent.jid },
-        xml('query', { xmlns: DISCO_INFO_NS, node: operationItem?.attrs.node }),
+        { type: 'get', id: toolInfoId, to: agents[1].manifest.agent.jid },
+        xml('query', { xmlns: DISCO_INFO_NS, node: toolItem?.attrs.node }),
       ),
     );
-    const operationXml = (await operationInfo).toString();
-    assert.ok(operationXml.includes(AGENT_OPERATION_NS));
-    assert.ok(operationXml.includes(agents[1].operations[0].inputSchemaDigest));
-    assert.ok(operationXml.includes('idempotent'));
+    const toolInfoStanzas = await toolInfoResponses;
+    const toolInfo = toolInfoStanzas.find((stanza) => stanza.attrs.type === 'result');
+    assert.ok(
+      toolInfo,
+      `gateway tool info result was not delivered: ${toolInfoStanzas.map((stanza) => stanza.toString()).join('\n')}`,
+    );
+    const toolXml = toolInfo.toString();
+    assert.ok(toolXml.includes(AGENT_TOOL_NS));
+    assert.ok(toolXml.includes(agents[1].tools[0].inputSchemaHash));
+    assert.ok(toolXml.includes('idempotent'));
 
     for (const direction of ['input', 'output'] as const) {
       const schemaId = `schema-${direction}-${Date.now()}`;
-      const schemaResult = peer.waitForStanza((stanza) => stanza.is('iq') && stanza.attrs.id === schemaId);
+      const schemaResponses = peer.collectStanzas((stanza) => stanza.is('iq') && stanza.attrs.id === schemaId, 500);
       await peer.send(
         xml(
           'iq',
           { type: 'get', id: schemaId, to: agents[1].manifest.agent.jid },
-          xml('schema', { xmlns: AGENT_API_NS, operation: 'echo', direction }),
+          xml(
+            'schema-request',
+            {
+              xmlns: AGENT_API_NS,
+              tool: 'echo',
+              version: agents[1].manifest.agent.version,
+              direction,
+            },
+            xml(
+              'manifest-hash',
+              {},
+              xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, agents[1].manifestHash),
+            ),
+          ),
         ),
       );
-      const schema = child(await schemaResult, 'schema', AGENT_API_NS);
-      assert.equal(
-        schema?.attrs.digest,
-        direction === 'input' ? agents[1].operations[0].inputSchemaDigest : agents[1].operations[0].outputSchemaDigest,
+      const schemaStanzas = await schemaResponses;
+      const schemaResult = schemaStanzas.find((stanza) => stanza.attrs.type === 'result');
+      assert.ok(
+        schemaResult,
+        `gateway ${direction} schema result was not delivered: ${schemaStanzas
+          .map((stanza) => stanza.toString())
+          .join('\n')}`,
       );
-      assert.equal(JSON.parse(schema?.getText() ?? '{}').type, 'object');
+      const schema = child(schemaResult, 'schema', AGENT_API_NS);
+      assert.equal(
+        schema?.getChild('schema-hash')?.getChildText('hash'),
+        direction === 'input' ? agents[1].tools[0].inputSchemaHash : agents[1].tools[0].outputSchemaHash,
+      );
+      assert.equal(JSON.parse(schema?.getChildText('json') ?? '{}').type, 'object');
     }
     reporter.pass();
 
@@ -668,6 +774,7 @@ async function main(): Promise<void> {
     await peer?.stop().catch(() => undefined);
     await gateway.stop().catch(() => undefined);
     await stopOpenfireOnly();
+    await closeSchemaWorkers();
     closeDb();
     if (reportCleanup) reporter.pass();
   }

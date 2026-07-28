@@ -1,9 +1,4 @@
-import {
-  createProtocolNamespaces,
-  DEFAULT_PROTOCOL_PROFILE,
-  type AgentXmppNamespaces,
-  type AgentXmppProtocolProfile,
-} from '@agent-xmpp/protocol';
+import { DEFAULT_PROTOCOL_NAMESPACES, type AgentXmppNamespaces } from '@agent-xmpp/protocol';
 
 export interface GatewayConfig {
   gatewayId: string;
@@ -39,8 +34,6 @@ export interface GatewayConfig {
   pingTimeoutMs: number;
   /** Consecutive ping failures before forcing a reconnect. */
   pingFailureThreshold: number;
-  /** Explicit protocol identity; omitted by legacy programmatic callers. */
-  protocolProfile?: AgentXmppProtocolProfile;
   protocolNamespaces?: AgentXmppNamespaces;
 }
 
@@ -73,11 +66,6 @@ export function loadConfig(): GatewayConfig {
   const inferredServerDomain = componentJid.split('.').slice(1).join('.') || componentJid;
   const reconnectInitialMs = envPosInt('XMPP_RECONNECT_INITIAL_MS', 1_000);
   const reconnectMaxMs = Math.max(reconnectInitialMs, envPosInt('XMPP_RECONNECT_MAX_MS', 60_000));
-  const protocolProfile = {
-    namespaceRoot: process.env.AGENT_XMPP_NAMESPACE_ROOT || DEFAULT_PROTOCOL_PROFILE.namespaceRoot,
-    mediaVendor: process.env.AGENT_XMPP_MEDIA_VENDOR || DEFAULT_PROTOCOL_PROFILE.mediaVendor,
-  };
-
   return {
     gatewayId: process.env.XMPP_GATEWAY_ID || 'gw-1',
     componentJid,
@@ -94,7 +82,6 @@ export function loadConfig(): GatewayConfig {
     pingIntervalMs: envPosInt('XMPP_PING_INTERVAL_MS', 60_000),
     pingTimeoutMs: envPosInt('XMPP_PING_TIMEOUT_MS', 10_000),
     pingFailureThreshold: envPosInt('XMPP_PING_FAILURE_THRESHOLD', 2),
-    protocolProfile,
-    protocolNamespaces: createProtocolNamespaces(protocolProfile),
+    protocolNamespaces: DEFAULT_PROTOCOL_NAMESPACES,
   };
 }

@@ -4,39 +4,72 @@ services:
       context: ../../../../Openfire
       dockerfile: Dockerfile
       args:
-        OPENFIRE_VERSION: "5.2.0-SNAPSHOT"
-        HTTPFILEUPLOAD_PLUGIN_VERSION: "1.5.0"
-        MONITORING_GIT_REF: "main"
-        RESTAPI_GIT_REF: "main"
+        OPENFIRE_VERSION: '5.2.0-SNAPSHOT'
+        HTTPFILEUPLOAD_PLUGIN_VERSION: '1.5.0'
+        MONITORING_GIT_REF: 'main'
+        RESTAPI_GIT_REF: 'main'
     image: clawdike-openfire:5.2.0-snapshot-e2e
     # Host-side bootstrap + orchestrator E2E read OPENFIRE_REST_SECRET (default e2e-rest-secret).
     # Openfire entrypoint passes args starting with '-' to bin/openfire.sh (-demoboot copies
     # conf/openfire-demoboot.xml → conf/openfire.xml; see distribution/src/bin/openfire.sh).
-    command: ["-demoboot"]
+    command: ['-demoboot']
     environment:
       OPENFIRE_OPTS: >-
         -DadminConsole.access.allow-wildcards-in-excludes=true
         -Dplugin.restapi.enabled=true
         -Dplugin.restapi.secret=e2e-rest-secret
         -Dplugin.restapi.httpAuth=secret
+        -Ddnsutil.dnsOverride={remote.test,openfire-remote:5269}
+        -Dxmpp.socket.ssl.certificate.strict-validation=false
     ports:
-      - "${E2E_XMPP_PORT:-15222}:5222"
-      - "${E2E_COMPONENT_PORT:-15275}:5275"
-      - "${E2E_OPENFIRE_ADMIN_PORT:-19090}:9090"
-      - "${E2E_HTTP_BIND_PORT:-17070}:7070"
+      - '${E2E_XMPP_PORT:-15222}:5222'
+      - '${E2E_COMPONENT_PORT:-15275}:5275'
+      - '${E2E_OPENFIRE_ADMIN_PORT:-19090}:9090'
+      - '${E2E_HTTP_BIND_PORT:-17070}:7070'
     extra_hosts:
       # In-container only; host-side clients use 127.0.0.1 + example.org domain.
-      - "example.org:host-gateway"
+      - 'example.org:host-gateway'
     volumes:
       - openfire_data:/var/lib/openfire
       # Replace stock demoboot (single john user is enough for ping E2E).
       - ./openfire/openfire-demoboot.xml:/usr/local/openfire/conf_org/openfire-demoboot.xml:ro
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9090/login.jsp > /dev/null || exit 1"]
+      test: ['CMD-SHELL', 'curl -sf http://localhost:9090/login.jsp > /dev/null || exit 1']
       interval: 5s
       timeout: 5s
       retries: 24
       start_period: 45s
+    networks:
+      default:
+        aliases:
+          - example.org
+          - gateway.example.org
+
+  openfire-remote:
+    profiles: ['federated']
+    image: clawdike-openfire:5.2.0-snapshot-e2e
+    command: ['-demoboot']
+    environment:
+      OPENFIRE_OPTS: >-
+        -Ddnsutil.dnsOverride={example.org,openfire:5269},{gateway.example.org,openfire:5269}
+        -Dxmpp.socket.ssl.certificate.strict-validation=false
+    ports:
+      - '${E2E_REMOTE_XMPP_PORT:-25222}:5222'
+      - '${E2E_REMOTE_ADMIN_PORT:-29090}:9090'
+    volumes:
+      - openfire_remote_data:/var/lib/openfire
+      - ./openfire/openfire-federated-demoboot.xml:/usr/local/openfire/conf_org/openfire-demoboot.xml:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -sf http://localhost:9090/login.jsp > /dev/null || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 45s
+    networks:
+      default:
+        aliases:
+          - remote.test
 
 volumes:
   openfire_data:
+  openfire_remote_data:

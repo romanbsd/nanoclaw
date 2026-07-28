@@ -44,4 +44,13 @@
       </user2>
     </users>
   </autosetup>
+  <xmpp>
+    <socket>
+      <ssl>
+        <certificate>
+          <strict-validation>false</strict-validation>
+        </certificate>
+      </ssl>
+    </socket>
+  </xmpp>
 </jive>

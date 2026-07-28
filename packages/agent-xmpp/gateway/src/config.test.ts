@@ -11,23 +11,15 @@ const CONNECTION_KEYS = [
   'XMPP_PING_TIMEOUT_MS',
   'XMPP_PING_FAILURE_THRESHOLD',
 ];
-const PROTOCOL_KEYS = ['AGENT_XMPP_NAMESPACE_ROOT', 'AGENT_XMPP_MEDIA_VENDOR'];
-
 describe('loadConfig receipt knobs', () => {
   let saved: Record<string, string | undefined>;
 
   beforeEach(() => {
     saved = {};
-    for (const k of [
-      ...RECEIPT_KEYS,
-      ...CONNECTION_KEYS,
-      ...PROTOCOL_KEYS,
-      'XMPP_COMPONENT_JID',
-      'XMPP_COMPONENT_SECRET',
-    ]) {
+    for (const k of [...RECEIPT_KEYS, ...CONNECTION_KEYS, 'XMPP_COMPONENT_JID', 'XMPP_COMPONENT_SECRET']) {
       saved[k] = process.env[k];
     }
-    for (const k of [...RECEIPT_KEYS, ...CONNECTION_KEYS, ...PROTOCOL_KEYS]) delete process.env[k];
+    for (const k of [...RECEIPT_KEYS, ...CONNECTION_KEYS]) delete process.env[k];
     process.env.XMPP_COMPONENT_JID = 'gw.agents.test';
     process.env.XMPP_COMPONENT_SECRET = 'secret';
   });
@@ -50,15 +42,15 @@ describe('loadConfig receipt knobs', () => {
     expect(c.pingIntervalMs).toBe(60_000);
     expect(c.pingTimeoutMs).toBe(10_000);
     expect(c.pingFailureThreshold).toBe(2);
-    expect(c.protocolNamespaces?.api).toBe('urn:solstice:agent-api:1');
+    expect(c.protocolNamespaces?.api).toBe('urn:xmpp:agent-api:0');
   });
 
-  it('loads a custom protocol profile only at the composition root', () => {
+  it('does not permit environment variables to replace the normative wire protocol', () => {
     process.env.AGENT_XMPP_NAMESPACE_ROOT = 'urn:example';
     process.env.AGENT_XMPP_MEDIA_VENDOR = 'example';
     const c = loadConfig();
-    expect(c.protocolNamespaces?.task).toBe('urn:example:agent-task:1');
-    expect(c.protocolNamespaces?.taskMediaType).toBe('application/vnd.example.agent-task+json');
+    expect(c.protocolNamespaces?.api).toBe('urn:xmpp:agent-api:0');
+    expect(c.protocolNamespaces?.task).toBe('urn:xmpp:agent-task:0');
   });
 
   it('rejects a zero sweep interval (would busy-loop) and falls back', () => {

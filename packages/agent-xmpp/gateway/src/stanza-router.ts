@@ -36,7 +36,7 @@ import {
   receivedReceiptId,
   requestsReceipt,
 } from './xep-plugins/receipts.js';
-import { parseTaskEvent, parseTaskInvocation } from './task-stanza-codec.js';
+import { parseTaskEvent } from './task-stanza-codec.js';
 import { presenceResponses, type VirtualAgentIdentity } from './xep-plugins/presence.js';
 
 export type SendStanzaFn = (stanza: Element) => Promise<void>;
@@ -98,11 +98,6 @@ export class StanzaRouter {
       return;
     }
 
-    const task = parseTaskInvocation(stanza, namespaces);
-    if (task) {
-      await this.mailbox.deliverTaskInvocation(task);
-      return;
-    }
     if (isAckOrReceiptStanza(stanza)) {
       // XEP-0184: a peer's <received/> confirms one of our outbound messages.
       const acked = receivedReceiptId(stanza);

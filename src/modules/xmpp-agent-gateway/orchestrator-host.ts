@@ -159,8 +159,15 @@ export class NanoclawXmppAgentHost implements XmppAgentHost {
         created_at: now,
       });
 
-      rollback.push(() => this.deleteManifest(request.jid));
-      new XmppAgentGatewayStore().registerManifest(request.agentApiManifest, request.tenantId);
+      const gatewayStore = new XmppAgentGatewayStore();
+      const registered = gatewayStore.registerManifest(
+        {
+          ...request.agentApiManifest,
+          agent: { ...request.agentApiManifest.agent, jid: request.jid },
+        },
+        request.tenantId,
+      );
+      gatewayStore.activateManifest(request.jid, registered.manifest.agent.version, registered.manifestHash);
 
       return { orchestratorId, agentGroupId, folder, messagingGroupId };
     } catch (err) {
@@ -201,8 +208,24 @@ export class NanoclawXmppAgentHost implements XmppAgentHost {
   }
 
   private deleteManifest(jid: string): void {
-    if (hasTable(getDb(), 'xmpp_agent_apis')) {
-      getDb().prepare('DELETE FROM xmpp_agent_apis WHERE jid = ?').run(jid);
+    if (hasTable(getDb(), 'xmpp_agent_endpoints')) {
+      const now = new Date().toISOString();
+      getDb().transaction(() => {
+        getDb()
+          .prepare('UPDATE xmpp_agent_endpoints SET active_version = NULL, updated_at = ? WHERE jid = ?')
+          .run(now, jid);
+        getDb()
+          .prepare(
+            `UPDATE xmpp_agent_manifests SET removed_at = ?
+             WHERE jid = ? AND removed_at IS NULL AND NOT EXISTS (
+               SELECT 1 FROM xmpp_agent_tasks t
+               WHERE t.target_jid = xmpp_agent_manifests.jid
+                 AND t.api_version = xmpp_agent_manifests.version
+                 AND datetime(t.retain_until) > datetime(?)
+             )`,
+          )
+          .run(now, jid, now);
+      })();
     }
   }
 }

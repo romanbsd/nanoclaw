@@ -1,441 +1,332 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgentApiManifest, GatewayMailboxRequest } from '@agent-xmpp/protocol';
+import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
+import { buildAcceptedResult, parseTaskInvocation, xml } from '@agent-xmpp/gateway';
 
-import { closeDb, createAgentGroup, getDb, initTestDb, runMigrations } from '../../db/index.js';
-import type { Session } from '../../types.js';
-import { createXmppAgentIdentity } from './identity.js';
-import { createOrchestratorAgent } from './orchestrator-store.js';
+import { closeDb, getDb, initTestDb, runMigrations } from '../../db/index.js';
+import type { GatewayAuthorizationPolicy, GatewayPrincipal } from './policy.js';
+import { closeSchemaWorkers } from './schema.js';
 import { XmppAgentGatewayService } from './service.js';
 import { XmppAgentGatewayStore } from './store.js';
 import type { AgentTaskTransport } from './task-transport.js';
 
-const deliverAgentInbound = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-
-vi.mock('../../agent-inbound/index.js', () => ({ deliverAgentInbound }));
-
 const manifest: AgentApiManifest = {
-  specVersion: 'urn:solstice:agent-api:1',
-  agent: { jid: 'mike@agents.test', name: 'mike', title: 'Mike', version: '1.0.0' },
-  capabilities: { progress: true, structuredOutput: true },
-  operations: [
-    {
-      name: 'conversation.respond',
-      description: 'Return a conversational response.',
-      inputSchema: {
-        type: 'object',
-        properties: { message: { type: 'string', minLength: 1 } },
-        required: ['message'],
-        additionalProperties: false,
-      },
-      outputSchema: {
-        type: 'object',
-        properties: { response: { type: 'string', minLength: 1 } },
-        required: ['response'],
-        additionalProperties: false,
-      },
-    },
+  manifestSpecVersion: '0',
+  agent: { jid: 'remote@remote.test', name: 'remote', version: '1' },
+  tools: [
     {
       name: 'echo',
-      description: 'Return the supplied marker.',
       inputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
         type: 'object',
-        properties: { marker: { type: 'string', minLength: 1 } },
-        required: ['marker'],
+        properties: { text: { type: 'string' } },
+        required: ['text'],
         additionalProperties: false,
       },
-      outputSchema: {
-        type: 'object',
-        properties: { response: { type: 'string', minLength: 1 } },
-        required: ['response'],
-        additionalProperties: false,
-      },
+      [AGENT_API_NS]: {},
     },
   ],
 };
 
-const callerSession = session('sess-jane', 'ag-jane');
-const targetSession = session('sess-mike', 'ag-mike');
+const principal: GatewayPrincipal = {
+  bareJid: 'caller@agents.test',
+  fullJid: 'caller@agents.test/device',
+  tenantId: 'tenant-a',
+  locality: 'local',
+  known: true,
+};
 
-function session(id: string, agentGroupId: string): Session {
-  return {
-    id,
-    agent_group_id: agentGroupId,
-    messaging_group_id: null,
-    thread_id: null,
-    agent_provider: null,
-    status: 'active',
-    container_status: 'idle',
-    last_active: null,
-    created_at: new Date().toISOString(),
-  };
-}
+const policy: GatewayAuthorizationPolicy = {
+  principal: () => principal,
+  maySee: (value, tenant) => value.known && value.tenantId === tenant,
+  mayInvoke: (value, tenant) => value.known && value.tenantId === tenant,
+  maySelfRegister: () => false,
+  mayAdmin: () => false,
+  mayRunTool: () => true,
+};
 
-function request(action: GatewayMailboxRequest['action'], requestId: string, payload: Record<string, unknown>) {
-  return { action, requestId, payload } as GatewayMailboxRequest;
-}
+const transport: AgentTaskTransport = {
+  deliver: vi.fn(),
+  deliverResultToRequester: vi.fn(),
+  emit: vi.fn(),
+};
 
-function responseCalls() {
-  return deliverAgentInbound.mock.calls.map(([input]) => {
-    const envelope = JSON.parse(input.message.content) as {
-      requestId: string;
-      response: { ok: boolean; result?: unknown; error?: { code: string; message: string } };
-    };
-    return { sessionId: input.session.id as string, ...envelope };
-  });
-}
+beforeEach(() => {
+  const db = initTestDb();
+  runMigrations(db);
+  vi.clearAllMocks();
+});
 
-function installAgent(agentGroupId: string, jid: string, tenantId = 'acme'): void {
-  createAgentGroup({
-    id: agentGroupId,
-    name: jid.split('@')[0]!,
-    folder: agentGroupId,
-    agent_provider: null,
-    created_at: new Date().toISOString(),
-  });
-  createXmppAgentIdentity({ agent_group_id: agentGroupId, jid, created_at: new Date().toISOString() });
-  createOrchestratorAgent({
-    id: `orch-${agentGroupId}`,
-    agent_group_id: agentGroupId,
-    tenant_id: tenantId,
-    mock_scenario: null,
-    spawn_env: '{}',
-    created_at: new Date().toISOString(),
-  });
-}
+afterEach(() => closeDb());
+afterAll(async () => closeSchemaWorkers());
 
-describe('XmppAgentGatewayService inter-agent lifecycle', () => {
-  let store: XmppAgentGatewayStore;
-  let transport: AgentTaskTransport;
-  let service: XmppAgentGatewayService;
-
-  beforeEach(() => {
-    initTestDb();
-    runMigrations(getDb());
-    installAgent('ag-jane', 'jane@agents.test');
-    installAgent('ag-mike', 'mike@agents.test');
-    store = new XmppAgentGatewayStore();
-    store.registerManifest(manifest, 'acme');
-    transport = {
-      deliver: vi.fn().mockResolvedValue(undefined),
-      deliverResultToRequester: vi.fn().mockResolvedValue(undefined),
-      emit: vi.fn().mockResolvedValue(undefined),
-    };
-    service = new XmppAgentGatewayService(store, transport);
-    deliverAgentInbound.mockClear();
-  });
-
-  afterEach(() => closeDb());
-
-  it('discovers only same-tenant endpoints and responds through the caller mailbox', async () => {
-    installAgent('ag-other', 'other@agents.test', 'other-tenant');
-    store.registerManifest({ ...manifest, agent: { ...manifest.agent, jid: 'other@agents.test' } }, 'other-tenant');
-
-    await service.handle(request('agents.discover_endpoints', 'discover-1', { query: 'echo' }), callerSession);
-
-    expect(responseCalls()).toEqual([
-      expect.objectContaining({
-        sessionId: 'sess-jane',
-        requestId: 'discover-1',
-        response: expect.objectContaining({
-          ok: true,
-          result: expect.objectContaining({
-            endpoints: [expect.objectContaining({ endpointId: 'xmpp+mcp://mike@agents.test' })],
-          }),
-        }),
-      }),
-    ]);
-  });
-
-  it('routes a blocking call to the target and correlates completion back to the caller', async () => {
-    await service.handle(
-      request('agents.call_tool', 'call-1', {
-        endpointId: 'xmpp+mcp://mike@agents.test',
-        tool: 'echo',
-        arguments: { marker: 'MIKE_REMOTE_OK' },
-      }),
-      callerSession,
-    );
-
-    expect(deliverAgentInbound).not.toHaveBeenCalled();
-    expect(transport.deliver).toHaveBeenCalledOnce();
-    const [task, event, payload] = vi.mocked(transport.deliver).mock.calls[0]!;
-    expect(event).toBe('task_invoke');
-    expect(payload).toMatchObject({ arguments: { marker: 'MIKE_REMOTE_OK' } });
-    expect(store.getTask(task.taskId)).toMatchObject({ state: 'running', callerSessionId: 'sess-jane' });
-
-    await service.handle(
-      request('task.complete', 'target-ack-1', {
-        taskId: task.taskId,
-        result: { response: 'MIKE_REMOTE_OK' },
-        summary: 'done',
-      }),
-      targetSession,
-    );
-
-    expect(responseCalls()).toEqual([
-      expect.objectContaining({
-        sessionId: 'sess-jane',
-        requestId: 'call-1',
-        response: expect.objectContaining({
-          ok: true,
-          result: expect.objectContaining({
-            taskId: task.taskId,
-            status: 'completed',
-            structuredContent: { response: 'MIKE_REMOTE_OK' },
-          }),
-        }),
-      }),
-      expect.objectContaining({
-        sessionId: 'sess-mike',
-        requestId: 'target-ack-1',
-        response: expect.objectContaining({
-          ok: true,
-          result: { taskId: task.taskId, status: 'completed' },
-        }),
-      }),
-    ]);
-    expect(store.getTask(task.taskId)).toMatchObject({ state: 'completed', result: { response: 'MIKE_REMOTE_OK' } });
-    expect(transport.emit).not.toHaveBeenCalled();
-  });
-
-  it('delivers a conversational result directly as the target agent when requested', async () => {
-    const requesterRoute = {
-      channelType: 'xmpp',
-      platformId: 'john@agents.test/client',
-      threadId: null,
-    };
-    service = new XmppAgentGatewayService(store, transport, () => requesterRoute);
-
-    await service.handle(
-      request('agents.call_tool', 'call-direct', {
-        endpointId: 'xmpp+mcp://mike@agents.test',
-        tool: 'conversation.respond',
-        arguments: { message: 'Write John a short note.' },
-        delivery: 'requester',
-      }),
-      callerSession,
-    );
-    const [task] = vi.mocked(transport.deliver).mock.calls[0]!;
-
-    await service.handle(
-      request('task.complete', 'target-direct', {
-        taskId: task.taskId,
-        result: { response: 'Hello John, this is Mike.' },
-      }),
-      targetSession,
-    );
-
-    expect(transport.deliverResultToRequester).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: task.taskId, targetJid: 'mike@agents.test' }),
-      { ...requesterRoute, instance: 'xmpp' },
-      'Hello John, this is Mike.',
-    );
-    expect(responseCalls()[0]).toMatchObject({
-      sessionId: 'sess-jane',
-      requestId: 'call-direct',
-      response: {
-        ok: true,
-        result: {
-          requesterDelivery: { status: 'sent' },
-          structuredContent: { response: 'Hello John, this is Mike.' },
+describe('remote ProtoXEP task service', () => {
+  it('validates, durably admits, retries the identical IQ, and authenticates remote events', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const seen: string[] = [];
+    let attempts = 0;
+    let recoverTerminal = false;
+    const remoteIq = vi.fn(async (request: ReturnType<typeof xml>) => {
+      seen.push(request.toString());
+      if (request.getChild('task-state-request', 'urn:xmpp:agent-task:0')) {
+        return xml(
+          'iq',
+          { type: 'result', id: request.attrs.id, from: manifest.agent.jid, to: principal.bareJid },
+          xml(
+            'task-state',
+            {
+              xmlns: 'urn:xmpp:agent-task:0',
+              'task-id': 'remote-task-abcdefghijkl',
+              endpoint: manifest.agent.jid,
+              state: recoverTerminal ? 'completed' : 'running',
+              revision: recoverTerminal ? '5' : '3',
+              'api-version': manifest.agent.version,
+              created: '2026-07-28T00:00:00.000Z',
+              updated: '2026-07-28T00:02:00.000Z',
+              'retain-until': '2026-07-29T00:00:00.000Z',
+              'result-available': String(recoverTerminal),
+            },
+            xml(
+              'manifest-hash',
+              {},
+              xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, registered.manifestHash),
+            ),
+          ),
+        );
+      }
+      if (request.getChild('task-result-request', 'urn:xmpp:agent-task:0')) {
+        return xml(
+          'iq',
+          { type: 'result', id: request.attrs.id, from: manifest.agent.jid, to: principal.bareJid },
+          xml(
+            'task-result',
+            {
+              xmlns: 'urn:xmpp:agent-task:0',
+              'task-id': 'remote-task-abcdefghijkl',
+              state: 'completed',
+              revision: '5',
+              'media-type': JSON_MEDIA_TYPE,
+            },
+            JSON.stringify({
+              result: {
+                content: [{ type: 'text', text: 'recovered' }],
+                structuredContent: { recovered: true },
+                isError: false,
+              },
+              summary: 'Recovered completion',
+            }),
+          ),
+        );
+      }
+      attempts++;
+      if (attempts === 1) throw new Error('simulated timeout');
+      const invocation = parseTaskInvocation(request)!;
+      return buildAcceptedResult(
+        request,
+        {
+          requestId: invocation.requestId,
+          taskId: 'remote-task-abcdefghijkl',
+          revision: 0,
+          created: '2026-07-28T00:00:00.000Z',
+          retainUntil: '2026-07-29T00:00:00.000Z',
         },
+        manifest.agent.jid,
+      );
+    });
+    const service = new XmppAgentGatewayService(store, transport, policy, undefined, remoteIq);
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-abcdefghijklmnop',
+        tool: 'echo',
+        apiVersion: '1',
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
       },
+      principal,
+    );
+    expect(service.authorizedTask(task.taskId, principal, manifest.agent.jid)).toMatchObject({
+      taskId: task.taskId,
     });
-  });
+    expect(service.authorizedTask(task.taskId, { ...principal, tenantId: 'tenant-b' }, manifest.agent.jid)).toBeNull();
+    expect(
+      service.authorizedTask(task.taskId, { ...principal, bareJid: 'other@example.org' }, manifest.agent.jid),
+    ).toBeNull();
+    expect(service.authorizedTask(task.taskId, principal, 'other@remote.test')).toBeNull();
+    expect(store.dueDispatches()).toHaveLength(1);
 
-  it('propagates target failure to the waiting caller without emitting a remote duplicate', async () => {
-    await service.handle(
-      request('agents.call_tool', 'call-fail', {
-        endpointId: 'xmpp+mcp://mike@agents.test',
-        tool: 'echo',
-        arguments: { marker: 'fail' },
-      }),
-      callerSession,
-    );
-    const task = vi.mocked(transport.deliver).mock.calls[0]![0];
-
-    await service.handle(
-      request('task.fail', 'target-ack-fail', {
-        taskId: task.taskId,
-        code: 'remote-failed',
-        message: 'Mike could not finish',
-        retryable: false,
-      }),
-      targetSession,
-    );
-
-    expect(responseCalls()[0]).toMatchObject({
-      sessionId: 'sess-jane',
-      requestId: 'call-fail',
-      response: { ok: false, error: { code: 'remote-failed', message: 'Mike could not finish' } },
-    });
-    expect(store.getTask(task.taskId)).toMatchObject({ state: 'failed' });
-    expect(transport.emit).not.toHaveBeenCalled();
-  });
-
-  it('rejects invalid arguments before delivery and classifies the mailbox error', async () => {
-    await service.handle(
-      request('agents.call_tool', 'call-invalid', {
-        endpointId: 'xmpp+mcp://mike@agents.test',
-        tool: 'echo',
-        arguments: { marker: '', extra: true },
-      }),
-      callerSession,
-    );
-
-    expect(transport.deliver).not.toHaveBeenCalled();
-    expect(responseCalls()).toEqual([
-      expect.objectContaining({
-        requestId: 'call-invalid',
-        response: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'invalid-arguments' }) }),
-      }),
-    ]);
-  });
-
-  it('deduplicates start requests by idempotency key without redelivering work', async () => {
-    const payload = {
-      endpointId: 'xmpp+mcp://mike@agents.test',
-      tool: 'echo',
-      arguments: { marker: 'once' },
-      idempotencyKey: 'stable-request',
-    };
-    await service.handle(request('agents.start_tool', 'start-1', payload), callerSession);
-    await service.handle(request('agents.start_tool', 'start-2', payload), callerSession);
-
-    expect(transport.deliver).toHaveBeenCalledOnce();
-    const results = responseCalls().map((item) => item.response.result as { taskId: string });
-    expect(results[0]!.taskId).toBe(results[1]!.taskId);
-    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_tasks').get()).toEqual({ count: 1 });
-  });
-
-  it('marks overdue tasks timed out when the caller reads their state', async () => {
-    await service.handle(
-      request('agents.start_tool', 'start-timeout', {
-        endpointId: 'xmpp+mcp://mike@agents.test',
-        tool: 'echo',
-        arguments: { marker: 'slow' },
-        timeoutSeconds: 60,
-      }),
-      callerSession,
-    );
-    const taskId = (responseCalls()[0]!.response.result as { taskId: string }).taskId;
-    getDb()
-      .prepare('UPDATE xmpp_agent_tasks SET deadline = ? WHERE task_id = ?')
-      .run('2000-01-01T00:00:00.000Z', taskId);
-    deliverAgentInbound.mockClear();
-
-    await service.handle(request('agents.get_task', 'get-timeout', { taskId }), callerSession);
-
-    expect(responseCalls()[0]).toMatchObject({
-      requestId: 'get-timeout',
-      response: { ok: true, result: expect.objectContaining({ state: 'timed_out' }) },
-    });
-  });
-
-  it('routes input-required and validated caller input through the same task', async () => {
-    await service.handle(
-      request('agents.call_tool', 'call-input', {
-        endpointId: 'xmpp+mcp://mike@agents.test',
-        tool: 'echo',
-        arguments: { marker: 'needs-input' },
-      }),
-      callerSession,
-    );
-    const task = vi.mocked(transport.deliver).mock.calls[0]![0];
-
-    await service.handle(
-      request('task.request_input', 'target-input-ack', {
-        taskId: task.taskId,
-        requestId: 'input-1',
-        question: 'Confirm marker?',
-        inputSchema: {
-          type: 'object',
-          properties: { confirmed: { type: 'boolean' } },
-          required: ['confirmed'],
-          additionalProperties: false,
-        },
-      }),
-      targetSession,
-    );
-    expect(responseCalls()[0]).toMatchObject({
-      sessionId: 'sess-jane',
-      requestId: 'call-input',
-      response: {
-        ok: true,
-        result: expect.objectContaining({ status: 'input_required', requestId: 'input-1' }),
-      },
-    });
-
-    await service.handle(
-      request('agents.answer_input', 'answer-1', {
-        taskId: task.taskId,
-        requestId: 'input-1',
-        input: { confirmed: true },
-      }),
-      callerSession,
-    );
-    expect(transport.deliver).toHaveBeenLastCalledWith(expect.objectContaining({ taskId: task.taskId }), 'task_input', {
-      requestId: 'input-1',
-      input: { confirmed: true },
-    });
-    expect(store.getTask(task.taskId)).toMatchObject({ state: 'running' });
-  });
-
-  it('accepts a same-tenant remote task and rejects forged terminal events', async () => {
-    const operation = store.getAgent('mike@agents.test')!.operations.find((item) => item.name === 'echo')!;
-    await service.acceptRemoteInvocation({
-      taskId: 'remote-task-ok',
-      correlationId: 'remote-correlation',
-      callerJid: 'external@agents.test',
-      toJid: 'mike@agents.test',
-      tenantId: 'acme',
-      operation: 'echo',
-      apiVersion: '1.0.0',
-      inputSchemaDigest: operation.inputSchemaDigest,
-      outputSchemaDigest: operation.outputSchemaDigest,
-      arguments: { marker: 'remote' },
-    });
-    expect(store.getTask('remote-task-ok')).toMatchObject({ state: 'running' });
+    await service.dispatchOutbox();
+    expect(remoteIq).toHaveBeenCalledTimes(1);
+    getDb().prepare("UPDATE xmpp_agent_dispatch_outbox SET next_attempt_at = '2000-01-01T00:00:00.000Z'").run();
+    await service.dispatchOutbox();
+    expect(remoteIq).toHaveBeenCalledTimes(2);
+    expect(seen[1]).toBe(seen[0]);
+    expect(store.dueDispatches()).toHaveLength(0);
+    expect(store.getTaskByWireId('remote-task-abcdefghijkl')?.taskId).toBe(task.taskId);
 
     await expect(
       service.acceptRemoteEvent({
-        taskId: 'remote-task-ok',
-        type: 'completed',
-        from: 'attacker@agents.test/resource',
-        to: 'external@agents.test',
-        payload: { result: { response: 'forged' } },
+        taskId: 'remote-task-abcdefghijkl',
+        eventId: 'remote-event-1',
+        revision: 1,
+        type: 'status',
+        from: 'attacker@remote.test',
+        to: principal.fullJid,
+        payload: { state: 'running', updatedAt: '2026-07-28T00:01:00.000Z' },
       }),
-    ).rejects.toThrow('task event sender mismatch');
-    expect(store.getTask('remote-task-ok')).toMatchObject({ state: 'running' });
-
+    ).rejects.toThrow('not found');
+    const event = {
+      taskId: 'remote-task-abcdefghijkl',
+      eventId: 'remote-event-1',
+      revision: 1,
+      type: 'status' as const,
+      from: manifest.agent.jid,
+      to: principal.fullJid,
+      payload: { state: 'running', updatedAt: '2026-07-28T00:01:00.000Z' },
+    };
+    await expect(service.acceptRemoteEvent({ ...event, from: 'attacker@remote.test/resource' })).rejects.toThrowError(
+      'task event not found',
+    );
+    await service.acceptRemoteEvent(event);
+    await service.acceptRemoteEvent(event);
+    await expect(
+      service.acceptRemoteEvent({
+        ...event,
+        eventId: 'remote-event-conflict',
+        payload: { state: 'cancelling', updatedAt: '2026-07-28T00:01:00.000Z' },
+      }),
+    ).rejects.toThrowError('conflicting task event revision');
     await service.acceptRemoteEvent({
-      taskId: 'remote-task-ok',
-      type: 'completed',
-      from: 'mike@agents.test/worker',
-      to: 'external@agents.test',
-      payload: { result: { response: 'remote-ok' } },
+      taskId: 'remote-task-abcdefghijkl',
+      eventId: 'remote-event-gap',
+      revision: 3,
+      type: 'progress',
+      from: manifest.agent.jid,
+      to: principal.fullJid,
+      payload: { percent: 75 },
     });
-    expect(store.getTask('remote-task-ok')).toMatchObject({ state: 'completed' });
+    expect(store.getTask(task.taskId)).toMatchObject({ state: 'running', revision: 3 });
+    expect(remoteIq.mock.calls.at(-1)?.[0].getChild('task-state-request', 'urn:xmpp:agent-task:0')).toBeDefined();
+
+    recoverTerminal = true;
+    await service.acceptRemoteEvent({
+      taskId: 'remote-task-abcdefghijkl',
+      eventId: 'remote-event-terminal-gap',
+      revision: 5,
+      type: 'progress',
+      from: manifest.agent.jid,
+      to: principal.fullJid,
+      payload: { percent: 100 },
+    });
+    expect(store.getTask(task.taskId)).toMatchObject({
+      state: 'completed',
+      revision: 5,
+      result: { structuredContent: { recovered: true } },
+      summary: 'Recovered completion',
+    });
     expect(transport.emit).not.toHaveBeenCalled();
   });
 
-  it('rejects cross-tenant remote invocation before creating or delivering a task', async () => {
+  it('rejects invalid input before admission and fail-closes permission-bearing tools', async () => {
+    const store = new XmppAgentGatewayStore();
+    const constrained = {
+      ...manifest,
+      agent: { ...manifest.agent, version: '2' },
+      tools: [
+        {
+          ...manifest.tools[0]!,
+          [AGENT_API_NS]: { requiredPermissions: ['remote.write'] },
+        },
+      ],
+    };
+    const registered = store.registerManifest(constrained, 'tenant-a');
+    store.activateManifest(constrained.agent.jid, constrained.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService(store);
     await expect(
-      service.acceptRemoteInvocation({
-        taskId: 'remote-task',
-        correlationId: 'remote-correlation',
-        callerJid: 'external@agents.test',
-        toJid: 'mike@agents.test',
-        tenantId: 'wrong-tenant',
-        operation: 'echo',
-        apiVersion: '1.0.0',
-        inputSchemaDigest: store.getAgent('mike@agents.test')!.operations[0]!.inputSchemaDigest,
-        outputSchemaDigest: store.getAgent('mike@agents.test')!.operations[0]!.outputSchemaDigest,
-        arguments: { marker: 'blocked' },
-      }),
-    ).rejects.toThrow('cross-tenant task invocation rejected');
-    expect(store.getTask('remote-task')).toBeNull();
-    expect(transport.deliver).not.toHaveBeenCalled();
+      service.acceptInvocation(
+        {
+          requestId: 'request-abcdefghijklmnop',
+          tool: 'echo',
+          apiVersion: '2',
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: constrained.agent.jid,
+          arguments: { text: 1 },
+        },
+        principal,
+      ),
+    ).rejects.toThrow('authorization');
+    expect(store.activeTaskCount(constrained.agent.jid)).toBe(0);
+  });
+
+  it('durably retries the identical remote cancellation IQ without asserting local state', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const cancelStanzas: string[] = [];
+    let cancelAttempts = 0;
+    const remoteIq = vi.fn(async (request: ReturnType<typeof xml>) => {
+      const invocation = parseTaskInvocation(request);
+      if (invocation) {
+        return buildAcceptedResult(
+          request,
+          {
+            requestId: invocation.requestId,
+            taskId: 'remote-task-cancelabcdefghi',
+            revision: 0,
+            created: '2026-07-28T00:00:00.000Z',
+            retainUntil: '2026-07-29T00:00:00.000Z',
+          },
+          manifest.agent.jid,
+        );
+      }
+      const cancel = request.getChild('cancel', 'urn:xmpp:agent-task:0');
+      if (!cancel) throw new Error('unexpected request');
+      cancelStanzas.push(request.toString());
+      cancelAttempts++;
+      if (cancelAttempts === 1) throw new Error('simulated cancellation timeout');
+      return xml(
+        'iq',
+        { type: 'result', id: request.attrs.id, from: manifest.agent.jid, to: principal.bareJid },
+        xml('cancel-accepted', {
+          xmlns: 'urn:xmpp:agent-task:0',
+          'task-id': 'remote-task-cancelabcdefghi',
+          revision: '1',
+        }),
+      );
+    });
+    const service = new XmppAgentGatewayService(store, transport, policy, undefined, remoteIq);
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-cancelabcdefghij',
+        tool: 'echo',
+        apiVersion: '1',
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+      },
+      principal,
+    );
+    await service.dispatchOutbox();
+    store.enqueueDispatch(task.taskId, 'task_cancel', { expectedRevision: 0, reason: 'stop' }, 'cancel-0');
+    await service.dispatchOutbox();
+    getDb()
+      .prepare(
+        "UPDATE xmpp_agent_dispatch_outbox SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE delivered_at IS NULL",
+      )
+      .run();
+    await service.dispatchOutbox();
+
+    expect(cancelStanzas).toHaveLength(2);
+    expect(cancelStanzas[1]).toBe(cancelStanzas[0]);
+    expect(store.getTask(task.taskId)).toMatchObject({ state: 'accepted', revision: 0 });
+    expect(store.dueDispatches()).toHaveLength(0);
   });
 });

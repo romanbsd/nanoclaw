@@ -1,231 +1,230 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { closeDb, getDb, initTestDb, runMigrations } from '../../db/index.js';
-import { digestJson, validateJson, validateManifest } from './schema.js';
-import { XmppAgentGatewayService } from './service.js';
-import { XmppAgentGatewayStore } from './store.js';
-import { createProtocolNamespaces } from '@agent-xmpp/protocol';
+import { AGENT_API_NS, type AgentApiManifest } from '@agent-xmpp/protocol';
 
-const manifest = {
-  specVersion: 'urn:solstice:agent-api:1' as const,
-  agent: { jid: 'reviewer@agents.test', name: 'reviewer', title: 'Reviewer', version: '1.0.0' },
-  capabilities: { progress: true, structuredOutput: true },
-  operations: [
+import { closeDb, getDb, initTestDb, runMigrations } from '../../db/index.js';
+import { digestJson } from './schema.js';
+import { XmppAgentGatewayStore } from './store.js';
+
+const manifest: AgentApiManifest = {
+  manifestSpecVersion: '0',
+  agent: { jid: 'mike@agents.test', name: 'mike', title: 'Mike', version: '1' },
+  tools: [
     {
-      name: 'review_branch',
-      description: 'Review a branch.',
+      name: 'review/自由',
+      description: 'Review a branch',
       inputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
         type: 'object',
-        properties: { branch: { type: 'string', minLength: 1 } },
+        properties: { branch: { type: 'string' } },
         required: ['branch'],
         additionalProperties: false,
       },
-      outputSchema: {
-        type: 'object',
-        properties: { summary: { type: 'string' } },
-        required: ['summary'],
-        additionalProperties: false,
-      },
-      tags: ['git', 'review'],
+      outputSchema: { type: 'object' },
+      annotations: { openWorldHint: false },
+      [AGENT_API_NS]: { supportsProgress: true },
     },
   ],
 };
 
-describe('XMPP agent gateway store', () => {
-  beforeEach(() => {
-    initTestDb();
-    runMigrations(getDb());
+function registerAndActivate(store: XmppAgentGatewayStore) {
+  const registered = store.registerManifest(manifest, 'tenant-a');
+  return store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+}
+
+function admit(store: XmppAgentGatewayStore, retainUntil = '2099-01-01T00:00:00.000Z') {
+  const registered = store.getAgent(manifest.agent.jid)!;
+  return store.admitTask({
+    callerJid: 'jane@agents.test',
+    notificationJid: 'jane@agents.test/device',
+    targetJid: manifest.agent.jid,
+    tenantId: 'tenant-a',
+    requestId: 'request-abcdefghijklmnop',
+    fingerprint: digestJson({ stable: true }),
+    tool: manifest.tools[0]!.name,
+    apiVersion: manifest.agent.version,
+    manifestHash: registered.manifestHash,
+    arguments: { branch: 'main' },
+    retainUntil,
+    dispatch: { kind: 'task_invoke', payload: { arguments: { branch: 'main' } } },
   });
+}
 
-  afterEach(() => closeDb());
+beforeEach(() => {
+  const db = initTestDb();
+  runMigrations(db);
+});
 
-  it('registers versioned manifests and returns complete endpoint descriptors', () => {
+afterEach(() => closeDb());
+
+describe('ProtoXEP manifest persistence', () => {
+  it('registers immutably without activation and activates only an exact hash', () => {
     const store = new XmppAgentGatewayStore();
-    const registered = store.registerManifest(manifest, 'acme');
-    expect(registered.manifestDigest).toBe(digestJson(manifest));
-    expect(registered.operations[0]?.inputSchemaDigest).toMatch(/^sha-256:/);
-
-    const [endpoint] = store.discover('acme', 'git review');
-    expect(endpoint?.endpointId).toBe('xmpp+mcp://reviewer@agents.test');
-    expect(endpoint?.tools[0]?.name).toBe('review_branch');
-    expect(store.discover('other', 'git')).toEqual([]);
-  });
-
-  it('keeps directory identities tenant-scoped', () => {
-    const store = new XmppAgentGatewayStore();
-    store.registerManifest(manifest, 'acme');
-    store.registerManifest(
-      {
-        ...manifest,
-        agent: { ...manifest.agent, jid: 'writer@agents.test', name: 'writer', title: 'Writer' },
-      },
-      'other',
-    );
-
-    expect(store.listAgents('acme').map((agent) => agent.manifest.agent.jid)).toEqual(['reviewer@agents.test']);
-    expect(store.listAgents('other').map((agent) => agent.manifest.agent.jid)).toEqual(['writer@agents.test']);
-  });
-
-  it('returns one version per JID when registrations share a timestamp', () => {
-    const store = new XmppAgentGatewayStore();
-    store.registerManifest(manifest, 'acme');
-    store.registerManifest(
-      {
-        ...manifest,
-        agent: { ...manifest.agent, version: '2.0.0' },
-      },
-      'acme',
-    );
-    getDb()
-      .prepare('UPDATE xmpp_agent_apis SET registered_at = ? WHERE jid = ?')
-      .run('2026-07-27T00:00:00.000Z', manifest.agent.jid);
-
-    const listed = store.listAgents('acme');
-    expect(listed).toHaveLength(1);
-    expect(listed[0]?.manifest.agent.version).toBe('2.0.0');
-  });
-
-  it('deduplicates task creation by caller and idempotency scope', () => {
-    const store = new XmppAgentGatewayStore();
-    const registered = store.registerManifest(manifest, 'acme');
-    const operation = registered.operations[0]!;
-    const base = {
-      rootTaskId: 'task-1',
-      callerJid: 'caller@agents.test',
-      targetJid: manifest.agent.jid,
-      tenantId: 'acme',
-      endpointId: `xmpp+mcp://${manifest.agent.jid}`,
-      operation: operation.name,
-      apiVersion: manifest.agent.version,
-      inputSchemaDigest: operation.inputSchemaDigest,
-      outputSchemaDigest: operation.outputSchemaDigest,
-      arguments: { branch: 'main' },
-      state: 'accepted' as const,
-      attempt: 1,
-      idempotencyKey: 'same',
-      correlationId: 'request-1',
-      createdAt: new Date().toISOString(),
-    };
-    expect(store.createTask({ ...base, taskId: 'task-1' }).taskId).toBe('task-1');
-    expect(store.createTask({ ...base, taskId: 'task-2', rootTaskId: 'task-2' }).taskId).toBe('task-1');
-    store.addTaskWaiter('task-1', 'request-1', 'ag-1', 'session-1');
-    store.addTaskWaiter('task-1', 'request-2', 'ag-1', 'session-1');
-    expect(store.takeTaskWaiters('task-1').map((waiter) => waiter.requestId)).toEqual(['request-1', 'request-2']);
-    expect(store.takeTaskWaiters('task-1')).toEqual([]);
-    expect(store.transition('task-1', 'completed', { result: { summary: 'ok' } }).state).toBe('completed');
-    expect(() => store.transition('task-1', 'failed')).toThrow(/terminal/);
-  });
-
-  it('persists lifecycle events and state transitions atomically', () => {
-    const store = new XmppAgentGatewayStore();
-    const operation = store.registerManifest(manifest, 'acme').operations[0]!;
-    const now = new Date().toISOString();
-    store.createTask({
-      taskId: 'task-atomic',
-      rootTaskId: 'task-atomic',
-      callerJid: 'caller@agents.test',
-      targetJid: manifest.agent.jid,
-      tenantId: 'acme',
-      endpointId: `xmpp+mcp://${manifest.agent.jid}`,
-      operation: operation.name,
-      apiVersion: manifest.agent.version,
-      inputSchemaDigest: operation.inputSchemaDigest,
-      outputSchemaDigest: operation.outputSchemaDigest,
-      arguments: { branch: 'main' },
-      state: 'running',
-      attempt: 1,
-      correlationId: 'request-atomic',
-      createdAt: now,
-      acceptedAt: now,
-      startedAt: now,
-    });
-
-    const completed = store.applyEvent(
-      { type: 'completed', taskId: 'task-atomic', result: { summary: 'ok' } },
-      'completed',
-      { result: { summary: 'ok' } },
-    );
-    expect(completed).toMatchObject({ state: 'completed', result: { summary: 'ok' } });
-    expect(getDb().prepare('SELECT type FROM xmpp_agent_task_events WHERE task_id = ?').all('task-atomic')).toEqual([
-      { type: 'completed' },
-    ]);
-
+    const first = store.registerManifest(manifest, 'tenant-a');
+    expect(first.active).toBe(false);
+    expect(store.getAgent(manifest.agent.jid)).toBeNull();
+    expect(store.registerManifest(manifest, 'tenant-a').manifestHash).toBe(first.manifestHash);
     expect(() =>
-      store.applyEvent(
-        {
-          type: 'failed',
-          taskId: 'task-atomic',
-          error: { code: 'late', message: 'too late', retryable: false },
-        },
-        'failed',
+      store.registerManifest(
+        { ...manifest, agent: { ...manifest.agent, title: 'Changed without a new version' } },
+        'tenant-a',
       ),
-    ).toThrow(/terminal/);
-    expect(getDb().prepare('SELECT type FROM xmpp_agent_task_events WHERE task_id = ?').all('task-atomic')).toEqual([
-      { type: 'completed' },
-    ]);
+    ).toThrow('version conflict');
+    expect(() => store.activateManifest(manifest.agent.jid, manifest.agent.version, 'bad-hash')).toThrow(
+      'hash conflict',
+    );
+    expect(store.activateManifest(manifest.agent.jid, manifest.agent.version, first.manifestHash).active).toBe(true);
   });
 
-  it('records remote terminal events through the shared lifecycle path', async () => {
+  it('retains tombstones and protects versions referenced by retained tasks', () => {
     const store = new XmppAgentGatewayStore();
-    const operation = store.registerManifest(manifest, 'acme').operations[0]!;
-    const now = new Date().toISOString();
-    store.createTask({
-      taskId: 'task-remote',
-      rootTaskId: 'task-remote',
-      callerJid: 'caller@agents.test',
-      targetJid: manifest.agent.jid,
-      tenantId: 'acme',
-      endpointId: `xmpp+mcp://${manifest.agent.jid}`,
-      operation: operation.name,
-      apiVersion: manifest.agent.version,
-      inputSchemaDigest: operation.inputSchemaDigest,
-      outputSchemaDigest: operation.outputSchemaDigest,
-      arguments: { branch: 'main' },
-      state: 'running',
-      attempt: 1,
-      correlationId: 'request-remote',
-      createdAt: now,
-      acceptedAt: now,
-      startedAt: now,
-    });
-
-    await new XmppAgentGatewayService(store).acceptRemoteEvent({
-      taskId: 'task-remote',
-      type: 'completed',
-      from: `${manifest.agent.jid}/worker`,
-      to: 'caller@agents.test',
-      payload: { result: { summary: 'remote ok' } },
-    });
-
-    expect(store.getTask('task-remote')).toMatchObject({ state: 'completed', result: { summary: 'remote ok' } });
-    expect(getDb().prepare('SELECT type FROM xmpp_agent_task_events WHERE task_id = ?').all('task-remote')).toEqual([
-      { type: 'completed' },
-    ]);
-  });
-
-  it('validates manifests and discovery descriptors against an injected profile', () => {
-    const namespaces = createProtocolNamespaces({ namespaceRoot: 'urn:example', mediaVendor: 'example' });
-    const store = new XmppAgentGatewayStore(namespaces);
-    const customManifest = { ...manifest, specVersion: namespaces.api };
-    expect(store.registerManifest(customManifest, 'acme').manifest.specVersion).toBe('urn:example:agent-api:1');
-    expect(store.discover('acme', 'reviewer')[0]?.xmpp).toMatchObject({
-      endpointNode: namespaces.endpoint,
-      toolsNode: namespaces.api,
-      features: [namespaces.task],
-    });
-    expect(() => store.registerManifest(manifest, 'acme')).toThrow(/unsupported specVersion/);
+    registerAndActivate(store);
+    admit(store);
+    store.deactivateEndpoint(manifest.agent.jid);
+    expect(() => store.removeVersion(manifest.agent.jid, manifest.agent.version)).toThrow('retained by a task');
   });
 });
 
-describe('agent API validation', () => {
-  it('rejects unsafe manifests and validates common JSON Schema constraints', () => {
-    expect(validateManifest(manifest).agent.jid).toBe(manifest.agent.jid);
+describe('ProtoXEP task state and replay invariants', () => {
+  it('atomically admits a task with one durable dispatch and replays only an identical request', () => {
+    const store = new XmppAgentGatewayStore();
+    registerAndActivate(store);
+    const first = admit(store);
+    expect(first.replay).toBe(false);
+    expect(first.task.revision).toBe(0);
+    expect(store.dueDispatches()).toHaveLength(1);
+    expect(admit(store)).toMatchObject({ replay: true, task: { taskId: first.task.taskId } });
+    expect(store.dueDispatches()).toHaveLength(1);
     expect(() =>
-      validateManifest({ ...manifest, operations: [...manifest.operations, manifest.operations[0]] }),
-    ).toThrow(/duplicate/);
-    expect(validateJson(manifest.operations[0]!.inputSchema, { branch: '' })).toContain('$.branch is too short');
-    expect(validateJson(manifest.operations[0]!.inputSchema, { branch: 'main', surprise: true })).toContain(
-      '$.surprise is not allowed',
-    );
+      store.admitTask({
+        callerJid: first.task.callerJid,
+        notificationJid: first.task.notificationJid,
+        targetJid: first.task.targetJid,
+        tenantId: first.task.tenantId,
+        requestId: first.task.requestId,
+        fingerprint: digestJson({ stable: false }),
+        tool: first.task.tool,
+        apiVersion: first.task.apiVersion,
+        manifestHash: first.task.manifestHash,
+        arguments: first.task.arguments,
+        retainUntil: first.task.retainUntil,
+        dispatch: { kind: 'task_invoke', payload: {} },
+      }),
+    ).toThrow('replay conflict');
+  });
+
+  it('increments exactly once, persists one event, rejects stale/conflicting replays, and freezes terminals', () => {
+    const store = new XmppAgentGatewayStore();
+    registerAndActivate(store);
+    const task = admit(store).task;
+    const running = store.commitTransition({
+      taskId: task.taskId,
+      expectedRevision: 0,
+      eventId: 'evt-running',
+      type: 'status',
+      state: 'running',
+      payload: { state: 'running' },
+    });
+    expect(running.revision).toBe(1);
+    expect(store.listEvents(task.taskId)).toHaveLength(1);
+    expect(
+      store.commitTransition({
+        taskId: task.taskId,
+        expectedRevision: 0,
+        eventId: 'evt-running',
+        type: 'status',
+        state: 'running',
+        payload: { state: 'running' },
+      }).revision,
+    ).toBe(1);
+    expect(() =>
+      store.commitTransition({
+        taskId: task.taskId,
+        expectedRevision: 0,
+        eventId: 'evt-running',
+        type: 'status',
+        state: 'cancelling',
+        payload: { state: 'running' },
+      }),
+    ).toThrow('conflicting event replay');
+    expect(() =>
+      store.commitTransition({
+        taskId: task.taskId,
+        expectedRevision: 0,
+        eventId: 'evt-stale',
+        type: 'progress',
+        payload: { percent: 50 },
+      }),
+    ).toThrow('stale task revision');
+    const completed = store.commitTransition({
+      taskId: task.taskId,
+      expectedRevision: 1,
+      eventId: 'evt-completed',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [] } },
+      result: { content: [], isError: true },
+    });
+    expect(completed).toMatchObject({ state: 'completed', revision: 2, result: { isError: true } });
+    expect(() =>
+      store.commitTransition({
+        taskId: task.taskId,
+        expectedRevision: 2,
+        eventId: 'evt-after-terminal',
+        type: 'progress',
+        payload: {},
+      }),
+    ).toThrow('terminal task is immutable');
+  });
+
+  it('isolates opaque handles by agent group and session', () => {
+    const store = new XmppAgentGatewayStore();
+    registerAndActivate(store);
+    const task = admit(store).task;
+    const handle = store.issueHandle('task', task.taskId, 'group-a', 'session-a', task.retainUntil);
+    expect(handle).toMatch(/^task:[A-Za-z0-9_-]{22}$/);
+    expect(store.resolveHandle('task', handle, 'group-a', 'session-a')).toBe(task.taskId);
+    expect(store.resolveHandle('task', handle, 'group-a', 'session-b')).toBeNull();
+    expect(store.resolveHandle('task', handle, 'group-b', 'session-a')).toBeNull();
+  });
+
+  it('fails expired input and garbage-collects retained terminal tasks', () => {
+    const store = new XmppAgentGatewayStore();
+    registerAndActivate(store);
+    const task = admit(store, '2026-01-02T00:00:00.000Z').task;
+    store.commitTransition({
+      taskId: task.taskId,
+      expectedRevision: 0,
+      eventId: 'evt-input',
+      type: 'input_required',
+      state: 'input_required',
+      payload: { requestId: 'input-1' },
+      pendingInput: {
+        requestId: 'input-1',
+        question: 'Continue?',
+        inputSchema: { type: 'boolean' },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        expiresAt: '2026-01-01T00:01:00.000Z',
+      },
+    });
+    const swept = store.sweep('2026-01-01T00:02:00.000Z');
+    expect(swept.expiredInputs).toBe(1);
+    expect(store.getTask(task.taskId)).toMatchObject({
+      state: 'failed',
+      error: { code: 'nanoclaw:input-expired' },
+    });
+    expect(store.sweep('2026-01-03T00:00:00.000Z').retainedTasks).toBe(1);
+    expect(store.getTask(task.taskId)).toBeNull();
+  });
+
+  it('migration 102 removes the private tables while preserving XMPP identities', () => {
+    const tables = getDb()
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'xmpp_agent_%' ORDER BY name")
+      .all() as Array<{ name: string }>;
+    expect(tables.map((row) => row.name)).toContain('xmpp_agent_manifests');
+    expect(tables.map((row) => row.name)).not.toContain('xmpp_agent_apis');
+    expect(
+      getDb().prepare("SELECT name FROM sqlite_master WHERE type='table' AND name = 'xmpp_agent_identities'").get(),
+    ).toBeDefined();
   });
 });

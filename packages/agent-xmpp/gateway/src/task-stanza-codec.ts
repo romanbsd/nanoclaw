@@ -1,108 +1,99 @@
-/**
- * Gateway-private agent-task extension transported in normal message stanzas.
- * XEP-0359 supplies correlation IDs; the configured agent-task payload itself is
- * not an XEP. Invocations deliberately do NOT request XEP-0184 receipts: they are
- * side-effecting and carry their own lifecycle-event ack path (accepted/progress/
- * completed, keyed by task-id/correlation-id), so a blind receipt-driven resend would
- * risk executing a task more than once. Reliability rides task idempotency, not receipts.
- *
- * @see https://xmpp.org/extensions/xep-0359.html
- */
 import {
   DEFAULT_PROTOCOL_NAMESPACES,
+  JSON_MEDIA_TYPE,
   bareJid,
+  parseStrictJson,
+  taskEventTypes,
+  taskStates,
+  terminalTaskStates,
+  type AgentTaskEventType,
   type AgentTaskRecord,
+  type AgentTaskState,
   type AgentXmppNamespaces,
+  type McpToolResult,
+  type PendingTaskInput,
 } from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
 
+import { buildHash, parseHash } from './hash-codec.js';
+
 export interface ParsedTaskInvocation {
-  taskId: string;
-  correlationId: string;
-  operation: string;
+  requestId: string;
+  tool: string;
   apiVersion: string;
-  inputSchemaDigest: string;
-  outputSchemaDigest?: string;
+  manifestHash: string;
   callerJid: string;
+  notificationJid: string;
   toJid: string;
-  tenantId: string;
-  workspaceId?: string;
   arguments: unknown;
   deadline?: string;
 }
 
 export interface TaskWireEvent {
   taskId: string;
-  type: 'progress' | 'input_required' | 'input' | 'cancel_requested' | 'completed' | 'failed' | 'cancelled';
+  eventId: string;
+  revision: number;
+  type: AgentTaskEventType;
   from: string;
   to: string;
   payload: Record<string, unknown>;
 }
 
-export function parseTaskEvent(
-  stanza: Element,
-  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
-): TaskWireEvent | null {
-  if (stanza.name !== 'message') return null;
-  const event = stanza.getChild('event', namespaces.task);
-  if (!event?.attrs['task-id'] || !event.attrs.type) return null;
-  const type = String(event.attrs.type) as TaskWireEvent['type'];
-  if (!['progress', 'input_required', 'input', 'cancel_requested', 'completed', 'failed', 'cancelled'].includes(type))
-    return null;
-  try {
-    return {
-      taskId: String(event.attrs['task-id']),
-      type,
-      from: String(stanza.attrs.from ?? ''),
-      to: String(stanza.attrs.to ?? ''),
-      payload: JSON.parse(event.getText() || '{}') as Record<string, unknown>,
-    };
-  } catch {
-    return null;
-  }
+export interface AcceptedTask {
+  requestId: string;
+  taskId: string;
+  revision: 0;
+  created: string;
+  retainUntil: string;
 }
 
-export function buildTaskEvent(
-  event: TaskWireEvent,
-  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
-): Element {
-  return xml(
-    'message',
-    { from: event.from, to: event.to, type: 'normal', id: `${event.type}-${event.taskId}` },
-    xml('event', { xmlns: namespaces.task, 'task-id': event.taskId, type: event.type }, JSON.stringify(event.payload)),
-  );
+export interface TaskStateSnapshot {
+  taskId: string;
+  endpoint: string;
+  state: AgentTaskState;
+  revision: number;
+  apiVersion: string;
+  manifestHash: string;
+  created: string;
+  updated: string;
+  retainUntil: string;
+  deadline?: string;
+  resultAvailable: boolean;
+  pendingInput?: PendingTaskInput;
+}
+
+export interface TaskResultSnapshot {
+  taskId: string;
+  state: Extract<AgentTaskState, 'cancelled' | 'failed' | 'completed'>;
+  revision: number;
+  result?: McpToolResult;
+  error?: { code: string; message: string; retryable: boolean; details?: Record<string, unknown> };
+  summary?: string;
 }
 
 export function parseTaskInvocation(
   stanza: Element,
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): ParsedTaskInvocation | null {
-  if (stanza.name !== 'message') return null;
+  if (stanza.name !== 'iq' || stanza.attrs.type !== 'set') return null;
   const invoke = stanza.getChild('invoke', namespaces.task);
   if (!invoke) return null;
-  const caller = invoke.getChild('caller');
-  const context = invoke.getChild('context');
   const argumentsElement = invoke.getChild('arguments');
-  if (!invoke.attrs['task-id'] || !invoke.attrs.operation || !invoke.attrs['api-version'] || !argumentsElement)
-    return null;
-  let args: unknown;
-  try {
-    args = JSON.parse(argumentsElement.getText());
-  } catch {
-    return null;
+  const requestId = String(invoke.attrs['request-id'] ?? '');
+  const tool = String(invoke.attrs.tool ?? '');
+  const apiVersion = String(invoke.attrs['api-version'] ?? '');
+  if (!requestId || !tool || !apiVersion || argumentsElement?.attrs['media-type'] !== JSON_MEDIA_TYPE) {
+    throw new Error('invoke is missing required attributes or JSON arguments');
   }
   return {
-    taskId: String(invoke.attrs['task-id']),
-    correlationId: String(invoke.attrs['correlation-id'] ?? ''),
-    operation: String(invoke.attrs.operation),
-    apiVersion: String(invoke.attrs['api-version']),
-    inputSchemaDigest: String(invoke.attrs['input-schema-digest'] ?? ''),
-    outputSchemaDigest: invoke.attrs['output-schema-digest'] ? String(invoke.attrs['output-schema-digest']) : undefined,
-    callerJid: String(caller?.attrs.jid ?? stanza.attrs.from ?? ''),
+    requestId,
+    tool,
+    apiVersion,
+    manifestHash: parseHash(invoke, 'manifest-hash').value,
+    callerJid: bareJid(String(stanza.attrs.from ?? '')),
+    notificationJid: String(stanza.attrs.from ?? ''),
     toJid: bareJid(String(stanza.attrs.to ?? '')),
-    tenantId: String(context?.attrs['tenant-id'] ?? 'default'),
-    workspaceId: context?.attrs['workspace-id'] ? String(context.attrs['workspace-id']) : undefined,
-    arguments: args,
+    arguments: parseStrictJson(argumentsElement.getText()),
     deadline: invoke.getChildText('deadline') ?? undefined,
   };
 }
@@ -111,32 +102,348 @@ export function buildTaskInvocation(
   task: AgentTaskRecord,
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): Element {
-  const invokeChildren: Element[] = [
-    xml('caller', { jid: task.callerJid, kind: 'agent' }),
-    xml('context', {
-      'tenant-id': task.tenantId,
-      ...(task.workspaceId ? { 'workspace-id': task.workspaceId } : {}),
-    }),
-    xml('arguments', { 'media-type': 'application/json' }, JSON.stringify(task.arguments)),
-  ];
-  if (task.deadline) invokeChildren.push(xml('deadline', {}, task.deadline));
   return xml(
-    'message',
-    { from: task.callerJid, to: task.targetJid, type: 'normal', id: `invoke-${task.taskId}` },
-    xml('origin-id', { xmlns: 'urn:xmpp:sid:0', id: task.correlationId }),
+    'iq',
+    {
+      from: task.callerJid,
+      to: task.targetJid,
+      type: 'set',
+      id: `invoke-${task.requestId}`,
+    },
     xml(
       'invoke',
       {
         xmlns: namespaces.task,
-        'task-id': task.taskId,
-        'correlation-id': task.correlationId,
-        operation: task.operation,
+        'request-id': task.requestId,
+        tool: task.tool,
         'api-version': task.apiVersion,
-        'input-schema-digest': task.inputSchemaDigest,
-        ...(task.outputSchemaDigest ? { 'output-schema-digest': task.outputSchemaDigest } : {}),
-        'response-mode': 'deferred',
       },
-      ...invokeChildren,
+      xml('manifest-hash', {}, buildHash(task.manifestHash)),
+      xml('arguments', { 'media-type': JSON_MEDIA_TYPE }, JSON.stringify(task.arguments)),
+      ...(task.deadline ? [xml('deadline', {}, task.deadline)] : []),
     ),
   );
+}
+
+export function buildAcceptedResult(
+  request: Element,
+  accepted: AcceptedTask,
+  from: string,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
+  return xml(
+    'iq',
+    { type: 'result', id: request.attrs.id, from, to: request.attrs.from },
+    xml('accepted', {
+      xmlns: namespaces.task,
+      'request-id': accepted.requestId,
+      'task-id': accepted.taskId,
+      revision: '0',
+      created: accepted.created,
+      'retain-until': accepted.retainUntil,
+    }),
+  );
+}
+
+export function parseAcceptedResult(
+  stanza: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): AcceptedTask | null {
+  if (stanza.name !== 'iq' || stanza.attrs.type !== 'result') return null;
+  const accepted = stanza.getChild('accepted', namespaces.task);
+  if (!accepted) return null;
+  const revision = Number(accepted.attrs.revision);
+  if (revision !== 0) throw new Error('accepted task must start at revision 0');
+  const parsed: AcceptedTask = {
+    requestId: String(accepted.attrs['request-id'] ?? ''),
+    taskId: String(accepted.attrs['task-id'] ?? ''),
+    revision: 0,
+    created: String(accepted.attrs.created ?? ''),
+    retainUntil: String(accepted.attrs['retain-until'] ?? ''),
+  };
+  if (!parsed.requestId || !parsed.taskId || !parsed.created || !parsed.retainUntil) {
+    throw new Error('accepted task is missing required attributes');
+  }
+  if (!isOpaqueId(parsed.requestId) || !isOpaqueId(parsed.taskId)) {
+    throw new Error('accepted task contains an invalid opaque identifier');
+  }
+  return parsed;
+}
+
+export function buildTaskStateResponse(
+  request: Element,
+  task: AgentTaskRecord,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
+  return xml(
+    'iq',
+    { type: 'result', id: request.attrs.id, from: task.targetJid, to: request.attrs.from },
+    xml(
+      'task-state',
+      {
+        xmlns: namespaces.task,
+        'task-id': task.taskId,
+        endpoint: task.targetJid,
+        state: task.state,
+        revision: String(task.revision),
+        'api-version': task.apiVersion,
+        created: task.createdAt,
+        updated: task.updatedAt,
+        'retain-until': task.retainUntil,
+        'result-available': terminalTaskStates.has(task.state) ? 'true' : 'false',
+        ...(task.deadline ? { deadline: task.deadline } : {}),
+      },
+      xml('manifest-hash', {}, xml('hash', { xmlns: namespaces.hashes, algo: 'sha-256' }, task.manifestHash)),
+      ...(task.pendingInput
+        ? [xml('pending-input', { 'media-type': JSON_MEDIA_TYPE }, JSON.stringify(task.pendingInput))]
+        : []),
+    ),
+  );
+}
+
+export function buildTaskResultResponse(
+  request: Element,
+  task: AgentTaskRecord,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
+  const payload =
+    task.state === 'completed'
+      ? { result: task.result, ...(task.summary ? { summary: task.summary } : {}) }
+      : task.state === 'failed'
+        ? { error: task.error }
+        : {};
+  return xml(
+    'iq',
+    { type: 'result', id: request.attrs.id, from: task.targetJid, to: request.attrs.from },
+    xml(
+      'task-result',
+      {
+        xmlns: namespaces.task,
+        'task-id': task.taskId,
+        state: task.state,
+        revision: String(task.revision),
+        'media-type': JSON_MEDIA_TYPE,
+      },
+      JSON.stringify(payload),
+    ),
+  );
+}
+
+export function buildTaskStateRequest(task: AgentTaskRecord, remoteTaskId: string): Element {
+  return xml(
+    'iq',
+    {
+      from: task.callerJid,
+      to: task.targetJid,
+      type: 'get',
+      id: `state-${task.taskId}-${task.revision}`,
+    },
+    xml('task-state-request', { xmlns: DEFAULT_PROTOCOL_NAMESPACES.task, 'task-id': remoteTaskId }),
+  );
+}
+
+export function buildTaskResultRequest(task: AgentTaskRecord, remoteTaskId: string): Element {
+  return xml(
+    'iq',
+    {
+      from: task.callerJid,
+      to: task.targetJid,
+      type: 'get',
+      id: `result-${task.taskId}-${task.revision}`,
+    },
+    xml('task-result-request', { xmlns: DEFAULT_PROTOCOL_NAMESPACES.task, 'task-id': remoteTaskId }),
+  );
+}
+
+export function buildTaskCancellation(
+  task: AgentTaskRecord,
+  remoteTaskId: string,
+  expectedRevision: number,
+  reason?: string,
+): Element {
+  return xml(
+    'iq',
+    {
+      from: task.callerJid,
+      to: task.targetJid,
+      type: 'set',
+      id: `cancel-${task.taskId}-${expectedRevision}`,
+    },
+    xml(
+      'cancel',
+      {
+        xmlns: DEFAULT_PROTOCOL_NAMESPACES.task,
+        'task-id': remoteTaskId,
+        'expected-revision': String(expectedRevision),
+      },
+      ...(reason ? [xml('reason', {}, reason)] : []),
+    ),
+  );
+}
+
+export function buildTaskInput(
+  task: AgentTaskRecord,
+  remoteTaskId: string,
+  requestId: string,
+  expectedRevision: number,
+  input: unknown,
+): Element {
+  return xml(
+    'iq',
+    {
+      from: task.callerJid,
+      to: task.targetJid,
+      type: 'set',
+      id: `input-${task.taskId}-${expectedRevision}`,
+    },
+    xml(
+      'provide-input',
+      {
+        xmlns: DEFAULT_PROTOCOL_NAMESPACES.task,
+        'task-id': remoteTaskId,
+        'request-id': requestId,
+        'expected-revision': String(expectedRevision),
+      },
+      xml('input', { 'media-type': JSON_MEDIA_TYPE }, JSON.stringify(input)),
+    ),
+  );
+}
+
+export function parseTaskActionResult(
+  stanza: Element,
+  name: 'cancel-accepted' | 'input-accepted',
+): { taskId: string; revision: number } | null {
+  if (stanza.name !== 'iq' || stanza.attrs.type !== 'result') return null;
+  const accepted = stanza.getChild(name, DEFAULT_PROTOCOL_NAMESPACES.task);
+  if (!accepted) return null;
+  const taskId = String(accepted.attrs['task-id'] ?? '');
+  const revision = Number(accepted.attrs.revision);
+  if (!isOpaqueId(taskId) || !Number.isSafeInteger(revision) || revision < 1) {
+    throw new Error(`invalid ${name} result`);
+  }
+  return { taskId, revision };
+}
+
+export function parseTaskStateResult(stanza: Element): TaskStateSnapshot | null {
+  if (stanza.name !== 'iq' || stanza.attrs.type !== 'result') return null;
+  const state = stanza.getChild('task-state', DEFAULT_PROTOCOL_NAMESPACES.task);
+  if (!state) return null;
+  const taskState = String(state.attrs.state ?? '') as AgentTaskState;
+  const taskId = String(state.attrs['task-id'] ?? '');
+  const revision = Number(state.attrs.revision);
+  const endpoint = bareJid(String(state.attrs.endpoint ?? ''));
+  const apiVersion = String(state.attrs['api-version'] ?? '');
+  const created = String(state.attrs.created ?? '');
+  const updated = String(state.attrs.updated ?? '');
+  const retainUntil = String(state.attrs['retain-until'] ?? '');
+  if (
+    !isOpaqueId(taskId) ||
+    !taskStates.includes(taskState) ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0 ||
+    !endpoint ||
+    !apiVersion ||
+    !created ||
+    !updated ||
+    !retainUntil
+  ) {
+    throw new Error('invalid task-state result');
+  }
+  const pending = state.getChild('pending-input');
+  if (pending && pending.attrs['media-type'] !== JSON_MEDIA_TYPE) {
+    throw new Error('pending task input must use application/json');
+  }
+  return {
+    taskId,
+    endpoint,
+    state: taskState,
+    revision,
+    apiVersion,
+    manifestHash: parseHash(state, 'manifest-hash').value,
+    created,
+    updated,
+    retainUntil,
+    deadline: state.attrs.deadline ? String(state.attrs.deadline) : undefined,
+    resultAvailable: state.attrs['result-available'] === 'true',
+    pendingInput: pending ? (parseStrictJson(pending.getText()) as PendingTaskInput) : undefined,
+  };
+}
+
+export function parseTaskResult(stanza: Element): TaskResultSnapshot | null {
+  if (stanza.name !== 'iq' || stanza.attrs.type !== 'result') return null;
+  const result = stanza.getChild('task-result', DEFAULT_PROTOCOL_NAMESPACES.task);
+  if (!result) return null;
+  const taskId = String(result.attrs['task-id'] ?? '');
+  const state = String(result.attrs.state ?? '') as TaskResultSnapshot['state'];
+  const revision = Number(result.attrs.revision);
+  if (
+    !isOpaqueId(taskId) ||
+    !terminalTaskStates.has(state) ||
+    !Number.isSafeInteger(revision) ||
+    revision < 1 ||
+    result.attrs['media-type'] !== JSON_MEDIA_TYPE
+  ) {
+    throw new Error('invalid task-result');
+  }
+  const payload = parseStrictJson(result.getText() || '{}') as Record<string, unknown>;
+  return {
+    taskId,
+    state,
+    revision,
+    result: payload.result as McpToolResult | undefined,
+    error: payload.error as TaskResultSnapshot['error'],
+    summary: typeof payload.summary === 'string' ? payload.summary : undefined,
+  };
+}
+
+export function parseTaskEvent(
+  stanza: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): TaskWireEvent | null {
+  if (stanza.name !== 'message') return null;
+  const event = stanza.getChild('event', namespaces.task);
+  if (!event) return null;
+  const type = String(event.attrs.type ?? '') as AgentTaskEventType;
+  if (!taskEventTypes.includes(type)) {
+    throw new Error('unknown task event type');
+  }
+  const revision = Number(event.attrs.revision);
+  if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('invalid task event revision');
+  const taskId = String(event.attrs['task-id'] ?? '');
+  const eventId = String(event.attrs['event-id'] ?? '');
+  if (!isOpaqueId(taskId) || !isOpaqueId(eventId)) throw new Error('invalid task event identifier');
+  return {
+    taskId,
+    eventId,
+    revision,
+    type,
+    from: String(stanza.attrs.from ?? ''),
+    to: String(stanza.attrs.to ?? ''),
+    payload: parseStrictJson(event.getText() || '{}') as Record<string, unknown>,
+  };
+}
+
+export function buildTaskEvent(
+  event: TaskWireEvent,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): Element {
+  return xml(
+    'message',
+    { from: event.from, to: event.to, type: 'normal', id: event.eventId },
+    xml(
+      'event',
+      {
+        xmlns: namespaces.task,
+        'task-id': event.taskId,
+        'event-id': event.eventId,
+        revision: String(event.revision),
+        type: event.type,
+      },
+      JSON.stringify(event.payload),
+    ),
+  );
+}
+
+export function isOpaqueId(value: string): boolean {
+  return /^[A-Za-z0-9._~-]{22,128}$/.test(value);
 }

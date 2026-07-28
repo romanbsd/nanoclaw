@@ -397,14 +397,14 @@ Remote XMPP peers discover the gateway and logical agents with [XEP-0030: Servic
 
 The implemented queries are:
 
-| Target and query                                                 | Result                                                                                       |
-| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Component `disco#info`                                           | Gateway identity and supported discovery/task namespaces                                     |
+| Target and query                                               | Result                                                                                       |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Component `disco#info`                                         | Gateway identity and supported discovery/task namespaces                                     |
 | Component `disco#items`, node `urn:solstice:agent-directory:1` | Tenant-visible logical-agent JIDs                                                            |
 | Agent `disco#info`, node `urn:solstice:mcp-endpoint:1`         | Canonical endpoint ID, title, version, manifest digest, availability, and cold-start support |
 | Agent `disco#items`, node `urn:solstice:agent-api:1`           | Operation nodes                                                                              |
-| Agent operation `disco#info`                                     | Name, description, version, schema digests, and MCP annotations                              |
-| Agent `<schema/>` query                                          | Input or output JSON Schema and its digest                                                   |
+| Agent operation `disco#info`                                   | Name, description, version, schema digests, and MCP annotations                              |
+| Agent `<schema/>` query                                        | Input or output JSON Schema and its digest                                                   |
 
 The canonical endpoint form is:
 
@@ -709,11 +709,7 @@ pnpm run test:xmpp-e2e
 
 The live integration test starts Openfire, connects the real embedded component, and exercises the production IQ handler and durable manifest store.
 
-For an operator-facing local demonstration, `pnpm run demo:xmpp-agents` starts Openfire, the embedded gateway, orchestrator, Rapid-MLX/OpenCode, and two independently provisioned agents, Jane and Mike. It uses the Node executable that launched the demo, including Node 26. Its smoke client exits before the “ready” banner; full-JID reply routing additionally ensures that a simultaneously connected operator resource cannot race with a test resource using the same account.
-
-The demo disables Rapid-MLX prefix caching. Jane and Mike have different large system prompts, and retaining the first agent's KV cache can leave insufficient Metal headroom to admit the second request even though the 12B model itself fits in unified memory.
-
-Rapid-MLX versions before v0.10.12 have a Gemma 4 tool-parser defect that affects the nested `arguments` object used by `agents.call_tool`: the non-balanced matcher stops at the first nested `}`, which truncates the call before sibling fields. The model may appear to select `agents.call_tool`, but NanoClaw cannot create the target task because its arguments are malformed. The fix was merged in [Rapid-MLX PR #1102](https://github.com/raullenchai/Rapid-MLX/pull/1102) and is scheduled for v0.10.12. NanoClaw keeps the correct structured Agent API instead of adding a provider-specific flattened argument format.
+For an operator-facing local demonstration, `pnpm run demo:xmpp-agents` starts Openfire, the embedded gateway, orchestrator, OpenCode backed by Ollama, and two independently provisioned agents, Jane and Mike. It defaults to the local Ollama OpenAI-compatible endpoint at `http://127.0.0.1:11434/v1` and the `qwen3.6:35b-a3b-nvfp4` model. The selected model must already be present; the harness reuses a running Ollama server or starts `ollama serve` when the local endpoint is unavailable. It uses the Node executable that launched the demo, including Node 26. Its smoke client exits before the “ready” banner; full-JID reply routing additionally ensures that a simultaneously connected operator resource cannot race with a test resource using the same account.
 
 One cold-start limitation remains in the local harness: on a newly created Openfire volume, the admin bootstrap can confirm the XEP-0114 default secret while the component socket accepts TCP but does not answer the initial stream header. Reusing a previously initialized volume worked, but repeated clean-volume verification reproduced the silent handshake. Until that Openfire bootstrap race is fixed, a completely fresh `demo:xmpp-agents` run is not considered verified even though the standalone embedded Openfire E2E suite passes.
 

@@ -1,32 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import type { InboundMessage } from './agent-message.js';
-import { createProtocolNamespaces, DEFAULT_PROTOCOL_NAMESPACES, DEFAULT_PROTOCOL_PROFILE } from './namespaces.js';
+import { DEFAULT_PROTOCOL_NAMESPACES, JSON_MEDIA_TYPE, JSON_SCHEMA_MEDIA_TYPE } from './namespaces.js';
 import { bareJid } from './jid.js';
+import { parseStrictJson } from './strict-json.js';
 
-describe('protocol profile', () => {
+describe('ProtoXEP protocol contract', () => {
   it('normalizes resource-qualified JIDs at the shared protocol boundary', () => {
     expect(bareJid('agent@example.org/worker')).toBe('agent@example.org');
     expect(bareJid('agent@example.org')).toBe('agent@example.org');
   });
 
-  it('uses Solstice identifiers by default', () => {
-    expect(DEFAULT_PROTOCOL_PROFILE).toEqual({ namespaceRoot: 'urn:solstice', mediaVendor: 'solstice' });
-    expect(DEFAULT_PROTOCOL_NAMESPACES.api).toBe('urn:solstice:agent-api:1');
-    expect(DEFAULT_PROTOCOL_NAMESPACES.taskMediaType).toBe('application/vnd.solstice.agent-task+json');
+  it('uses the fixed ProtoXEP v0 namespaces and standard JSON media types', () => {
+    expect(DEFAULT_PROTOCOL_NAMESPACES.directory).toBe('urn:xmpp:agent-directory:0');
+    expect(DEFAULT_PROTOCOL_NAMESPACES.api).toBe('urn:xmpp:agent-api:0');
+    expect(DEFAULT_PROTOCOL_NAMESPACES.tools).toBe('urn:xmpp:agent-tools:0');
+    expect(DEFAULT_PROTOCOL_NAMESPACES.tool).toBe('urn:xmpp:agent-tool:0');
+    expect(DEFAULT_PROTOCOL_NAMESPACES.endpoint).toBe('urn:xmpp:agent-endpoint:0');
+    expect(DEFAULT_PROTOCOL_NAMESPACES.task).toBe('urn:xmpp:agent-task:0');
+    expect(JSON_MEDIA_TYPE).toBe('application/json');
+    expect(JSON_SCHEMA_MEDIA_TYPE).toBe('application/schema+json');
   });
 
-  it('derives every vendor identifier from an explicit custom profile', () => {
-    expect(createProtocolNamespaces({ namespaceRoot: 'urn:example:', mediaVendor: 'example' })).toEqual({
-      directory: 'urn:example:agent-directory:1',
-      api: 'urn:example:agent-api:1',
-      operation: 'urn:example:agent-operation:1',
-      endpoint: 'urn:example:mcp-endpoint:1',
-      endpointInfo: 'urn:example:mcp-endpoint-info:1',
-      toolInfo: 'urn:example:mcp-tool-info:1',
-      task: 'urn:example:agent-task:1',
-      taskMediaType: 'application/vnd.example.agent-task+json',
-      fileMediaType: 'application/vnd.example.file-message+json',
-    });
+  it('strictly parses JSON before canonicalization', () => {
+    expect(parseStrictJson('{"ok":[true,null,1]}')).toEqual({ ok: [true, null, 1] });
+    expect(() => parseStrictJson('{"a":1,"a":2}')).toThrow('duplicate');
+    expect(() => parseStrictJson('"\\ud800"')).toThrow('surrogate');
+    expect(() => parseStrictJson('9007199254740993')).toThrow('lossless');
+    expect(() => parseStrictJson('{} trailing')).toThrow('trailing');
   });
 });
 

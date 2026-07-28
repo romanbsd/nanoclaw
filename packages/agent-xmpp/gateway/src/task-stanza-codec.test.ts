@@ -1,39 +1,53 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildTaskEvent, buildTaskInvocation, parseTaskEvent, parseTaskInvocation } from './task-stanza-codec.js';
-import { createProtocolNamespaces } from '@agent-xmpp/protocol';
+import {
+  buildAcceptedResult,
+  buildTaskCancellation,
+  buildTaskEvent,
+  buildTaskInput,
+  buildTaskInvocation,
+  buildTaskResultRequest,
+  buildTaskStateRequest,
+  parseAcceptedResult,
+  parseTaskActionResult,
+  parseTaskEvent,
+  parseTaskInvocation,
+  parseTaskResult,
+  parseTaskStateResult,
+} from './task-stanza-codec.js';
+import type { AgentTaskRecord } from '@agent-xmpp/protocol';
+import { xml } from '@xmpp/xml';
+
+const task: AgentTaskRecord = {
+  taskId: 'task-abcdefghijklmnopqrstuv',
+  requestId: 'req-abcdefghijklmnopqrstuv',
+  callerJid: 'caller@agents.test',
+  notificationJid: 'caller@agents.test/device',
+  targetJid: 'target@agents.test',
+  tenantId: 'acme',
+  tool: 'review',
+  apiVersion: '1.0.0',
+  manifestHash: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+  arguments: { branch: 'main' },
+  state: 'accepted',
+  revision: 0,
+  fingerprint: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+  createdAt: '2026-07-13T00:00:00.000Z',
+  updatedAt: '2026-07-13T00:00:00.000Z',
+  deadline: '2026-07-13T00:10:00.000Z',
+  retainUntil: '2026-07-14T00:00:00.000Z',
+};
 
 describe('agent task stanza codec', () => {
   it('round-trips the durable invocation contract', () => {
-    const stanza = buildTaskInvocation({
-      taskId: 'task-1',
-      rootTaskId: 'task-1',
-      callerJid: 'caller@agents.test',
-      targetJid: 'target@agents.test',
-      tenantId: 'acme',
-      workspaceId: 'engineering',
-      endpointId: 'xmpp+mcp://target@agents.test',
-      operation: 'review',
-      apiVersion: '1.0.0',
-      inputSchemaDigest: 'sha-256:input',
-      outputSchemaDigest: 'sha-256:output',
-      arguments: { branch: 'main' },
-      state: 'accepted',
-      attempt: 1,
-      correlationId: 'mcp-1',
-      createdAt: '2026-07-13T00:00:00.000Z',
-      deadline: '2026-07-13T00:10:00.000Z',
-    });
+    const stanza = buildTaskInvocation(task);
     expect(parseTaskInvocation(stanza)).toEqual({
-      taskId: 'task-1',
-      correlationId: 'mcp-1',
-      operation: 'review',
+      requestId: 'req-abcdefghijklmnopqrstuv',
+      tool: 'review',
       apiVersion: '1.0.0',
-      inputSchemaDigest: 'sha-256:input',
-      outputSchemaDigest: 'sha-256:output',
+      manifestHash: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       callerJid: 'caller@agents.test',
-      tenantId: 'acme',
-      workspaceId: 'engineering',
+      notificationJid: 'caller@agents.test',
       toJid: 'target@agents.test',
       arguments: { branch: 'main' },
       deadline: '2026-07-13T00:10:00.000Z',
@@ -43,28 +57,15 @@ describe('agent task stanza codec', () => {
   it('does NOT request a delivery receipt (side-effecting; no blind resend)', () => {
     // Task invocations rely on their own lifecycle-event acks + idempotency, not XEP-0184,
     // so a lost receipt can never trigger a duplicate (re-executing) invocation.
-    const stanza = buildTaskInvocation({
-      taskId: 'task-1',
-      rootTaskId: 'task-1',
-      callerJid: 'caller@agents.test',
-      targetJid: 'target@agents.test',
-      tenantId: 'acme',
-      endpointId: 'xmpp+mcp://target@agents.test',
-      operation: 'review',
-      apiVersion: '1.0.0',
-      inputSchemaDigest: 'sha-256:input',
-      arguments: { branch: 'main' },
-      state: 'accepted',
-      attempt: 1,
-      correlationId: 'mcp-1',
-      createdAt: '2026-07-13T00:00:00.000Z',
-    });
+    const stanza = buildTaskInvocation(task);
     expect(stanza.getChild('request', 'urn:xmpp:receipts')).toBeUndefined();
   });
 
   it('round-trips task lifecycle events', () => {
     const event = {
-      taskId: 'task-1',
+      taskId: task.taskId,
+      eventId: 'event-abcdefghijklmnopqrstuv',
+      revision: 1,
       type: 'completed' as const,
       from: 'target@agents.test',
       to: 'caller@agents.test',
@@ -73,18 +74,103 @@ describe('agent task stanza codec', () => {
     expect(parseTaskEvent(buildTaskEvent(event))).toEqual(event);
   });
 
-  it('round-trips tasks under an injected namespace profile', () => {
-    const namespaces = createProtocolNamespaces({ namespaceRoot: 'urn:example', mediaVendor: 'example' });
+  it('uses the fixed ProtoXEP task namespace', () => {
     const event = {
-      taskId: 'task-custom',
+      taskId: task.taskId,
+      eventId: 'event-abcdefghijklmnopqrstuv',
+      revision: 1,
       type: 'completed' as const,
       from: 'target@agents.test',
       to: 'caller@agents.test',
       payload: { result: { summary: 'ok' } },
     };
-    const stanza = buildTaskEvent(event, namespaces);
-    expect(stanza.getChild('event', 'urn:example:agent-task:1')).toBeDefined();
-    expect(parseTaskEvent(stanza, namespaces)).toEqual(event);
-    expect(parseTaskEvent(stanza)).toBeNull();
+    const stanza = buildTaskEvent(event);
+    expect(stanza.getChild('event', 'urn:xmpp:agent-task:0')).toBeDefined();
+    expect(parseTaskEvent(stanza)).toEqual(event);
+  });
+
+  it('round-trips durable revision-zero acceptance', () => {
+    const request = buildTaskInvocation(task);
+    const accepted = {
+      requestId: task.requestId,
+      taskId: task.taskId,
+      revision: 0 as const,
+      created: task.createdAt,
+      retainUntil: task.retainUntil,
+    };
+    expect(parseAcceptedResult(buildAcceptedResult(request, accepted, task.targetJid))).toEqual(accepted);
+  });
+
+  it('builds cancellation, input, and recovery IQs with the remote task identifier', () => {
+    const remoteTaskId = 'task-remoteabcdefghijklmnop';
+    expect(
+      buildTaskCancellation(task, remoteTaskId, 3, 'stop').getChild('cancel', 'urn:xmpp:agent-task:0')?.attrs,
+    ).toMatchObject({ 'task-id': remoteTaskId, 'expected-revision': '3' });
+    expect(
+      buildTaskInput(task, remoteTaskId, 'input-abcdefghijklmnopq', 4, { answer: 42 })
+        .getChild('provide-input', 'urn:xmpp:agent-task:0')
+        ?.getChildText('input'),
+    ).toBe('{"answer":42}');
+    expect(buildTaskStateRequest(task, remoteTaskId).attrs.type).toBe('get');
+    expect(buildTaskResultRequest(task, remoteTaskId).attrs.type).toBe('get');
+  });
+
+  it('parses authenticated action acknowledgements and recovery snapshots', () => {
+    const remoteTaskId = 'task-remoteabcdefghijklmnop';
+    const action = xml(
+      'iq',
+      { type: 'result' },
+      xml('cancel-accepted', {
+        xmlns: 'urn:xmpp:agent-task:0',
+        'task-id': remoteTaskId,
+        revision: '4',
+      }),
+    );
+    expect(parseTaskActionResult(action, 'cancel-accepted')).toEqual({ taskId: remoteTaskId, revision: 4 });
+
+    const state = xml(
+      'iq',
+      { type: 'result' },
+      xml(
+        'task-state',
+        {
+          xmlns: 'urn:xmpp:agent-task:0',
+          'task-id': remoteTaskId,
+          endpoint: task.targetJid,
+          state: 'completed',
+          revision: '5',
+          'api-version': task.apiVersion,
+          created: task.createdAt,
+          updated: task.updatedAt,
+          'retain-until': task.retainUntil,
+          'result-available': 'true',
+        },
+        xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, task.manifestHash)),
+      ),
+    );
+    expect(parseTaskStateResult(state)).toMatchObject({
+      taskId: remoteTaskId,
+      endpoint: task.targetJid,
+      state: 'completed',
+      revision: 5,
+      resultAvailable: true,
+    });
+
+    const result = xml(
+      'iq',
+      { type: 'result' },
+      xml(
+        'task-result',
+        {
+          xmlns: 'urn:xmpp:agent-task:0',
+          'task-id': remoteTaskId,
+          state: 'completed',
+          revision: '5',
+          'media-type': 'application/json',
+        },
+        JSON.stringify({ result: { content: [{ type: 'text', text: 'done' }], isError: false } }),
+      ),
+    );
+    expect(parseTaskResult(result)).toMatchObject({ taskId: remoteTaskId, state: 'completed', revision: 5 });
   });
 });

@@ -15,7 +15,7 @@ import { log } from '../log.js';
 import '../modules/xmpp-agent-gateway/index.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 import { XmppAgentGatewayService } from '../modules/xmpp-agent-gateway/service.js';
-import { getOrchestratorAgentByGroupId } from '../modules/xmpp-agent-gateway/orchestrator-store.js';
+import { DefaultGatewayAuthorizationPolicy } from '../modules/xmpp-agent-gateway/policy.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
 import { ensureXmppPeerDestination } from '../modules/xmpp-agent-gateway/peer-destination.js';
 import { resolveAskQuestionSelection } from './ask-question.js';
@@ -28,19 +28,22 @@ function createAdapter(): ChannelAdapter | null {
 
   let gateway: EmbeddedXmppGateway | null = null;
   let setup: ChannelSetup | null = null;
+  let gatewaySweep: ReturnType<typeof setInterval> | null = null;
   const gatewayConfig = loadConfig();
-  const store = new XmppAgentGatewayStore(gatewayConfig.protocolNamespaces);
-  const taskService = new XmppAgentGatewayService(store);
-
-  function tenantForSender(sender: string): string {
-    const group = getAgentGroupByXmppJid(bareJid(sender));
-    return group ? (getOrchestratorAgentByGroupId(group.id)?.tenant_id ?? 'default') : 'default';
-  }
+  const store = new XmppAgentGatewayStore();
+  const policy = new DefaultGatewayAuthorizationPolicy(
+    new Set([gatewayConfig.agentDomain, gatewayConfig.serverDomain, gatewayConfig.componentJid]),
+  );
+  const taskService = new XmppAgentGatewayService(store, undefined, policy, undefined, (stanza) => {
+    if (!gateway) throw new Error('XMPP gateway is not connected');
+    return gateway.requestIq(stanza);
+  });
 
   const handleIq = createXmppAgentIqHandler({
     componentJid: gatewayConfig.componentJid,
-    tenantForSender,
+    policy,
     store,
+    service: taskService,
     protocolNamespaces: gatewayConfig.protocolNamespaces,
   });
 
@@ -105,10 +108,6 @@ function createAdapter(): ChannelAdapter | null {
       setup.onAction(payload.questionId, selectedOption, payload.userId);
     },
 
-    async deliverTaskInvocation(task) {
-      await taskService.acceptRemoteInvocation(task);
-    },
-
     async deliverTaskEvent(event) {
       await taskService.acceptRemoteEvent(event);
     },
@@ -130,6 +129,12 @@ function createAdapter(): ChannelAdapter | null {
         };
       });
       await gateway.start();
+      gatewaySweep = setInterval(() => {
+        taskService.sweep();
+        void taskService.dispatchOutbox();
+      }, 5_000);
+      gatewaySweep.unref?.();
+      await taskService.dispatchOutbox();
       log.info('Embedded XMPP gateway started');
     },
 
@@ -137,6 +142,10 @@ function createAdapter(): ChannelAdapter | null {
       const running = gateway;
       gateway = null;
       setup = null;
+      if (gatewaySweep) {
+        clearInterval(gatewaySweep);
+        gatewaySweep = null;
+      }
       if (running) await running.stop();
     },
 
@@ -164,11 +173,6 @@ function createAdapter(): ChannelAdapter | null {
         typeof message.content === 'string'
           ? message.content
           : ((message.content as { text?: string })?.text ?? message.content);
-      if (content && typeof content === 'object' && 'agentTask' in content) {
-        return gateway.deliverTask(
-          (content as { agentTask: import('@agent-xmpp/protocol').AgentTaskRecord }).agentTask,
-        );
-      }
       if (content && typeof content === 'object' && 'agentTaskEvent' in content) {
         return gateway.deliverTaskEvent(
           (content as { agentTaskEvent: import('@agent-xmpp/gateway').TaskWireEvent }).agentTaskEvent,

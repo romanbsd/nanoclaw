@@ -1,62 +1,73 @@
 export const taskStates = [
-  'created',
-  'validating',
-  'rejected',
   'accepted',
-  'queued',
-  'starting',
   'running',
   'input_required',
   'cancelling',
   'cancelled',
   'failed',
-  'timed_out',
   'completed',
 ] as const;
 export type AgentTaskState = (typeof taskStates)[number];
 
-export const terminalTaskStates = new Set<AgentTaskState>([
-  'rejected',
-  'cancelled',
-  'failed',
-  'timed_out',
-  'completed',
-]);
+export const terminalTaskStates = new Set<AgentTaskState>(['cancelled', 'failed', 'completed']);
 
 export interface AgentTaskError {
   code: string;
   message: string;
   retryable: boolean;
-  attempt?: number;
+  details?: Record<string, unknown>;
+}
+
+export interface McpToolResult {
+  content: Array<Record<string, unknown>>;
+  structuredContent?: unknown;
+  isError?: boolean;
+  _meta?: Record<string, unknown>;
+}
+
+export interface PendingTaskInput {
+  requestId: string;
+  question: string;
+  inputSchema: Record<string, unknown>;
+  createdAt: string;
+  expiresAt?: string;
 }
 
 export interface AgentTaskRecord {
   taskId: string;
-  rootTaskId: string;
-  parentTaskId?: string;
+  requestId: string;
   callerJid: string;
+  notificationJid: string;
   targetJid: string;
   tenantId: string;
-  workspaceId?: string;
-  endpointId: string;
-  operation: string;
+  tool: string;
   apiVersion: string;
-  inputSchemaDigest: string;
-  outputSchemaDigest?: string;
+  manifestHash: string;
   arguments: unknown;
   state: AgentTaskState;
-  attempt: number;
-  idempotencyKey?: string;
-  correlationId: string;
+  revision: number;
+  fingerprint: string;
   callerSessionId?: string;
   createdAt: string;
-  acceptedAt?: string;
-  startedAt?: string;
-  completedAt?: string;
+  updatedAt: string;
   deadline?: string;
-  result?: unknown;
+  retainUntil: string;
+  result?: McpToolResult;
   error?: AgentTaskError;
   summary?: string;
+  pendingInput?: PendingTaskInput;
+}
+
+export const taskEventTypes = ['status', 'progress', 'input_required', 'completed', 'failed', 'cancelled'] as const;
+export type AgentTaskEventType = (typeof taskEventTypes)[number];
+
+export interface AgentTaskEvent {
+  taskId: string;
+  eventId: string;
+  revision: number;
+  type: AgentTaskEventType;
+  payload: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface StartAgentToolInput {
@@ -67,23 +78,7 @@ export interface StartAgentToolInput {
   apiVersion?: string;
   timeoutSeconds?: number;
   idempotencyKey?: string;
-  parentTaskId?: string;
 }
-
-export type AgentTaskEvent =
-  | { type: 'progress'; taskId: string; sequence?: number; percent?: number; stage?: string; message?: string }
-  | {
-      type: 'input_required';
-      taskId: string;
-      requestId: string;
-      question: string;
-      inputSchema: Record<string, unknown>;
-    }
-  | { type: 'input'; taskId: string; requestId: string; input: unknown }
-  | { type: 'completed'; taskId: string; result: unknown; summary?: string }
-  | { type: 'failed'; taskId: string; error: AgentTaskError }
-  | { type: 'cancel_requested'; taskId: string; reason?: string }
-  | { type: 'cancelled'; taskId: string };
 
 export const GATEWAY_ACTIONS = [
   'agent_api.register',

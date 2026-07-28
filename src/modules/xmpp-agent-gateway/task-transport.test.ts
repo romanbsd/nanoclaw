@@ -1,7 +1,7 @@
-import fs from 'fs';
+import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgentTaskRecord } from '@agent-xmpp/protocol';
+import type { AgentTaskEvent, AgentTaskRecord } from '@agent-xmpp/protocol';
 
 import { closeDb, createAgentGroup, getDb, initTestDb, runMigrations } from '../../db/index.js';
 import { openInboundDb } from '../../session-manager.js';
@@ -30,22 +30,22 @@ vi.mock('../../delivery.js', () => ({ getDeliveryAdapter }));
 function task(overrides: Partial<AgentTaskRecord> = {}): AgentTaskRecord {
   const now = new Date().toISOString();
   return {
-    taskId: 'task-1',
-    rootTaskId: 'task-1',
+    taskId: 'task-abcdefghijklmnopqrstuv',
+    requestId: 'request-abcdefghijklmnop',
     callerJid: 'jane@agents.test',
+    notificationJid: 'jane@agents.test/device',
     targetJid: 'mike@agents.test',
     tenantId: 'acme',
-    endpointId: 'xmpp+mcp://mike@agents.test',
-    operation: 'echo',
+    tool: 'echo',
     apiVersion: '1.0.0',
-    inputSchemaDigest: 'sha-256:input',
+    manifestHash: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
     arguments: { marker: 'MIKE_REMOTE_OK' },
-    state: 'running',
-    attempt: 1,
-    correlationId: 'call-1',
+    state: 'accepted',
+    revision: 0,
+    fingerprint: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
     createdAt: now,
-    acceptedAt: now,
-    startedAt: now,
+    updatedAt: now,
+    retainUntil: new Date(Date.now() + 86_400_000).toISOString(),
     ...overrides,
   };
 }
@@ -61,87 +61,86 @@ function installLocalAgent(id: string, jid: string): void {
   createXmppAgentIdentity({ agent_group_id: id, jid, created_at: new Date().toISOString() });
 }
 
-describe('XmppAgentTaskTransport', () => {
-  beforeEach(() => {
-    if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
-    fs.mkdirSync(TEST_DIR, { recursive: true });
-    initTestDb();
-    runMigrations(getDb());
-    wakeContainer.mockClear();
-    deliver.mockClear();
-    getDeliveryAdapter.mockClear();
-  });
+beforeEach(() => {
+  if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
+  fs.mkdirSync(TEST_DIR, { recursive: true });
+  runMigrations(initTestDb());
+  wakeContainer.mockClear();
+  deliver.mockClear();
+});
 
-  afterEach(() => {
-    closeDb();
-    if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
-  });
+afterEach(() => {
+  closeDb();
+  if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
+});
 
-  it('delivers a local invocation into a dedicated task session and wakes the target', async () => {
+describe('ProtoXEP task mailbox transport', () => {
+  it('delivers once into the dedicated local task session using a stable message ID', async () => {
     installLocalAgent('ag-mike', 'mike@agents.test');
-
-    await new XmppAgentTaskTransport().deliver(task(), 'task_invoke', {
-      operation: { name: 'echo' },
-      arguments: { marker: 'MIKE_REMOTE_OK' },
-    });
+    const transport = new XmppAgentTaskTransport();
+    const record = task();
+    const payload = { arguments: record.arguments };
+    await transport.deliver(record, 'task_invoke', payload, 'stable-invoke-1');
+    await transport.deliver(record, 'task_invoke', payload, 'stable-invoke-1');
 
     const session = getDb().prepare('SELECT id, thread_id FROM sessions WHERE agent_group_id = ?').get('ag-mike') as {
       id: string;
       thread_id: string;
     };
-    expect(session.thread_id).toBe('system:tasks:task-1');
+    expect(session.thread_id).toBe(`system:tasks:${record.taskId}`);
     const inbound = openInboundDb('ag-mike', session.id);
     try {
-      const row = inbound
-        .prepare('SELECT kind, platform_id, channel_type, thread_id, content FROM messages_in')
-        .get() as Record<string, string>;
-      expect(row).toMatchObject({
+      const rows = inbound
+        .prepare('SELECT id, kind, platform_id, channel_type, thread_id, content FROM messages_in')
+        .all() as Array<Record<string, string>>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id: 'stable-invoke-1',
         kind: 'agent-task',
-        platform_id: 'jane@agents.test',
+        platform_id: record.callerJid,
         channel_type: 'xmpp',
-        thread_id: 'task-1',
+        thread_id: record.taskId,
       });
-      expect(JSON.parse(row.content)).toMatchObject({
-        task: { taskId: 'task-1', operation: 'echo' },
+      expect(JSON.parse(rows[0]!.content)).toMatchObject({
+        task: { taskId: record.taskId, tool: 'echo' },
         event: 'task_invoke',
-        payload: { arguments: { marker: 'MIKE_REMOTE_OK' } },
       });
     } finally {
       inbound.close();
     }
     expect(wakeContainer).toHaveBeenCalledOnce();
-    expect(deliver).not.toHaveBeenCalled();
   });
 
-  it('falls back to XMPP wire delivery for a remote target and maps control events', async () => {
+  it('keeps remote commands on the IQ path and emits revisioned remote events', async () => {
     const transport = new XmppAgentTaskTransport();
-    await transport.deliver(task({ targetJid: 'remote@example.net' }), 'task_invoke', { arguments: { marker: 'x' } });
-    await transport.deliver(task({ targetJid: 'remote@example.net' }), 'task_cancel', { reason: 'stop' });
+    const record = task({ targetJid: 'remote@example.net' });
+    await expect(transport.deliver(record, 'task_cancel', { reason: 'stop' })).rejects.toThrow('IQ transport');
 
-    expect(deliver).toHaveBeenNthCalledWith(
-      1,
+    const event: AgentTaskEvent = {
+      taskId: record.taskId,
+      eventId: 'event-abcdefghijklmnopqrstuv',
+      revision: 1,
+      type: 'completed',
+      payload: { result: { content: [{ type: 'text', text: 'done' }], isError: false } },
+      createdAt: new Date().toISOString(),
+    };
+    await transport.emit(record, event);
+    expect(deliver).toHaveBeenCalledWith(
       expect.objectContaining({
-        channelType: 'xmpp',
-        platformId: 'remote@example.net',
-        threadId: 'task-1',
-        kind: 'agent-task',
-        senderIdentity: 'jane@agents.test',
+        platformId: record.notificationJid,
+        kind: 'agent-task-event',
+        senderIdentity: record.targetJid,
       }),
     );
-    expect(JSON.parse(deliver.mock.calls[1]![0].content)).toEqual({
-      agentTaskEvent: {
-        taskId: 'task-1',
-        type: 'cancel_requested',
-        from: 'jane@agents.test',
-        to: 'remote@example.net',
-        payload: { reason: 'stop' },
-      },
+    expect(JSON.parse(deliver.mock.calls[0]![0].content)).toMatchObject({
+      agentTaskEvent: { eventId: event.eventId, revision: 1, type: 'completed' },
     });
   });
 
-  it('delivers a requested conversational result as the target agent', async () => {
+  it('keeps requester delivery as an explicit human-message extension', async () => {
+    const record = task({ tool: 'conversation.respond' });
     await new XmppAgentTaskTransport().deliverResultToRequester(
-      task({ operation: 'conversation.respond' }),
+      record,
       {
         channelType: 'xmpp',
         platformId: 'john@agents.test/client',
@@ -150,7 +149,6 @@ describe('XmppAgentTaskTransport', () => {
       },
       'A note written by Mike.',
     );
-
     expect(deliver).toHaveBeenCalledWith({
       channelType: 'xmpp',
       platformId: 'john@agents.test/client',
@@ -158,26 +156,7 @@ describe('XmppAgentTaskTransport', () => {
       kind: 'chat',
       content: JSON.stringify({ text: 'A note written by Mike.' }),
       instance: 'xmpp',
-      senderIdentity: 'mike@agents.test',
+      senderIdentity: record.targetJid,
     });
-  });
-
-  it('emits terminal events to remote callers but not to local callers', async () => {
-    const transport = new XmppAgentTaskTransport();
-    await transport.emit(task({ callerJid: 'remote@example.net' }), 'completed', {
-      result: { response: 'ok' },
-    });
-    expect(deliver).toHaveBeenCalledWith(
-      expect.objectContaining({
-        platformId: 'remote@example.net',
-        kind: 'agent-task-event',
-        senderIdentity: 'mike@agents.test',
-      }),
-    );
-
-    deliver.mockClear();
-    installLocalAgent('ag-jane', 'jane@agents.test');
-    await transport.emit(task(), 'completed', { result: { response: 'ok' } });
-    expect(deliver).not.toHaveBeenCalled();
   });
 });

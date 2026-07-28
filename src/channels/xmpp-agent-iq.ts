@@ -1,102 +1,351 @@
-/**
- * Production IQ handler: routes incoming <iq> to the right responder by payload.
- *   XEP-0199 ping           -> pong
- *   XEP-0030 disco#info/items -> gateway/agent/operation discovery (agent-api-disco.ts)
- *   XEP-0054 vCard-temp get  -> public agent identity
- *   configured agent-api namespace schema/registration -> gateway-private agent API
- * Disco and API metadata are tenant-scoped; the vCard identity is public.
- *
- * @see https://xmpp.org/extensions/xep-0030.html
- * @see https://xmpp.org/extensions/xep-0199.html
- * @see https://xmpp.org/extensions/xep-0054.html
- */
 import {
+  DATA_FORMS_NS,
   DISCO_INFO_NS,
   DISCO_ITEMS_NS,
-  buildAgentDirectory,
-  buildAgentInfo,
-  buildGatewayInfo,
-  buildManifestRegistrationResult,
-  buildAgentVcard,
-  buildOperationInfo,
-  buildOperationItems,
-  buildPingResponse,
-  buildSearchFields,
-  buildSearchResults,
-  buildSchemaResult,
-  isPingRequest,
-  operationFromNode,
-  parseManifestRegistration,
   SEARCH_NS,
   VCARD_TEMP_NS,
+  ProtocolError,
+  buildAcceptedResult,
+  buildAgentDirectory,
+  buildAgentInfo,
+  buildAgentVcard,
+  buildDirectoryInfo,
+  buildGatewayInfo,
+  buildManifestRegistrationResult,
+  buildManifestResult,
+  buildToolInfo,
+  buildToolItems,
+  buildPingResponse,
+  buildSchemaResult,
+  buildSearchFields,
+  buildSearchResults,
+  buildTaskResultResponse,
+  buildTaskStateResponse,
+  buildToolCollectionInfo,
+  hiddenObjectError,
+  isPingRequest,
+  isOpaqueId,
+  toolFromNode,
+  parseHash,
+  parseManifestRegistration,
+  parseTaskInvocation,
+  protocolErrorIq,
+  toolsNode,
   type Element,
+  xml,
 } from '@agent-xmpp/gateway';
-import { DEFAULT_PROTOCOL_NAMESPACES, bareJid, type AgentXmppNamespaces } from '@agent-xmpp/protocol';
+import {
+  DEFAULT_PROTOCOL_NAMESPACES,
+  JSON_MEDIA_TYPE,
+  bareJid,
+  parseStrictJson,
+  terminalTaskStates,
+  type AgentXmppNamespaces,
+} from '@agent-xmpp/protocol';
 
+import { GatewayError } from '../modules/xmpp-agent-gateway/errors.js';
+import type { GatewayAuthorizationPolicy, GatewayPrincipal } from '../modules/xmpp-agent-gateway/policy.js';
+import { XmppAgentGatewayService } from '../modules/xmpp-agent-gateway/service.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 
 export interface XmppAgentIqOptions {
   componentJid: string;
-  tenantForSender(senderJid: string): string;
+  policy: GatewayAuthorizationPolicy;
   store?: XmppAgentGatewayStore;
+  service?: XmppAgentGatewayService;
   protocolNamespaces?: AgentXmppNamespaces;
 }
 
-/** Build the production IQ handler used by both the channel and live integration tests. */
-export function createXmppAgentIqHandler(options: XmppAgentIqOptions): (stanza: Element) => Element | null {
-  const namespaces = options.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES;
-  const store = options.store ?? new XmppAgentGatewayStore(namespaces);
-  return (stanza) => {
-    const from = String(stanza.attrs.from ?? '');
-    const to = bareJid(String(stanza.attrs.to ?? ''));
-    const info = stanza.getChild('query', DISCO_INFO_NS);
-    const items = stanza.getChild('query', DISCO_ITEMS_NS);
-    const schema = stanza.getChild('schema', namespaces.api);
-    const search = stanza.getChild('query', SEARCH_NS);
-    const vcard = stanza.getChild('vCard', VCARD_TEMP_NS);
-    const tenant = options.tenantForSender(from);
+interface IqRouteContext {
+  stanza: Element;
+  to: string;
+  principal: GatewayPrincipal;
+  options: XmppAgentIqOptions;
+  store: XmppAgentGatewayStore;
+  service: XmppAgentGatewayService;
+  namespaces: AgentXmppNamespaces;
+}
 
-    if (isPingRequest(stanza) && (to === options.componentJid || store.getAgent(to))) {
-      return buildPingResponse(stanza);
+export function createXmppAgentIqHandler(options: XmppAgentIqOptions): (stanza: Element) => Promise<Element | null> {
+  const namespaces = options.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES;
+  const store = options.store ?? new XmppAgentGatewayStore();
+  const service = options.service ?? new XmppAgentGatewayService(store, undefined, options.policy);
+  return async (stanza) => {
+    try {
+      return await routeIq(stanza, options, store, service, namespaces);
+    } catch (error) {
+      return protocolErrorIq(stanza, mapError(error));
     }
-    const registration = parseManifestRegistration(stanza, namespaces);
-    if (registration) {
-      const sender = bareJid(from);
-      if (registration.agent.jid !== sender) return null;
-      return buildManifestRegistrationResult(stanza, store.registerManifest(registration, tenant), namespaces);
-    }
-    if (info && to === options.componentJid) return buildGatewayInfo(stanza, options.componentJid, namespaces);
-    if (items && to === options.componentJid && (!items.attrs.node || items.attrs.node === namespaces.directory)) {
-      return buildAgentDirectory(stanza, options.componentJid, store.listAgents(tenant), namespaces);
-    }
-    if (search && to === options.componentJid && stanza.attrs.type === 'get') {
-      return buildSearchFields(stanza, options.componentJid);
-    }
-    if (search && to === options.componentJid && stanza.attrs.type === 'set') {
-      return buildSearchResults(stanza, options.componentJid, store.listAgents(tenant));
-    }
-    const agent = store.getAgent(to);
-    if (!agent) return null;
-    // XEP-0054 identity is public like ordinary roster vCards; API discovery
-    // and invocation metadata remain tenant-scoped below.
-    if (vcard && stanza.attrs.type === 'get') return buildAgentVcard(stanza, agent);
-    if (agent.tenantId !== tenant) return null;
-    if (info && (!info.attrs.node || info.attrs.node === namespaces.endpoint))
-      return buildAgentInfo(stanza, agent, namespaces);
-    if (items?.attrs.node === namespaces.api) return buildOperationItems(stanza, agent, namespaces);
-    if (info?.attrs.node) {
-      const operation = agent.operations.find(
-        (item) => item.name === operationFromNode(String(info.attrs.node), namespaces),
-      );
-      if (operation) return buildOperationInfo(stanza, agent, operation, namespaces);
-    }
-    if (schema) {
-      const operation = agent.operations.find((item) => item.name === schema.attrs.operation);
-      const direction = schema.attrs.direction;
-      if (operation && (direction === 'input' || direction === 'output')) {
-        return buildSchemaResult(stanza, agent, operation, direction, namespaces);
-      }
-    }
-    return null;
   };
+}
+
+async function routeIq(
+  stanza: Element,
+  options: XmppAgentIqOptions,
+  store: XmppAgentGatewayStore,
+  service: XmppAgentGatewayService,
+  namespaces: AgentXmppNamespaces,
+): Promise<Element | null> {
+  if (stanza.name !== 'iq' || !['get', 'set'].includes(String(stanza.attrs.type))) return null;
+  const from = String(stanza.attrs.from ?? '');
+  const to = bareJid(String(stanza.attrs.to ?? ''));
+  const principal = options.policy.principal(from);
+
+  if (isPingRequest(stanza) && (to === options.componentJid || store.getAgent(to))) return buildPingResponse(stanza);
+
+  const registration = parseManifestRegistration(stanza, namespaces);
+  if (registration) {
+    const self = options.policy.maySelfRegister(principal, registration.agent.jid);
+    if (!self && !options.policy.mayAdmin(principal)) throw new ProtocolError('forbidden', 'Registration denied');
+    const registered = store.registerManifest(registration, principal.tenantId);
+    return buildManifestRegistrationResult(stanza, registered, namespaces);
+  }
+
+  const context = { stanza, to, principal, options, store, service, namespaces };
+  return to === options.componentJid ? routeGatewayIq(context) : routeEndpointIq(context);
+}
+
+async function routeGatewayIq(context: IqRouteContext): Promise<Element | null> {
+  const { stanza, principal, options, store, namespaces } = context;
+  const admin = await handleAdmin(stanza, principal, options.policy, store, namespaces);
+  if (admin) return admin;
+  const info = stanza.getChild('query', DISCO_INFO_NS);
+  const items = stanza.getChild('query', DISCO_ITEMS_NS);
+  const search = stanza.getChild('query', SEARCH_NS);
+  if (info?.attrs.node === namespaces.directory) return buildDirectoryInfo(stanza, options.componentJid);
+  if (info && !info.attrs.node) return buildGatewayInfo(stanza, options.componentJid, namespaces);
+  const visible = store
+    .listAgents(principal.tenantId)
+    .filter((agent) => options.policy.maySee(principal, agent.tenantId));
+  if (items && (!items.attrs.node || items.attrs.node === namespaces.directory)) {
+    return buildAgentDirectory(stanza, options.componentJid, visible, namespaces);
+  }
+  if (search && stanza.attrs.type === 'get') return buildSearchFields(stanza, options.componentJid);
+  if (search && stanza.attrs.type === 'set') return buildSearchResults(stanza, options.componentJid, visible);
+  return null;
+}
+
+async function routeEndpointIq(context: IqRouteContext): Promise<Element | null> {
+  const { stanza, to, principal, options, store, namespaces } = context;
+  const requestedVersion =
+    stanza.getChild('manifest-request', namespaces.api)?.attrs.version ??
+    stanza.getChild('schema-request', namespaces.api)?.attrs.version;
+  const agent = store.getAgent(
+    to,
+    requestedVersion ? String(requestedVersion) : undefined,
+    requestedVersion !== undefined,
+  );
+  if (!agent || !options.policy.maySee(principal, agent.tenantId)) throw hiddenObjectError();
+
+  const info = stanza.getChild('query', DISCO_INFO_NS);
+  const items = stanza.getChild('query', DISCO_ITEMS_NS);
+  const vcard = stanza.getChild('vCard');
+  if (vcard?.is('vCard', VCARD_TEMP_NS) && stanza.attrs.type === 'get') {
+    return buildAgentVcard(stanza, agent);
+  }
+  if (info && !info.attrs.node) return buildAgentInfo(stanza, agent, namespaces);
+  if (info?.attrs.node === namespaces.endpoint) throw hiddenObjectError();
+  if (info?.attrs.node === toolsNode(agent.manifest.agent.version, namespaces)) {
+    return buildToolCollectionInfo(stanza, agent, namespaces);
+  }
+  if (items?.attrs.node === toolsNode(agent.manifest.agent.version, namespaces)) {
+    return buildToolItems(stanza, agent, namespaces);
+  }
+  if (info?.attrs.node) {
+    const selected = toolFromNode(String(info.attrs.node), namespaces);
+    if (selected) {
+      const pinned = store.getAgent(to, selected.version, true);
+      const tool = pinned?.tools.find((candidate) => candidate.name === selected.name);
+      if (!pinned || !tool || !options.policy.maySee(principal, pinned.tenantId)) throw hiddenObjectError();
+      return buildToolInfo(stanza, pinned, tool, namespaces);
+    }
+  }
+
+  const manifestRequest = stanza.getChild('manifest-request', namespaces.api);
+  if (manifestRequest) return buildManifestResult(stanza, agent, namespaces);
+
+  const schemaRequest = stanza.getChild('schema-request', namespaces.api);
+  if (schemaRequest) {
+    if (parseHash(schemaRequest, 'manifest-hash').value !== agent.manifestHash)
+      throw new ProtocolError('conflict', 'Manifest hash conflict');
+    const tool = agent.tools.find((candidate) => candidate.name === schemaRequest.attrs.tool);
+    const direction = String(schemaRequest.attrs.direction);
+    if (!tool || (direction !== 'input' && direction !== 'output')) throw hiddenObjectError();
+    return buildSchemaResult(stanza, agent, tool, direction, namespaces);
+  }
+
+  return routeTaskIq(context);
+}
+
+async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
+  const { stanza, to, principal, service, namespaces } = context;
+  const invocation = parseTaskInvocation(stanza, namespaces);
+  if (invocation) {
+    const task = await service.acceptInvocation(invocation, principal);
+    return buildAcceptedResult(
+      stanza,
+      {
+        requestId: task.requestId,
+        taskId: task.taskId,
+        revision: 0,
+        created: task.createdAt,
+        retainUntil: task.retainUntil,
+      },
+      task.targetJid,
+      namespaces,
+    );
+  }
+
+  const stateRequest = stanza.getChild('task-state-request', namespaces.task);
+  const resultRequest = stanza.getChild('task-result-request', namespaces.task);
+  if (stateRequest || resultRequest) {
+    const taskId = String((stateRequest ?? resultRequest)!.attrs['task-id'] ?? '');
+    if (!isOpaqueId(taskId)) throw new ProtocolError('bad-request', 'Invalid task ID');
+    const task = service.authorizedTask(taskId, principal, to);
+    if (!task) throw hiddenObjectError();
+    if (resultRequest && !terminalTaskStates.has(task.state)) {
+      throw new ProtocolError('unexpected-request', 'Task is not terminal');
+    }
+    return resultRequest
+      ? buildTaskResultResponse(stanza, task, namespaces)
+      : buildTaskStateResponse(stanza, task, namespaces);
+  }
+
+  const cancel = stanza.getChild('cancel', namespaces.task);
+  if (cancel) {
+    const task = await service.cancelFromWire(
+      String(cancel.attrs['task-id'] ?? ''),
+      Number(cancel.attrs['expected-revision']),
+      cancel.getChildText('reason') ?? undefined,
+      principal,
+      to,
+    );
+    return simpleResult(stanza, to, 'cancel-accepted', namespaces.task, {
+      'task-id': task.taskId,
+      revision: String(task.revision),
+    });
+  }
+
+  const provide = stanza.getChild('provide-input', namespaces.task);
+  if (provide) {
+    const input = provide.getChild('input');
+    if (!input || input.attrs['media-type'] !== JSON_MEDIA_TYPE) {
+      throw new ProtocolError('bad-request', 'JSON input is required');
+    }
+    const task = await service.provideInputFromWire(
+      String(provide.attrs['task-id'] ?? ''),
+      String(provide.attrs['request-id'] ?? ''),
+      Number(provide.attrs['expected-revision']),
+      parseStrictJson(input.getText()),
+      principal,
+      to,
+    );
+    return simpleResult(stanza, to, 'input-accepted', namespaces.task, {
+      'task-id': task.taskId,
+      revision: String(task.revision),
+    });
+  }
+  return null;
+}
+
+async function handleAdmin(
+  stanza: Element,
+  principal: ReturnType<GatewayAuthorizationPolicy['principal']>,
+  policy: GatewayAuthorizationPolicy,
+  store: XmppAgentGatewayStore,
+  namespaces: AgentXmppNamespaces,
+): Promise<Element | null> {
+  const activate = stanza.getChild('activate', namespaces.api);
+  const deactivate = stanza.getChild('deactivate', namespaces.api);
+  const registrationStatus = stanza.getChild('registration-status', namespaces.api);
+  const removeVersion = stanza.getChild('remove-version', namespaces.api);
+  const removeEndpoint = stanza.getChild('remove-endpoint', namespaces.api);
+  if (!activate && !deactivate && !registrationStatus && !removeVersion && !removeEndpoint) return null;
+  if (!policy.mayAdmin(principal)) throw new ProtocolError('forbidden', 'Administrative access denied');
+  if (activate) {
+    const agent = store.activateManifest(
+      String(activate.attrs.jid ?? ''),
+      String(activate.attrs.version ?? ''),
+      parseHash(activate).value,
+    );
+    return simpleResult(stanza, String(stanza.attrs.to), 'active', namespaces.api, {
+      jid: agent.manifest.agent.jid,
+      version: agent.manifest.agent.version,
+    });
+  }
+  if (deactivate) {
+    const jid = String(deactivate.attrs.jid ?? '');
+    store.deactivateEndpoint(jid);
+    return simpleResult(stanza, String(stanza.attrs.to), 'deactivated', namespaces.api, { jid });
+  }
+  if (registrationStatus) {
+    const jid = String(registrationStatus.attrs.jid ?? '');
+    const status = store.registrationStatus(jid);
+    if (!status) throw hiddenObjectError();
+    return xml(
+      'iq',
+      { type: 'result', id: stanza.attrs.id, from: stanza.attrs.to, to: stanza.attrs.from },
+      xml(
+        'registration',
+        { xmlns: namespaces.api, jid, ...(status.activeVersion ? { 'active-version': status.activeVersion } : {}) },
+        ...status.versions.map((version) =>
+          xml(
+            'version',
+            {
+              id: version.version,
+              active: String(version.active),
+              removed: String(version.removed),
+              removable: String(version.removable),
+            },
+            xml('hash', { xmlns: namespaces.hashes, algo: 'sha-256' }, version.manifestHash),
+          ),
+        ),
+      ),
+    );
+  }
+  if (removeEndpoint) {
+    const jid = String(removeEndpoint.attrs.jid ?? '');
+    store.removeEndpoint(jid);
+    return simpleResult(stanza, String(stanza.attrs.to), 'removed', namespaces.api, { jid });
+  }
+  const jid = String(removeVersion!.attrs.jid ?? '');
+  const version = String(removeVersion!.attrs.version ?? '');
+  store.removeVersion(jid, version);
+  return simpleResult(stanza, String(stanza.attrs.to), 'removed', namespaces.api, { jid, version });
+}
+
+function simpleResult(
+  request: Element,
+  from: string,
+  name: string,
+  namespace: string,
+  attrs: Record<string, string>,
+): Element {
+  return xml(
+    'iq',
+    { type: 'result', id: request.attrs.id, from, to: request.attrs.from },
+    xml(name, { xmlns: namespace, ...attrs }),
+  );
+}
+
+function mapError(error: unknown): ProtocolError {
+  if (error instanceof ProtocolError) return error;
+  if (error instanceof GatewayError) {
+    switch (error.code) {
+      case 'not-found':
+        return hiddenObjectError();
+      case 'conflict':
+        return new ProtocolError('conflict', error.message);
+      case 'invalid-arguments':
+        return new ProtocolError('not-acceptable', error.message);
+      case 'capacity':
+        return new ProtocolError('resource-constraint', error.message);
+      case 'forbidden':
+        return new ProtocolError('forbidden', error.message);
+      case 'gateway-error':
+        return new ProtocolError('bad-request', error.message);
+    }
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return new ProtocolError('bad-request', message);
 }
