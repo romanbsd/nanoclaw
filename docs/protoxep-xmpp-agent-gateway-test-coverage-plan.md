@@ -1068,6 +1068,51 @@ Progress after this slice:
   administrative coverage is complete; real-XMPP immutable lifecycle and
   restart checks remain.
 
+## Sixteenth implementation slice
+
+Completed on 2026-07-30: the **P1.1 real-XMPP immutable manifest lifecycle**
+sub-slice is implemented. The authoritative ProtoXEP is unchanged.
+
+Coverage added:
+
+- an authorized administrator registers manifest versions A and B through a
+  real Openfire C2S session, activates each version, and verifies the returned
+  SHA-256 hashes;
+- a version-A task is admitted and dispatched before version B becomes active;
+- a full gateway-process reconstruction reopens the persistent repository and
+  proves that B remains selected while the exact A manifest, A input schema,
+  running task state, API version, and manifest hash remain pinned;
+- the restarted service completes the task against A's output schema, and the
+  terminal state/result remain available with A-specific content;
+- version-A removal returns `conflict` while the terminal task/result is
+  retained, then succeeds after a deterministic retention sweep;
+- a second gateway-process reconstruction preserves the removal tombstone:
+  changed content for A remains a permanent conflict, while byte-equivalent A
+  restores with the original hash without changing the active B pointer; and
+- post-restart registration status proves A is inactive/removable and B is
+  active/non-removable with both original hashes.
+
+Test-harness fix:
+
+- lifecycle IQ assertions now collect all same-ID responses for a bounded
+  window. Openfire can emit a fallback `service-unavailable` alongside the
+  external component's authoritative error, so selecting the matching gateway
+  condition avoids arrival-order-dependent false failures.
+
+Spec reconciliation:
+
+- no ProtoXEP change was needed. Live results confirmed that hashes use the
+  specified Base64 wire encoding, task pins are exposed by task-state rather
+  than repeated on task-result, and an active manifest version is necessarily
+  non-removable.
+
+Progress after this slice:
+
+- overall prioritized plan: **6/12 complete = 50.0%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- P1.1 immutable manifest lifecycle: **complete**;
+- the next slice is **P1.2 Full federated lifecycle**.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:

@@ -199,8 +199,68 @@ function manifest(jid: string, name: string): AgentApiManifest {
   };
 }
 
+function lifecycleManifest(jid: string, version: string, generation: 'a' | 'b'): AgentApiManifest {
+  const value = manifest(jid, 'lifecycle');
+  value.agent.version = version;
+  value.tools[0] = {
+    ...value.tools[0],
+    name: `echo-${generation}`,
+    title: `Echo ${generation.toUpperCase()}`,
+    inputSchema: {
+      type: 'object',
+      required: ['text', 'generation'],
+      properties: {
+        text: { type: 'string' },
+        generation: { const: generation },
+      },
+    },
+    outputSchema: {
+      type: 'object',
+      required: ['echo', 'generation'],
+      properties: {
+        echo: { type: 'string' },
+        generation: { const: generation },
+      },
+    },
+  };
+  return value;
+}
+
 function child(stanza: Element, name: string, xmlns: string): Element | undefined {
   return stanza.getChild(name, xmlns) ?? undefined;
+}
+
+async function exchangeIq(
+  session: XmppSession,
+  stanza: Element,
+  type: 'result' | 'error' = 'result',
+): Promise<Element> {
+  const responses = session.collectStanzas(
+    (candidate) => candidate.is('iq') && candidate.attrs.id === stanza.attrs.id,
+    750,
+  );
+  await session.send(stanza);
+  const received = await responses;
+  const match = received.find((candidate) => candidate.attrs.type === type);
+  assert.ok(match, received.map((candidate) => candidate.toString()).join('\n'));
+  return match;
+}
+
+async function exchangeIqError(
+  session: XmppSession,
+  stanza: Element,
+  condition: string,
+  xmlns = STANZA_ERROR_NS,
+): Promise<Element> {
+  const responses = session.collectStanzas(
+    (candidate) => candidate.is('iq') && candidate.attrs.id === stanza.attrs.id && candidate.attrs.type === 'error',
+    750,
+  );
+  await session.send(stanza);
+  const received = await responses;
+  const match = received.find((candidate) => candidate.getChild('error')?.getChild(condition, xmlns));
+  assert.ok(match, received.map((candidate) => candidate.toString()).join('\n'));
+  return match;
 }
 
 async function waitForCondition(label: string, predicate: () => boolean, timeoutMs = 20_000): Promise<void> {
@@ -218,7 +278,8 @@ async function main(): Promise<void> {
   runMigrations(getDb());
   const config = await startOpenfireOnly();
   const componentJid = config.gatewayJid;
-  const store = new XmppAgentGatewayStore();
+  const lifecycleJid = `lifecycle@${componentJid}`;
+  let store = new XmppAgentGatewayStore();
   const registeredAgents = [
     store.registerManifest(manifest(`alpha@${componentJid}`, 'alpha'), 'integration-tenant'),
     store.registerManifest(manifest(`beta@${componentJid}`, 'beta'), 'integration-tenant'),
@@ -244,24 +305,28 @@ async function main(): Promise<void> {
     mayInvoke: (principal, tenant) => principal.tenantId === tenant,
     mayReadPublicProfile: (principal) => principal.locality === 'local',
     maySelfRegister: (principal, jid) => principal.bareJid === jid,
-    mayAdmin: () => false,
+    mayAdmin: (principal) => principal.bareJid === `peer-agent@${config.xmppDomain}`,
     mayRunTool: () => true,
   };
   const runtime = new IntegrationAgentRuntime(
-    agents.map((agent) => agent.manifest.agent.jid),
+    [...agents.map((agent) => agent.manifest.agent.jid), lifecycleJid],
     'integration-tenant',
   );
-  const service = new XmppAgentGatewayService({
-    repository: store,
-    runtime,
-    authorization: policy,
-  });
-  const iqHandler = createXmppAgentIqHandler({
-    componentJid,
-    policy,
-    store,
-    service,
-  });
+  const createService = () =>
+    new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+    });
+  let service = createService();
+  const createIqHandler = () =>
+    createXmppAgentIqHandler({
+      componentJid,
+      policy,
+      store,
+      service,
+    });
+  let iqHandler = createIqHandler();
   const gatewayConfig = {
     gatewayId: 'integration',
     componentJid,
@@ -292,6 +357,14 @@ async function main(): Promise<void> {
       presenceStore: store,
     });
   let gateway = createGateway();
+  const restartGatewayProcess = async (): Promise<void> => {
+    await gateway.stop();
+    store = new XmppAgentGatewayStore();
+    service = createService();
+    iqHandler = createIqHandler();
+    gateway = createGateway();
+    await gateway.start();
+  };
   const user = new XmppSession({
     service: config.xmppService,
     domain: config.xmppDomain,
@@ -1120,6 +1193,270 @@ async function main(): Promise<void> {
       );
       assert.equal(JSON.parse(schema?.getChildText('json') ?? '{}').type, 'object');
     }
+    reporter.pass();
+
+    reporter.start(
+      'Preserve immutable manifests, task pins, removals, and tombstones across process restarts · Covers: E2E-001, E2E-008, E2E-009',
+    );
+    const manifestA = lifecycleManifest(lifecycleJid, '1.0.0', 'a');
+    const manifestB = lifecycleManifest(lifecycleJid, '2.0.0', 'b');
+    const registerLifecycle = async (value: AgentApiManifest, id: string): Promise<Element> =>
+      exchangeIq(
+        peer,
+        xml(
+          'iq',
+          { type: 'set', id, to: componentJid },
+          xml(
+            'register',
+            { xmlns: AGENT_API_NS },
+            xml('manifest', { 'media-type': 'application/json' }, JSON.stringify(value)),
+          ),
+        ),
+      );
+    const activateLifecycle = async (version: string, hash: string, id: string): Promise<void> => {
+      const response = await exchangeIq(
+        peer,
+        xml(
+          'iq',
+          { type: 'set', id, to: componentJid },
+          xml(
+            'activate',
+            { xmlns: AGENT_API_NS, jid: lifecycleJid, version },
+            xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, hash),
+          ),
+        ),
+      );
+      assert.equal(child(response, 'active', AGENT_API_NS)?.attrs.version, version);
+    };
+    const requestManifest = async (version: string | undefined, id: string): Promise<Element> =>
+      exchangeIq(
+        peer,
+        xml(
+          'iq',
+          { type: 'get', id, to: lifecycleJid },
+          xml('manifest-request', {
+            xmlns: AGENT_API_NS,
+            ...(version ? { version } : {}),
+          }),
+        ),
+      );
+    const removeLifecycleVersion = (version: string, id: string) =>
+      exchangeIq(
+        peer,
+        xml(
+          'iq',
+          { type: 'set', id, to: componentJid },
+          xml('remove-version', { xmlns: AGENT_API_NS, jid: lifecycleJid, version }),
+        ),
+      );
+
+    const registeredA = child(
+      await registerLifecycle(manifestA, `lifecycle-register-a-${Date.now()}`),
+      'registered',
+      AGENT_API_NS,
+    );
+    const hashA = registeredA?.getChildText('hash');
+    assert.match(String(hashA), /^[A-Za-z0-9+/]{43}=$/);
+    await activateLifecycle(manifestA.agent.version, String(hashA), `lifecycle-activate-a-${Date.now()}`);
+
+    const lifecycleInvocationTask: AgentTaskRecord = {
+      taskId: 'caller-lifecycle-abcdefghijkl',
+      requestId: 'request-lifecycle-abcdefgh',
+      callerJid: `peer-agent@${config.xmppDomain}`,
+      notificationJid: `peer-agent@${config.xmppDomain}`,
+      targetJid: lifecycleJid,
+      tenantId: 'integration-tenant',
+      tool: manifestA.tools[0].name,
+      apiVersion: manifestA.agent.version,
+      manifestHash: String(hashA),
+      arguments: { text: 'pinned lifecycle', generation: 'a' },
+      state: 'accepted',
+      revision: 0,
+      fingerprint: 'lifecycle-fingerprint',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      retainUntil: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    const lifecycleInvocation = buildTaskInvocation(lifecycleInvocationTask);
+    const lifecycleAcceptedStanza = await exchangeIq(peer, lifecycleInvocation);
+    const lifecycleAccepted = child(lifecycleAcceptedStanza, 'accepted', AGENT_TASK_NS);
+    const lifecycleTaskId = String(lifecycleAccepted?.attrs['task-id']);
+    const lifecycleRetainUntil = String(lifecycleAccepted?.attrs['retain-until']);
+    assert.match(lifecycleTaskId, /^task-/);
+    await service.dispatchOutbox();
+    const lifecycleModelTask = runtime.dispatches.at(-1)?.payload.task as AgentTaskRecord;
+    assert.equal(lifecycleModelTask.apiVersion, manifestA.agent.version);
+    assert.equal(lifecycleModelTask.manifestHash, hashA);
+
+    const registeredB = child(
+      await registerLifecycle(manifestB, `lifecycle-register-b-${Date.now()}`),
+      'registered',
+      AGENT_API_NS,
+    );
+    const hashB = registeredB?.getChildText('hash');
+    assert.match(String(hashB), /^[A-Za-z0-9+/]{43}=$/);
+    assert.notEqual(hashB, hashA);
+    await activateLifecycle(manifestB.agent.version, String(hashB), `lifecycle-activate-b-${Date.now()}`);
+
+    await restartGatewayProcess();
+
+    const activeManifest = child(
+      await requestManifest(undefined, `lifecycle-manifest-active-${Date.now()}`),
+      'manifest',
+      AGENT_API_NS,
+    );
+    assert.equal(activeManifest?.attrs.version, manifestB.agent.version);
+    assert.equal(activeManifest?.getChildText('hash'), hashB);
+    assert.equal(JSON.parse(activeManifest?.getChildText('json') ?? '{}').tools[0].name, manifestB.tools[0].name);
+
+    const pinnedManifest = child(
+      await requestManifest(manifestA.agent.version, `lifecycle-manifest-a-${Date.now()}`),
+      'manifest',
+      AGENT_API_NS,
+    );
+    assert.equal(pinnedManifest?.attrs.version, manifestA.agent.version);
+    assert.equal(pinnedManifest?.getChildText('hash'), hashA);
+    assert.deepEqual(JSON.parse(pinnedManifest?.getChildText('json') ?? '{}'), manifestA);
+
+    const pinnedSchemaResponse = await exchangeIq(
+      peer,
+      xml(
+        'iq',
+        { type: 'get', id: `lifecycle-schema-a-${Date.now()}`, to: lifecycleJid },
+        xml(
+          'schema-request',
+          {
+            xmlns: AGENT_API_NS,
+            tool: manifestA.tools[0].name,
+            version: manifestA.agent.version,
+            direction: 'input',
+          },
+          xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, String(hashA))),
+        ),
+      ),
+    );
+    const pinnedSchema = child(pinnedSchemaResponse, 'schema', AGENT_API_NS);
+    assert.deepEqual(JSON.parse(pinnedSchema?.getChildText('json') ?? '{}'), manifestA.tools[0].inputSchema);
+
+    const lifecycleStateRequest = buildTaskStateRequest(lifecycleInvocationTask, lifecycleTaskId);
+    lifecycleStateRequest.attrs.id = `lifecycle-state-running-${Date.now()}`;
+    const runningLifecycleState = parseTaskStateResult(await exchangeIq(peer, lifecycleStateRequest));
+    assert.equal(runningLifecycleState?.state, 'running');
+    assert.equal(runningLifecycleState?.apiVersion, manifestA.agent.version);
+    assert.equal(runningLifecycleState?.manifestHash, hashA);
+
+    await service.handle(
+      {
+        requestId: 'complete-lifecycle-abcdefgh',
+        action: 'task.complete',
+        payload: {
+          taskId: lifecycleModelTask.taskId,
+          result: {
+            content: [{ type: 'text', text: 'pinned lifecycle' }],
+            structuredContent: { echo: 'pinned lifecycle', generation: 'a' },
+            isError: false,
+          },
+        },
+      },
+      { ownerId: lifecycleJid, contextId: lifecycleTaskId },
+    );
+    assert.equal(runtime.responses.at(-1)?.response.ok, true);
+
+    const terminalLifecycleStateRequest = buildTaskStateRequest(lifecycleInvocationTask, lifecycleTaskId);
+    terminalLifecycleStateRequest.attrs.id = `lifecycle-state-terminal-${Date.now()}`;
+    const terminalLifecycleState = parseTaskStateResult(await exchangeIq(peer, terminalLifecycleStateRequest));
+    assert.equal(terminalLifecycleState?.state, 'completed');
+    assert.equal(terminalLifecycleState?.apiVersion, manifestA.agent.version);
+    assert.equal(terminalLifecycleState?.manifestHash, hashA);
+    assert.equal(terminalLifecycleState?.resultAvailable, true);
+
+    const lifecycleResultRequest = buildTaskResultRequest(lifecycleInvocationTask, lifecycleTaskId);
+    lifecycleResultRequest.attrs.id = `lifecycle-result-${Date.now()}`;
+    const lifecycleResult = parseTaskResult(await exchangeIq(peer, lifecycleResultRequest));
+    assert.deepEqual(lifecycleResult?.result?.structuredContent, {
+      echo: 'pinned lifecycle',
+      generation: 'a',
+    });
+
+    await exchangeIqError(
+      peer,
+      xml(
+        'iq',
+        { type: 'set', id: `lifecycle-remove-retained-${Date.now()}`, to: componentJid },
+        xml('remove-version', {
+          xmlns: AGENT_API_NS,
+          jid: lifecycleJid,
+          version: manifestA.agent.version,
+        }),
+      ),
+      'conflict',
+    );
+
+    store.sweep(new Date(Date.parse(lifecycleRetainUntil) + 1).toISOString());
+    const removedA = child(
+      await removeLifecycleVersion(manifestA.agent.version, `lifecycle-remove-expired-${Date.now()}`),
+      'removed',
+      AGENT_API_NS,
+    );
+    assert.equal(removedA?.attrs.version, manifestA.agent.version);
+
+    await restartGatewayProcess();
+
+    const changedManifestA = structuredClone(manifestA);
+    changedManifestA.agent.description = 'changed tombstoned content';
+    await exchangeIqError(
+      peer,
+      xml(
+        'iq',
+        { type: 'set', id: `lifecycle-register-changed-${Date.now()}`, to: componentJid },
+        xml(
+          'register',
+          { xmlns: AGENT_API_NS },
+          xml('manifest', { 'media-type': 'application/json' }, JSON.stringify(changedManifestA)),
+        ),
+      ),
+      'conflict',
+    );
+
+    const restoredA = child(
+      await registerLifecycle(manifestA, `lifecycle-restore-a-${Date.now()}`),
+      'registered',
+      AGENT_API_NS,
+    );
+    assert.equal(restoredA?.getChildText('hash'), hashA);
+
+    const status = child(
+      await exchangeIq(
+        peer,
+        xml(
+          'iq',
+          { type: 'get', id: `lifecycle-status-${Date.now()}`, to: componentJid },
+          xml('registration-status', { xmlns: AGENT_API_NS, jid: lifecycleJid }),
+        ),
+      ),
+      'registration',
+      AGENT_API_NS,
+    );
+    const versions = new Map(
+      status?.getChildren('version').map((version) => [
+        String(version.attrs.id),
+        {
+          active: version.attrs.active,
+          removable: version.attrs.removable,
+          hash: version.getChildText('hash'),
+        },
+      ]),
+    );
+    assert.deepEqual(versions.get(manifestA.agent.version), {
+      active: 'false',
+      removable: 'true',
+      hash: hashA,
+    });
+    assert.deepEqual(versions.get(manifestB.agent.version), {
+      active: 'true',
+      removable: 'false',
+      hash: hashB,
+    });
     reporter.pass();
 
     // Exercise the real transport boundary: Openfire closes the component
