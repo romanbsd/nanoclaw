@@ -20,5 +20,9 @@
     "typescript": "^5.7.0",
     "vitest": "^4.1.9",
     "xmllint-wasm": "5.2.0"
+  },
+  "dependencies": {
+    "idn-hostname": "15.1.10",
+    "precis-wasm": "0.1.0"
   }
 }

@@ -164,6 +164,13 @@ importers:
         version: 5.9.3
 
   packages/agent-xmpp/protocol:
+    dependencies:
+      idn-hostname:
+        specifier: 15.1.10
+        version: 15.1.10
+      precis-wasm:
+        specifier: 0.1.0
+        version: 0.1.0
     devDependencies:
       typescript:
         specifier: ^5.7.0
@@ -1220,6 +1227,9 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
+  idn-hostname@15.1.10:
+    resolution: {integrity: sha512-/mSXWRhVasTJ7Z4z18523rTA6CmStYN29yDt+oXi9fe1/M0SO2Un1BgUr3v28aAZG5hWicyUtIamC/juXt3nZQ==}
+
   ieee754@1.2.1:
     resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
 
@@ -1613,6 +1623,9 @@ packages:
     engines: {node: '>=10'}
     deprecated: No longer maintained. Please contact the author of the relevant native addon; alternatives are available.
     hasBin: true
+
+  precis-wasm@0.1.0:
+    resolution: {integrity: sha512-0DIxaIaiZRX4TJ9tMDuXBbgGGcCx93SaunKfcvrM91kbMRGW1NVbIalO0Ku4hF6H1ltl2aLKl9wDodmelL+IkQ==}
 
   prelude-ls@1.2.1:
     resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
@@ -3056,6 +3069,10 @@ snapshots:
 
   husky@9.1.7: {}
 
+  idn-hostname@15.1.10:
+    dependencies:
+      punycode: 2.3.1
+
   ieee754@1.2.1: {}
 
   ignore@5.3.2: {}
@@ -3585,6 +3602,8 @@ snapshots:
       simple-get: 4.0.1
       tar-fs: 2.1.4
       tunnel-agent: 0.6.0
+
+  precis-wasm@0.1.0: {}
 
   prelude-ls@1.2.1: {}
 

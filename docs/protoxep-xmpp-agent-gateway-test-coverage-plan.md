@@ -14,9 +14,9 @@ This is a group-level assessment. Existing tests do not all carry ProtoXEP test
 IDs, so an exact percentage of the 362 individual checks would still be
 misleading. Progress is therefore reported against the 12 prioritized work
 packages in this document; a package counts only after its acceptance criteria
-are complete. As of the tenth implementation slice, 4 of 12 packages are
-complete (**33.3% plan coverage**) and 4 of 5 P0 packages are complete
-(**80.0% P0 coverage**). P0.4 is in progress and is not counted as complete.
+are complete. As of the twelfth implementation slice, 5 of 12 packages are
+complete (**41.7% plan coverage**) and all 5 P0 packages are complete
+(**100.0% P0 coverage**).
 
 ## Verified baseline
 
@@ -59,7 +59,7 @@ Status meanings:
 
 | Protocol area                        | Status                        | Current evidence                                                                                                        | Important gaps                                                                              |
 | ------------------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Fixed namespaces and strict JSON     | Strong                        | `protocol.test.ts`, `schema.test.ts`, config tests                                                                      | Full invalid identifier and XML grammar matrices                                            |
+| Fixed namespaces and strict JSON     | Strong                        | `protocol.test.ts`, `schema.test.ts`, config tests                                                                      | Complete XML grammar matrix                                                                 |
 | Component connection supervision     | Strong                        | `xmpp-component.test.ts`, `xmpp-keepalive.test.ts`, live Openfire outage                                                | Transport confidentiality and credential rotation                                           |
 | Gateway discovery                    | Strong                        | discovery codec tests, IQ handler tests, embedded E2E                                                                   | Directory-node `disco#info`, hidden/nonexistent equivalence across every entity             |
 | Directory RSM and visibility         | Partial                       | codec paging test, embedded listing, federated default deny                                                             | Forward/backward boundary matrix, visibility-scoped counts, concurrent page stability       |
@@ -84,7 +84,7 @@ Status meanings:
 | MCP bridge fidelity                  | Partial                       | ordinary MCP tool projection and structured result tests                                                                | Explicit loss table, cursors, TTL, task-state mapping, metadata round trips                 |
 | Presence/vCard                       | Strong                        | plugin, persistence, restart and embedded tests                                                                         | Public-profile disclosure boundaries and volatile/static capability distinction             |
 | Security hardening                   | Partial                       | default deny, fail-closed permissions, handle isolation                                                                 | XXE, prompt-injection treatment, credential leakage corpus, confused-deputy attempts        |
-| Privacy/accessibility/i18n           | Minimal                       | locale-independent search and JID behavior                                                                              | Logging/retention checks, side-channel classes, `xml:lang`, accessibility UI checks         |
+| Privacy/accessibility/i18n           | Partial                       | RFC 7622/PRECIS/IDNA endpoint preparation and locale-independent search behavior                                        | Logging/retention checks, side-channel classes, `xml:lang`, accessibility UI checks         |
 | Independent interoperability         | Missing                       | two Openfire domains use the same implementation                                                                        | A second independently developed caller or target                                           |
 
 ## Priority principles
@@ -882,6 +882,53 @@ Progress after this slice:
 - overall prioritized plan: **4/12 complete = 33.3%**;
 - P0 correctness/security packages: **4/5 complete = 80.0%**;
 - P0.4 invalid-input matrix groups: **9/10 complete = 90.0%**.
+
+## Twelfth implementation slice
+
+Completed on 2026-07-29: the final **P0.4 RFC 7622 internationalized endpoint
+address** slice is implemented. The authoritative ProtoXEP is unchanged.
+
+Coverage added:
+
+- UsernameCaseMapped PRECIS width, case, NFC, IdentifierClass, contextual, and
+  bidirectional rules for endpoint localparts;
+- the RFC 7622 examples that distinguish sharp-s, ordinary sigma, final sigma,
+  forbidden compatibility characters, and forbidden symbols;
+- valid and invalid CONTEXTJ/CONTEXTO cases for middle dot, Greek keraia,
+  Hebrew punctuation, Katakana middle dot, join controls, and mixed Arabic
+  digit sets in localparts and domain labels;
+- IDNA2008 U-label/A-label conversion, contextual and bidirectional domain
+  enforcement, alternate final label separators, label/hostname DNS limits,
+  and malformed ACE labels; and
+- IPv4 and bracketed IPv6 domainparts, including RFC 6874 zone identifiers,
+  canonical IPv6 rendering, and malformed literal rejection.
+
+Implementation fixes:
+
+- localpart preparation no longer uses NFKC, which incorrectly converted
+  prohibited compatibility characters such as U+2163 ROMAN NUMERAL FOUR into
+  valid ASCII instead of rejecting the JID;
+- symbol, contextual-rule, and bidirectional-rule violations are rejected
+  before endpoint registration or task parsing;
+- domain validation no longer relies on Node's URL conversion alone, which
+  accepted IDNA2008-invalid contextual forms such as `a·b`; and
+- valid RFC 7622 IPv6 domainparts are no longer rejected as malformed DNS
+  labels.
+
+Dependency selection:
+
+- `precis-wasm@0.1.0` and `idn-hostname@15.1.10` are exact-pinned runtime
+  dependencies with no install scripts;
+- the older pure-JavaScript PRECIS candidate was not used because inspection
+  found incorrect Greek-keraia and Katakana-middle-dot contextual rules.
+
+Progress after this slice:
+
+- overall prioritized plan: **5/12 complete = 41.7%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- P0.4 invalid-input matrix groups: **10/10 complete = 100.0%**.
+
+The next slice is **P1.1 Immutable manifest lifecycle**.
 
 ## Definition of done
 

@@ -92,22 +92,63 @@ describe('ProtoXEP protocol contract', () => {
     expect(isXml10Text('\ufffe')).toBe(false);
   });
 
-  it('prepares, validates, and compares endpoint bare JIDs', () => {
+  it('prepares and compares RFC 7622 endpoint bare JIDs', () => {
     expect(isNormalizedEndpointJid('weather@agents.example')).toBe(true);
     expect(normalizeEndpointJid('WEATHER@AGENTS.EXAMPLE')).toBe('weather@agents.example');
     expect(normalizeEndpointJid('e\u0301@agents.example')).toBe('é@agents.example');
     expect(sameEndpointJid('É@AGENTS.EXAMPLE', 'e\u0301@agents.example')).toBe(true);
     expect(normalizeEndpointJid('ＷＥＡＴＨＥＲ@BÜCHER.example.')).toBe('weather@bücher.example');
     expect(sameEndpointJid('weather@bücher.example', 'WEATHER@xn--bcher-kva.example')).toBe(true);
+    expect(sameEndpointJid('fußball@example.com', 'fussball@example.com')).toBe(false);
+    expect(sameEndpointJid('Σ@example.com', 'σ@example.com')).toBe(true);
+    expect(sameEndpointJid('σ@example.com', 'ς@example.com')).toBe(false);
 
+    for (const local of ['l·l', '\u0375α', 'א׳', 'カ・ナ', 'क्‍ष']) {
+      expect(normalizeEndpointJid(`${local}@example.com`)).toBe(`${local}@example.com`);
+    }
+
+    expect(normalizeEndpointJid('weather@example\u3002')).toBe('weather@example');
+    expect(normalizeEndpointJid('weather@l·l.example')).toBe('weather@l·l.example');
+    expect(normalizeEndpointJid('weather@\u0375α.example')).toBe('weather@\u0375α.example');
+    expect(normalizeEndpointJid('weather@א׳.example')).toBe('weather@א׳.example');
+    expect(normalizeEndpointJid('weather@カ・ナ.example')).toBe('weather@カ・ナ.example');
+    expect(normalizeEndpointJid('weather@क्‍ष.example')).toBe('weather@क्‍ष.example');
+    expect(normalizeEndpointJid('weather@192.0.2.1')).toBe('weather@192.0.2.1');
+    expect(normalizeEndpointJid('weather@[2001:0DB8:0:0:0:0:0:1]')).toBe('weather@[2001:db8::1]');
+    expect(normalizeEndpointJid('weather@[fe80::1%25eth0]')).toBe('weather@[fe80::1%25eth0]');
+  });
+
+  it('rejects RFC 7622 PRECIS, IDNA, DNS, and IP-literal violations', () => {
     for (const invalid of [
       'weather@agents.example/runtime',
       'weather@@agents.example',
       '@agents.example',
       'weather@',
       'weather name@agents.example',
+      'henry\u2163@example.com',
+      '♚@example.com',
+      'a·b@example.com',
+      'α\u0375@example.com',
+      '・@example.com',
+      'ا1١@example.com',
+      'אa@example.com',
+      'weather@a·b.example',
+      'weather@α\u0375.example',
+      'weather@・.example',
+      'weather@٠۰.example',
+      'weather@a\u200c.example',
+      'weather@אa.example',
       'weather@agents..example',
+      'weather@-agents.example',
+      'weather@agents-.example',
+      'weather@ab--cd.example',
+      'weather@xn--.example',
+      'weather@[2001:db8::1',
+      'weather@[not-ipv6]',
+      'weather@[fe80::1%25]',
+      'weather@[fe80::1%25eth 0]',
       `weather@${'a'.repeat(64)}.example`,
+      `weather@${Array.from({ length: 4 }, () => 'a'.repeat(63)).join('.')}`,
     ]) {
       expect(normalizeEndpointJid(invalid)).toBeNull();
       expect(isNormalizedEndpointJid(invalid)).toBe(false);

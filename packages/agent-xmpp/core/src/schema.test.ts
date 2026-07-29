@@ -99,7 +99,19 @@ describe('ProtoXEP JSON contract', () => {
     expect(() => parseManifestJson(encoded)).toThrow('invalid XML tool name');
   });
 
-  it.each(['Agent@test', 'agent@TEST', 'agent@test/runtime', 'agent name@test', 'agent@@test', 'agent@test..invalid'])(
+  it.each([
+    'Agent@test',
+    'agent@TEST',
+    'agent@test/runtime',
+    'agent name@test',
+    'agent@@test',
+    'agent@test..invalid',
+    'henry\u2163@test',
+    '♚@test',
+    'a·b@test',
+    'agent@a·b.test',
+    'agent@[not-ipv6]',
+  ])(
     'rejects non-normalized endpoint JID %s before registration digesting',
     (jid) => {
       expect(() =>
@@ -113,6 +125,17 @@ describe('ProtoXEP JSON contract', () => {
       ).toThrow('normalized endpoint bare JID');
     },
   );
+
+  it('accepts a normalized internationalized endpoint JID', () => {
+    const manifest = parseManifestJson(
+      JSON.stringify({
+        manifestSpecVersion: '0',
+        agent: { jid: 'π@bücher.example', name: 'a', version: 'v1' },
+        tools: [],
+      }),
+    );
+    expect(manifest.agent.jid).toBe('π@bücher.example');
+  });
 
   it('evaluates 2020-12 unevaluated properties and local dynamic references', () => {
     const schema = {
