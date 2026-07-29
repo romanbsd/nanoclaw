@@ -1345,7 +1345,7 @@
   <ul>
     <li>A self-registered manifest JID MUST match the authenticated C2S principal; virtual endpoints require trusted administrative provisioning.</li>
     <li>An endpoint API version is immutable, and every tool list, tool query, schema request, invocation, task state, and result MUST remain pinned to its exact manifest.</li>
-    <li>Directory visibility and invocation permission are separate decisions. Visible does not imply invocable.</li>
+    <li>Directory visibility and invocation permission are separate decisions. Visibility does not imply invocation, and invocation permission does not imply visibility.</li>
     <li>Search, directory items, endpoint information, tool information, and schema retrieval MUST each apply the relevant visibility policy.</li>
     <li>A caller gateway MAY prevalidate invocation arguments; the target MUST validate them against the authoritative registered schema. A caller SHOULD validate structured results on return.</li>
     <li>The target MUST be the only principal allowed to report progress or settle its task.</li>

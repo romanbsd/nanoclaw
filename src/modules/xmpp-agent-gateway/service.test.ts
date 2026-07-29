@@ -197,8 +197,8 @@ describe('remote ProtoXEP task service', () => {
       eventId: 'remote-event-1',
       revision: 1,
       type: 'status' as const,
-      from: manifest.agent.jid,
-      to: principal.fullJid,
+      from: `${manifest.agent.jid}/worker`,
+      to: `${principal.bareJid}/other-resource`,
       payload: { state: 'running', updatedAt: '2026-07-28T00:01:00.000Z' },
     };
     await expect(service.acceptRemoteEvent({ ...event, from: 'attacker@remote.test/resource' })).rejects.toThrowError(

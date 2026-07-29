@@ -185,10 +185,18 @@ async function main(): Promise<void> {
 
     getDb()
       .prepare(
-        `UPDATE xmpp_agent_access_rules SET invocation = 1
+        `UPDATE xmpp_agent_access_rules SET visibility = 0, invocation = 1
          WHERE subject_kind = 'domain' AND subject = ?`,
       )
       .run(stack.remoteDomain);
+    const invocationOnlyDirectory = await expectResponse(
+      remote,
+      directoryRequest('federated-invocation-only-hidden'),
+      (stanza) => stanza.attrs.type === 'result',
+    );
+    assert.equal(invocationOnlyDirectory.getChild('query', DISCO_ITEMS_NS)?.getChildren('item').length, 0);
+    console.log('  ✓ kept directory visibility denied under an invocation-only grant');
+
     const accepted = await expectResponse(
       remote,
       invocationRequest('federated-invoke-accepted', 'request-federated-allowed'),
@@ -196,8 +204,8 @@ async function main(): Promise<void> {
     );
     assert.equal(accepted.getChild('accepted', AGENT_TASK_NS)?.attrs.revision, '0');
     assert.equal(store.dueDispatches().length, 1);
-    console.log('  ✓ admitted invocation only after the independent invocation grant');
-    console.log('\n  PASS 4 federated checkpoints passed\n');
+    console.log('  ✓ admitted invocation under an independent invocation-only grant');
+    console.log('\n  PASS 6 federated checkpoints passed\n');
   } finally {
     if (remoteStarted) await remote.stop().catch(() => undefined);
     await gateway.stop().catch(() => undefined);

@@ -624,6 +624,49 @@ another resource, different local principal, tenant peer, unknown sender, and
 federated principal across state, result, cancel, input, and lifecycle-event
 surfaces.
 
+## Seventh implementation slice
+
+Completed on 2026-07-29: the **P0.3** cross-principal authorization matrix is
+implemented.
+
+Coverage added:
+
+- visibility-only and invocation-only federated principals across directory,
+  search, endpoint information, manifest retrieval, schema retrieval, and
+  invocation;
+- state recovery denial for another same-tenant bare JID, another tenant,
+  federated peers, an administrator, an unknown principal, and the wrong target
+  endpoint;
+- state and result recovery from another resource of the immediate caller bare
+  JID;
+- cancellation and input denial without revision changes, followed by
+  successful use from another caller resource;
+- durable caller and notification identities derived from the authenticated
+  sender rather than claimed invocation fields; and
+- lifecycle-event authentication using target and caller bare JIDs while
+  allowing different resources.
+
+The implementation audit found and fixed a task-routing authorization defect.
+Endpoint visibility was evaluated before every task IQ, which incorrectly made
+visibility a prerequisite for invocation and for access to an already accepted
+task. Task IQs now route before metadata visibility: new work is governed by
+the independent invocation policy, while state, result, cancellation, and input
+remain bound to the durable caller bare JID and target endpoint.
+
+The ProtoXEP business rule was asymmetric: it said visibility did not imply
+invocation but omitted the inverse. It now states that invocation permission
+does not imply visibility, matching the independent-grant requirement in
+`SEC-017`.
+
+The live federated Openfire scenario now switches from a visibility-only grant
+to an invocation-only grant and verifies both that directory results disappear
+and that invocation succeeds. Its stale checkpoint total was also corrected so
+the footer reports all six checks printed by the scenario.
+
+The next slice is **P0.4 negative wire, identifier, and payload validation**,
+starting with identifier boundaries and missing, duplicated, or
+wrong-namespace task IQ children.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:

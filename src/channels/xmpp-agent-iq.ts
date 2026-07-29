@@ -142,6 +142,11 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
     return buildAgentVcard(stanza, profile);
   }
 
+  // Task authorization is independent of endpoint metadata visibility. Invocation
+  // consults mayInvoke; accepted-task actions bind to the immediate caller bare JID.
+  const taskResponse = await routeTaskIq(context);
+  if (taskResponse) return taskResponse;
+
   const requestedVersion =
     stanza.getChild('manifest-request', namespaces.api)?.attrs.version ??
     stanza.getChild('schema-request', namespaces.api)?.attrs.version;
@@ -185,7 +190,7 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
     return buildSchemaResult(stanza, agent, tool, direction, namespaces);
   }
 
-  return routeTaskIq(context);
+  return null;
 }
 
 async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {

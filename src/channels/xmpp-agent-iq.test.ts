@@ -190,6 +190,345 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(store.dueDispatches()).toHaveLength(1);
   });
 
+  it('keeps federated visibility and invocation grants independent in both directions', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const matrixPolicy: GatewayAuthorization = {
+      ...policy,
+      principal(jid) {
+        const bareJid = jid.split('/')[0]!;
+        return {
+          bareJid,
+          fullJid: jid,
+          tenantId: 'tenant-a',
+          locality: 'federated',
+          known: true,
+        };
+      },
+      maySee: (principal, tenantId) => principal.bareJid === 'visible@remote.test' && principal.tenantId === tenantId,
+      mayInvoke: (principal, tenantId) => principal.bareJid === 'invoke@remote.test' && principal.tenantId === tenantId,
+    };
+    const service = new XmppAgentGatewayService({ repository: store, runtime, authorization: matrixPolicy });
+    const handle = createXmppAgentIqHandler({ componentJid, policy: matrixPolicy, store, service });
+    const directory = (from: string, id: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'get', id, from, to: componentJid },
+          xml('query', {
+            xmlns: 'http://jabber.org/protocol/disco#items',
+            node: 'urn:xmpp:agent-directory:0',
+          }),
+        ),
+      );
+    const endpointInfo = (from: string, id: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'get', id, from, to: manifest.agent.jid },
+          xml('query', { xmlns: 'http://jabber.org/protocol/disco#info' }),
+        ),
+      );
+    const search = (from: string, id: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'set', id, from, to: componentJid },
+          xml('query', { xmlns: 'jabber:iq:search' }, xml('nick', {}, 'weather')),
+        ),
+      );
+    const manifestLookup = (from: string, id: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'get', id, from, to: manifest.agent.jid },
+          xml('manifest-request', { xmlns: AGENT_API_NS, version: manifest.agent.version }),
+        ),
+      );
+    const schemaLookup = (from: string, id: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'get', id, from, to: manifest.agent.jid },
+          xml(
+            'schema-request',
+            {
+              xmlns: AGENT_API_NS,
+              tool: manifest.tools[0]!.name,
+              version: manifest.agent.version,
+              direction: 'input',
+            },
+            xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+          ),
+        ),
+      );
+    const invoke = (from: string, id: string, requestId: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'set', id, from, to: manifest.agent.jid },
+          xml(
+            'invoke',
+            {
+              xmlns: 'urn:xmpp:agent-task:0',
+              'request-id': requestId,
+              tool: manifest.tools[0]!.name,
+              'api-version': manifest.agent.version,
+            },
+            xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+            xml('arguments', { 'media-type': JSON_MEDIA_TYPE }, '{"city":"Riga"}'),
+          ),
+        ),
+      );
+
+    const [
+      visibleDirectory,
+      invokeOnlyDirectory,
+      visibleSearch,
+      invokeOnlySearch,
+      visibleInfo,
+      invokeOnlyInfo,
+      visibleManifest,
+      invokeOnlyManifest,
+      visibleSchema,
+      invokeOnlySchema,
+    ] = await Promise.all([
+      directory('visible@remote.test/device', 'directory-visible'),
+      directory('invoke@remote.test/device', 'directory-invoke'),
+      search('visible@remote.test/device', 'search-visible'),
+      search('invoke@remote.test/device', 'search-invoke'),
+      endpointInfo('visible@remote.test/device', 'info-visible'),
+      endpointInfo('invoke@remote.test/device', 'info-invoke'),
+      manifestLookup('visible@remote.test/device', 'manifest-visible'),
+      manifestLookup('invoke@remote.test/device', 'manifest-invoke'),
+      schemaLookup('visible@remote.test/device', 'schema-visible'),
+      schemaLookup('invoke@remote.test/device', 'schema-invoke'),
+    ]);
+    expect(
+      visibleDirectory?.getChild('query', 'http://jabber.org/protocol/disco#items')?.getChildren('item'),
+    ).toHaveLength(1);
+    expect(
+      invokeOnlyDirectory?.getChild('query', 'http://jabber.org/protocol/disco#items')?.getChildren('item'),
+    ).toHaveLength(0);
+    expect(visibleSearch?.getChild('query', 'jabber:iq:search')?.getChildren('item')).toHaveLength(1);
+    expect(invokeOnlySearch?.getChild('query', 'jabber:iq:search')?.getChildren('item')).toHaveLength(0);
+    expect(visibleInfo?.attrs.type).toBe('result');
+    expect(
+      invokeOnlyInfo?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas'),
+    ).toBeDefined();
+    expect(visibleManifest?.getChild('manifest', AGENT_API_NS)).toBeDefined();
+    expect(
+      invokeOnlyManifest?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas'),
+    ).toBeDefined();
+    expect(visibleSchema?.getChild('schema', AGENT_API_NS)).toBeDefined();
+    expect(
+      invokeOnlySchema?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas'),
+    ).toBeDefined();
+
+    const visibilityOnly = await invoke(
+      'visible@remote.test/device',
+      'invoke-visible-only',
+      'request-visible-only-0000',
+    );
+    const invocationOnly = await invoke(
+      'invoke@remote.test/device',
+      'invoke-invocation-only',
+      'request-invocation-only-0',
+    );
+    expect(
+      visibilityOnly?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas'),
+    ).toBeDefined();
+    expect(invocationOnly?.getChild('accepted', 'urn:xmpp:agent-task:0')).toBeDefined();
+  });
+
+  it('authorizes every task operation by caller bare JID, not resource, tenant membership, or admin status', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const matrixPrincipal = (jid: string): GatewayPrincipal => {
+      const bareJid = jid.split('/')[0]!;
+      const tenantId = bareJid === 'cross-tenant@agents.test' ? 'tenant-b' : 'tenant-a';
+      const federated = bareJid.endsWith('@remote.test');
+      return {
+        bareJid,
+        fullJid: jid,
+        tenantId: bareJid === 'unknown@remote.test' ? '' : tenantId,
+        locality: federated ? 'federated' : 'local',
+        known: bareJid !== 'unknown@remote.test',
+      };
+    };
+    const matrixPolicy: GatewayAuthorization = {
+      ...policy,
+      principal: matrixPrincipal,
+      maySee: () => false,
+      mayInvoke: (principal, tenantId) => principal.bareJid === 'caller@agents.test' && principal.tenantId === tenantId,
+      mayAdmin: (principal) => principal.bareJid === 'admin@agents.test',
+    };
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => matrixPrincipal(`${session.ownerId}@agents.test/${session.contextId}`),
+      resolveLocalEndpoint: (jid) => (jid === manifest.agent.jid ? { id: 'local-weather' } : undefined),
+      resolveTaskSession: async () => ({ ownerId: 'weather', contextId: 'task' }),
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: matrixPolicy,
+    });
+    const handle = createXmppAgentIqHandler({ componentJid, policy: matrixPolicy, store, service });
+    let taskSequence = 0;
+    const createTask = () => {
+      taskSequence++;
+      return service.acceptInvocation(
+        {
+          requestId: `request-auth-matrix-${String(taskSequence).padStart(3, '0')}`,
+          tool: manifest.tools[0]!.name,
+          apiVersion: manifest.agent.version,
+          manifestHash: registered.manifestHash,
+          callerJid: 'claimed@attacker.test',
+          notificationJid: 'claimed@attacker.test/device',
+          toJid: manifest.agent.jid,
+          arguments: { city: 'Riga' },
+        },
+        matrixPrincipal('caller@agents.test/original'),
+      );
+    };
+    const taskRequest = (
+      from: string,
+      to: string,
+      id: string,
+      child: ReturnType<typeof xml>,
+      type: 'get' | 'set' = 'get',
+    ) => handle(xml('iq', { type, id, from, to }, child));
+    const hidden = (response: Awaited<ReturnType<typeof taskRequest>>) =>
+      response?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas');
+    const unauthorized = [
+      'same-tenant@agents.test/device',
+      'cross-tenant@agents.test/device',
+      'visible@remote.test/device',
+      'invoke@remote.test/device',
+      'admin@agents.test/console',
+      'unknown@remote.test/device',
+    ];
+
+    const stateTask = await createTask();
+    expect(stateTask.callerJid).toBe('caller@agents.test');
+    expect(stateTask.notificationJid).toBe('caller@agents.test/original');
+    for (const [index, from] of unauthorized.entries()) {
+      const response = await taskRequest(
+        from,
+        manifest.agent.jid,
+        `state-denied-${index}`,
+        xml('task-state-request', { xmlns: 'urn:xmpp:agent-task:0', 'task-id': stateTask.taskId }),
+      );
+      expect(hidden(response)).toBeDefined();
+    }
+    const wrongTarget = await taskRequest(
+      'caller@agents.test/other',
+      'other@agents.test',
+      'state-wrong-target',
+      xml('task-state-request', { xmlns: 'urn:xmpp:agent-task:0', 'task-id': stateTask.taskId }),
+    );
+    expect(hidden(wrongTarget)).toBeDefined();
+    const recovered = await taskRequest(
+      'caller@agents.test/other',
+      manifest.agent.jid,
+      'state-other-resource',
+      xml('task-state-request', { xmlns: 'urn:xmpp:agent-task:0', 'task-id': stateTask.taskId }),
+    );
+    expect(recovered?.getChild('task-state', 'urn:xmpp:agent-task:0')?.attrs.state).toBe('accepted');
+
+    const resultTask = await createTask();
+    const result = { content: [{ type: 'text', text: 'done' }] };
+    store.commitTransition({
+      taskId: resultTask.taskId,
+      expectedRevision: 0,
+      eventId: 'event-auth-result-000000',
+      type: 'completed',
+      state: 'completed',
+      payload: { result },
+      result,
+    });
+    const deniedResult = await taskRequest(
+      'same-tenant@agents.test/device',
+      manifest.agent.jid,
+      'result-denied',
+      xml('task-result-request', { xmlns: 'urn:xmpp:agent-task:0', 'task-id': resultTask.taskId }),
+    );
+    expect(hidden(deniedResult)).toBeDefined();
+    const recoveredResult = await taskRequest(
+      'caller@agents.test/other',
+      manifest.agent.jid,
+      'result-other-resource',
+      xml('task-result-request', { xmlns: 'urn:xmpp:agent-task:0', 'task-id': resultTask.taskId }),
+    );
+    expect(recoveredResult?.getChild('task-result', 'urn:xmpp:agent-task:0')?.attrs.state).toBe('completed');
+
+    const cancellationTask = await createTask();
+    const cancel = (from: string, id: string) =>
+      taskRequest(
+        from,
+        manifest.agent.jid,
+        id,
+        xml('cancel', {
+          xmlns: 'urn:xmpp:agent-task:0',
+          'task-id': cancellationTask.taskId,
+          'expected-revision': '0',
+        }),
+        'set',
+      );
+    expect(hidden(await cancel('same-tenant@agents.test/device', 'cancel-denied'))).toBeDefined();
+    expect(store.getTask(cancellationTask.taskId)?.revision).toBe(0);
+    expect(
+      (await cancel('caller@agents.test/other', 'cancel-other-resource'))?.getChild(
+        'cancel-accepted',
+        'urn:xmpp:agent-task:0',
+      )?.attrs.revision,
+    ).toBe('1');
+
+    const inputTask = await createTask();
+    store.commitTransition({
+      taskId: inputTask.taskId,
+      expectedRevision: 0,
+      eventId: 'event-auth-input-0000000',
+      type: 'input_required',
+      state: 'input_required',
+      payload: { requestId: 'input-auth-matrix-00000' },
+      pendingInput: {
+        requestId: 'input-auth-matrix-00000',
+        question: 'Continue?',
+        inputSchema: { type: 'boolean' },
+        createdAt: '2026-07-29T10:00:00.000Z',
+      },
+    });
+    const provide = (from: string, id: string) =>
+      taskRequest(
+        from,
+        manifest.agent.jid,
+        id,
+        xml(
+          'provide-input',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': inputTask.taskId,
+            'request-id': 'input-auth-matrix-00000',
+            'expected-revision': '1',
+          },
+          xml('input', { 'media-type': JSON_MEDIA_TYPE }, 'true'),
+        ),
+        'set',
+      );
+    expect(hidden(await provide('admin@agents.test/console', 'input-denied'))).toBeDefined();
+    expect(store.getTask(inputTask.taskId)?.revision).toBe(1);
+    expect(
+      (await provide('caller@agents.test/other', 'input-other-resource'))?.getChild(
+        'input-accepted',
+        'urn:xmpp:agent-task:0',
+      )?.attrs.revision,
+    ).toBe('2');
+  });
+
   it('returns the original input-accepted revision for an identical replay without redispatch', async () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');

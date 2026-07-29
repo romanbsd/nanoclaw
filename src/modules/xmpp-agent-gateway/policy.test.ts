@@ -40,15 +40,22 @@ describe('gateway authorization policy', () => {
       .prepare(
         `INSERT INTO xmpp_agent_access_rules
           (subject_kind, subject, tenant_id, visibility, invocation, created_at)
-         VALUES ('domain', 'remote.test', 'tenant-a', 1, 0, ?)`,
+         VALUES
+           ('domain', 'remote.test', 'tenant-a', 1, 0, ?),
+           ('domain', 'invoke.test', 'tenant-a', 0, 1, ?)`,
       )
-      .run(new Date().toISOString());
+      .run(new Date().toISOString(), new Date().toISOString());
     const policy = new DefaultGatewayAuthorizationPolicy(new Set(['agents.test']));
     const principal = policy.principal('peer@remote.test/device');
+    const invocationOnly = policy.principal('peer@invoke.test/device');
     expect(principal).toMatchObject({ locality: 'federated', known: true, tenantId: 'tenant-a' });
     expect(policy.maySee(principal, 'tenant-a')).toBe(true);
     expect(policy.mayInvoke(principal, 'tenant-a')).toBe(false);
     expect(policy.maySee(principal, 'tenant-b')).toBe(false);
+    expect(invocationOnly).toMatchObject({ locality: 'federated', known: true, tenantId: 'tenant-a' });
+    expect(policy.maySee(invocationOnly, 'tenant-a')).toBe(false);
+    expect(policy.mayInvoke(invocationOnly, 'tenant-a')).toBe(true);
+    expect(policy.mayInvoke(invocationOnly, 'tenant-b')).toBe(false);
   });
 
   it('requires an exact local bare JID for self-registration', () => {
