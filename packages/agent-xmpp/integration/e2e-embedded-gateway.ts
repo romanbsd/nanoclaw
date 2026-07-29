@@ -20,7 +20,11 @@ import {
   SEARCH_NS,
   VCARD_TEMP_NS,
   buildTaskInvocation,
+  buildTaskResultRequest,
+  buildTaskStateRequest,
   virtualAgentPresenceJid,
+  parseTaskResult,
+  parseTaskStateResult,
   toolFromNode,
   parseTaskEvent,
   toolsNode,
@@ -240,7 +244,10 @@ async function main(): Promise<void> {
     mayAdmin: () => false,
     mayRunTool: () => true,
   };
-  const runtime = new IntegrationAgentRuntime(agents.map((agent) => agent.manifest.agent.jid));
+  const runtime = new IntegrationAgentRuntime(
+    agents.map((agent) => agent.manifest.agent.jid),
+    'integration-tenant',
+  );
   const service = new XmppAgentGatewayService({
     repository: store,
     runtime,
@@ -494,7 +501,9 @@ async function main(): Promise<void> {
     assert.equal(mailbox.inbound[3].envelope.message.body, 'alpha to beta');
     reporter.pass();
 
-    reporter.start('Complete the remote task lifecycle');
+    reporter.start(
+      'Replay durable admission after a dropped acceptance · Covers: TASK-010, TASK-014, TASK-017, E2E-002',
+    );
     const peerBareJid = `peer-agent@${config.xmppDomain}`;
     const invocationTask: AgentTaskRecord = {
       taskId: 'caller-mirror-abcdefghijkl',
@@ -515,24 +524,158 @@ async function main(): Promise<void> {
       retainUntil: new Date(Date.now() + 86_400_000).toISOString(),
     };
     const invocation = buildTaskInvocation(invocationTask);
-    const acceptance = peer.waitForStanza(
+    const droppedAcceptance = peer.waitForStanza(
       (stanza) => stanza.is('iq') && stanza.attrs.id === invocation.attrs.id && stanza.attrs.type === 'result',
     );
     await peer.send(invocation);
-    const accepted = child(await acceptance, 'accepted', AGENT_TASK_NS);
+    const droppedTaskId = String(child(await droppedAcceptance, 'accepted', AGENT_TASK_NS)?.attrs['task-id']);
+    await gateway.stop();
+    await gateway.start();
+
+    const replayAcceptance = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === invocation.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(invocation);
+    const accepted = child(await replayAcceptance, 'accepted', AGENT_TASK_NS);
     assert.equal(accepted?.attrs['request-id'], invocationTask.requestId);
     assert.equal(accepted?.attrs.revision, '0');
     const acceptedTaskId = String(accepted?.attrs['task-id']);
+    assert.equal(acceptedTaskId, droppedTaskId);
     await service.dispatchOutbox();
     assert.equal(runtime.dispatches.length, 1);
     assert.equal(runtime.dispatches[0]?.task.taskId, acceptedTaskId);
     assert.equal(runtime.dispatches[0]?.command, 'task_invoke');
+    assert.deepEqual(runtime.dispatches[0]?.payload.arguments, invocationTask.arguments);
+    assert.deepEqual(
+      (runtime.dispatches[0]?.payload.operation as { outputSchema?: unknown }).outputSchema,
+      agents[1].tools[0].outputSchema,
+    );
+    reporter.pass();
 
-    const taskResult = peer.waitForStanza((stanza) => parseTaskEvent(stanza)?.taskId === acceptedTaskId);
+    reporter.start('Recover running state from another caller resource · Covers: REC-001, REC-005, REC-009, E2E-006');
+    await peer.stop();
+    peer = new XmppSession({
+      service: config.xmppService,
+      domain: config.xmppDomain,
+      username: 'peer-agent',
+      password: 'peer-secret',
+      resource: `recovery-${Date.now()}`,
+    });
+    await peer.start();
+
+    const stateRequest = buildTaskStateRequest(invocationTask, acceptedTaskId);
+    const stateResponse = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === stateRequest.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(stateRequest);
+    const runningState = parseTaskStateResult(await stateResponse);
+    assert.equal(runningState?.taskId, acceptedTaskId);
+    assert.equal(runningState?.endpoint, agents[1].manifest.agent.jid);
+    assert.equal(runningState?.apiVersion, agents[1].manifest.agent.version);
+    assert.equal(runningState?.manifestHash, agents[1].manifestHash);
+    assert.equal(runningState?.state, 'running');
+    assert.equal(runningState?.resultAvailable, false);
+
+    const earlyResultRequest = buildTaskResultRequest(invocationTask, acceptedTaskId);
+    const earlyResultErrors = peer.collectStanzas(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === earlyResultRequest.attrs.id && stanza.attrs.type === 'error',
+      500,
+    );
+    await peer.send(earlyResultRequest);
+    const earlyResultErrorStanza = (await earlyResultErrors).find((stanza) =>
+      stanza.getChild('error')?.getChild('unexpected-request', STANZA_ERROR_NS),
+    );
+    assert.ok(
+      earlyResultErrorStanza,
+      'the component response must preserve unexpected-request alongside any Openfire fallback error',
+    );
+    reporter.pass();
+
+    reporter.start(
+      'Hide unauthorized task recovery like an unknown task · Covers: REC-003, ERR-003, ERR-008, ROUTE-009',
+    );
+    const unauthorizedRequest = buildTaskStateRequest(invocationTask, acceptedTaskId);
+    unauthorizedRequest.attrs.id = `unauthorized-state-${Date.now()}`;
+    unauthorizedRequest.attrs.from = `john@${config.xmppDomain}`;
+    const unauthorizedResponses = user.collectStanzas(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === unauthorizedRequest.attrs.id && stanza.attrs.type === 'error',
+      500,
+    );
+    await user.send(unauthorizedRequest);
+    const unauthorizedError = (await unauthorizedResponses)
+      .map((stanza) => stanza.getChild('error'))
+      .find((error) => error?.getChild('item-not-found', STANZA_ERROR_NS));
+
+    const unknownRequest = buildTaskStateRequest(invocationTask, 'unknown-task-abcdefghijkl');
+    unknownRequest.attrs.id = `unknown-state-${Date.now()}`;
+    unknownRequest.attrs.from = `john@${config.xmppDomain}`;
+    const unknownResponses = user.collectStanzas(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === unknownRequest.attrs.id && stanza.attrs.type === 'error',
+      500,
+    );
+    await user.send(unknownRequest);
+    const unknownError = (await unknownResponses)
+      .map((stanza) => stanza.getChild('error'))
+      .find((error) => error?.getChild('item-not-found', STANZA_ERROR_NS));
+    assert.ok(unauthorizedError?.getChild('item-not-found', STANZA_ERROR_NS));
+    assert.equal(unauthorizedError?.toString(), unknownError?.toString());
+    reporter.pass();
+
+    reporter.start(
+      'Recover a dropped terminal event and retained result · Covers: REC-007, REC-008, REC-010, REC-011, E2E-004',
+    );
+    const modelTask = runtime.dispatches[0]?.payload.task as AgentTaskRecord;
+    await service.handle(
+      {
+        requestId: 'complete-remote-abcdefgh',
+        action: 'task.complete',
+        payload: {
+          taskId: modelTask.taskId,
+          result: {
+            content: [{ type: 'text', text: 'remote task' }],
+            structuredContent: { echo: 'remote task' },
+            isError: false,
+          },
+        },
+      },
+      { ownerId: agents[1].manifest.agent.jid, contextId: acceptedTaskId },
+    );
+    assert.equal(runtime.responses.at(-1)?.response.ok, true);
+    assert.equal(runtime.events.at(-1)?.event.type, 'completed');
+
+    const terminalStateRequest = buildTaskStateRequest(invocationTask, acceptedTaskId);
+    terminalStateRequest.attrs.id = `terminal-state-${Date.now()}`;
+    const terminalStateResponse = peer.waitForStanza(
+      (stanza) =>
+        stanza.is('iq') && stanza.attrs.id === terminalStateRequest.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(terminalStateRequest);
+    const terminalState = parseTaskStateResult(await terminalStateResponse);
+    assert.equal(terminalState?.state, 'completed');
+    assert.equal(terminalState?.resultAvailable, true);
+
+    const taskResultRequest = buildTaskResultRequest(invocationTask, acceptedTaskId);
+    taskResultRequest.attrs.id = `terminal-result-${Date.now()}`;
+    const taskResultResponse = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === taskResultRequest.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(taskResultRequest);
+    const taskResult = parseTaskResult(await taskResultResponse);
+    assert.equal(taskResult?.state, 'completed');
+    assert.deepEqual(taskResult?.result?.structuredContent, { echo: 'remote task' });
+    assert.deepEqual(taskResult?.result, {
+      content: [{ type: 'text', text: 'remote task' }],
+      structuredContent: { echo: 'remote task' },
+      isError: false,
+    });
+    reporter.pass();
+
+    reporter.start('Deliver task lifecycle notifications');
+    const deliveredTaskResult = peer.waitForStanza((stanza) => parseTaskEvent(stanza)?.taskId === acceptedTaskId);
     await gateway.deliverTaskEvent({
       taskId: acceptedTaskId,
       eventId: 'event-remote-abcdefghijkl',
-      revision: 1,
+      revision: taskResult!.revision,
       type: 'completed',
       from: agents[1].manifest.agent.jid,
       to: peerBareJid,
@@ -545,7 +688,7 @@ async function main(): Promise<void> {
       },
     });
     assert.deepEqual(
-      (parseTaskEvent(await taskResult)?.payload.result as { structuredContent: unknown }).structuredContent,
+      (parseTaskEvent(await deliveredTaskResult)?.payload.result as { structuredContent: unknown }).structuredContent,
       { echo: 'remote task' },
     );
     reporter.pass();

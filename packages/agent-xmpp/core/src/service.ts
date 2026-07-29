@@ -147,7 +147,13 @@ export class XmppAgentGatewayService {
       arguments: input.arguments,
       deadline: input.deadline,
       retainUntil,
-      dispatch: { kind: 'task_invoke', payload: { arguments: input.arguments } },
+      dispatch: {
+        kind: 'task_invoke',
+        payload: {
+          arguments: input.arguments,
+          operation: safeToolForModel(tool),
+        },
+      },
     }).task;
   }
 

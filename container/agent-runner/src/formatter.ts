@@ -263,6 +263,7 @@ function formatTaskMessage(msg: MessageInRow): string {
           taskId: content.task?.taskId,
           tool: content.task?.tool,
           arguments: content.payload?.arguments ?? content.task?.arguments,
+          operation: content.payload?.operation,
           event: content.event,
           payload: content.event === 'task_invoke' ? undefined : content.payload,
         }

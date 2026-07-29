@@ -1,0 +1,477 @@
+# XMPP Agent Gateway Test Coverage Assessment and Improvement Plan
+
+Assessment date: 2026-07-29.
+
+Sources:
+
+- `docs/protoxep-xmpp-agent-gateway.xml` revision 0.0.3;
+- `docs/protoxep-xmpp-agent-gateway-test-plan.md`;
+- current tests under `packages/agent-xmpp/`,
+  `src/modules/xmpp-agent-gateway/`, `src/channels/`, and the relevant
+  `container/agent-runner/` files.
+
+This is a group-level assessment. Existing tests do not carry ProtoXEP test IDs,
+so claiming an exact percentage of the 362 checks would be misleading. The
+first planning task below adds durable traceability as new coverage is written.
+
+## Verified baseline
+
+The following suites were executed during this assessment:
+
+| Surface                        |                            Result |
+| ------------------------------ | --------------------------------: |
+| `@agent-xmpp/protocol`         |               13 tests in 2 files |
+| `@agent-xmpp/core`             |                7 tests in 2 files |
+| `@agent-xmpp/gateway`          |             104 tests in 19 files |
+| `@agent-xmpp/sqlite`           |                3 tests in 2 files |
+| NanoClaw gateway/channel tests |               31 tests in 9 files |
+| Bun container-runner tests     | 183 passed, 1 skipped in 28 files |
+| Embedded Openfire E2E          |               20 live checkpoints |
+| Federated Openfire E2E         |                4 live checkpoints |
+
+Total freshly executed: 341 passing automated tests in 62 files, with one
+intentional skip, plus 24 passing live E2E checkpoints.
+
+The previously failing container-runner contract is now resolved:
+
+- `container/agent-runner/src/formatter.test.ts` —
+  `includes structured remote task arguments and schemas`.
+
+Task admission now projects the registered tool as transport-neutral
+`payload.operation` metadata, and `formatTaskMessage()` exposes that operation
+without exposing JIDs, tenants, routes, or wire correlation. All 183 Bun tests
+pass.
+
+## Current coverage summary
+
+Status meanings:
+
+- **Strong** — important behavior has focused tests and at least one realistic
+  integration path.
+- **Partial** — representative behavior is tested, but required negative,
+  recovery, race, or wire cases remain.
+- **Minimal** — only a narrow or indirect assertion exists.
+- **Missing** — no concrete current test was found.
+
+| Protocol area                        | Status                        | Current evidence                                                               | Important gaps                                                                              |
+| ------------------------------------ | ----------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| Fixed namespaces and strict JSON     | Strong                        | `protocol.test.ts`, `schema.test.ts`, config tests                             | Full invalid identifier and XML grammar matrices                                            |
+| Component connection supervision     | Strong                        | `xmpp-component.test.ts`, `xmpp-keepalive.test.ts`, live Openfire outage       | Transport confidentiality and credential rotation                                           |
+| Gateway discovery                    | Strong                        | discovery codec tests, IQ handler tests, embedded E2E                          | Directory-node `disco#info`, hidden/nonexistent equivalence across every entity             |
+| Directory RSM and visibility         | Partial                       | codec paging test, embedded listing, federated default deny                    | Forward/backward boundary matrix, visibility-scoped counts, concurrent page stability       |
+| Jabber Search                        | Partial                       | search plugin tests and embedded search                                        | RSM search paging, visible-only counts, hidden-only queries over live policy                |
+| Endpoint/tool discovery              | Strong happy path             | discovery codec tests and embedded E2E                                         | Malformed/noncanonical nodes, old-version pinning after activation changes                  |
+| Schema retrieval                     | Partial                       | canonical hash/unit tests and live input/output retrieval                      | Mismatched-hash wire error, missing/invalid fields, full dialect and resource-budget matrix |
+| Manifest validation/canonicalization | Strong                        | RFC 8785, duplicate-key, Unicode, vocabulary, dynamic-reference tests          | Complete normative manifest-schema boundary table and homepage semantics                    |
+| Registration immutability            | Strong                        | store and IQ handler tests                                                     | Complete admin operation matrix, tombstone restore, removal after retention                 |
+| Task admission/replay                | Strong                        | atomic admission, live dropped acceptance plus gateway restart and replay      | Replay-window expiry and field-by-field fingerprint conflicts                               |
+| Authorization and federation         | Strong policy core            | policy tests and four live federated checkpoints                               | Per-operation cross-principal matrix and federated lifecycle after admission                |
+| Event revisions/deduplication        | Strong at store/service level | exact increment, replay, conflict, gap recovery                                | Live dropped/reordered/duplicated event scenarios and restart persistence                   |
+| Task state/result recovery           | Strong first slice            | live second-resource state, retained result, unauthorized/unknown equivalence  | Expired/cross-tenant equivalence and every lifecycle event type                             |
+| Interactive input                    | Minimal                       | one SQLite transition and expiry test; stanza round trip                       | Live input request/recovery/answer, schema rejection, idempotency, all races                |
+| Cancellation                         | Partial                       | stanza round trip and durable outbound retry                                   | Target-side state transition, authorization, identical replay, settlement races             |
+| Deadlines                            | Minimal                       | schema and state structures indirectly cover the field                         | Pre-admission expiry, accepted deadline settlement, completion/deadline race                |
+| Terminal result semantics            | Partial                       | terminal freeze, `isError=true`, and live retained-result recovery             | Output-schema rejection and every terminal race                                             |
+| Human/task routing separation        | Strong                        | formatter, poll loop, runtime and embedded message tests                       | Direct-delivery crash/deduplication and consent/blocking matrix                             |
+| Error mapping/disclosure             | Partial                       | protocol-error/IQ tests plus live indistinguishable hidden-task errors         | Attacker payload truncation and secret/stack-trace corpus                                   |
+| Resource limits and rate limiting    | Minimal                       | pending-IQ cap, JSON worker bound, search cap                                  | Registration, schema, task, event, result, cold-start, and retention exhaustion             |
+| Opaque model handles                 | Strong unit coverage          | store isolation and container MCP-tool tests                                   | Expiry and stale-handle coverage through the real container boundary                        |
+| Runtime task contract                | Strong                        | arguments, pinned schemas, opaque ownership, and provider-prose isolation pass | Full container-backed remote task execution                                                 |
+| MCP bridge fidelity                  | Partial                       | ordinary MCP tool projection and structured result tests                       | Explicit loss table, cursors, TTL, task-state mapping, metadata round trips                 |
+| Presence/vCard                       | Strong                        | plugin, persistence, restart and embedded tests                                | Public-profile disclosure boundaries and volatile/static capability distinction             |
+| Security hardening                   | Partial                       | default deny, fail-closed permissions, handle isolation                        | XXE, prompt-injection treatment, credential leakage corpus, confused-deputy attempts        |
+| Privacy/accessibility/i18n           | Minimal                       | locale-independent search and JID behavior                                     | Logging/retention checks, side-channel classes, `xml:lang`, accessibility UI checks         |
+| Independent interoperability         | Missing                       | two Openfire domains use the same implementation                               | A second independently developed caller or target                                           |
+
+## Priority principles
+
+The order below is based on failure impact, not ease:
+
+1. prevent duplicate side effects and unauthorized task control;
+2. prove accepted work remains recoverable across message loss and restart;
+3. prove exactly one terminal outcome wins every race;
+4. reject malformed or resource-exhausting wire input before admission;
+5. expand browse/discovery completeness;
+6. cover optional application and UX profiles.
+
+## P0 — correctness and security gates
+
+P0 should be completed before expanding lower-risk discovery or UI coverage.
+
+### P0.0 Restore the task-runtime contract baseline — completed
+
+Investigate the failing formatter test before adding new coverage:
+
+1. Confirm the current canonical mailbox payload emitted by the gateway for
+   `task_invoke`.
+2. Decide the smallest transport-neutral schema projection the runtime needs to
+   produce and validate a structured result. It must not expose JIDs, tenants,
+   routes, or wire correlation.
+3. Make the formatter and fixture agree on that canonical contract.
+4. Keep the existing opaque-boundary and provider-prose isolation tests green.
+5. Run the four focused Bun files and require all 89 tests to pass.
+
+This is a real contract check, not a cosmetic stale assertion: the runtime must
+receive enough pinned tool metadata to perform the task correctly, while the
+gateway retains wire identity and authorization ownership.
+
+Implemented: admission includes the safe registered operation projection,
+formatting preserves it for the model, and all 183 Bun tests pass.
+
+### P0.1 Live durable admission and recovery
+
+The first live slice is implemented. The embedded Openfire suite now covers
+`TASK-010`, `TASK-014`, `TASK-017`, `REC-001`, `REC-003`, `REC-005`,
+`REC-007` through `REC-011`, `ROUTE-009`, `ERR-003`, `ERR-008`, `E2E-002`,
+`E2E-004`, and `E2E-006` in named checkpoints.
+
+Target tests:
+
+- `TASK-010` through `TASK-019`;
+- `REC-001` through `REC-011`;
+- `E2E-002` through `E2E-006`.
+
+Add to `packages/agent-xmpp/integration/e2e-embedded-gateway.ts`:
+
+1. Send an invocation, allow the target to commit it, deliberately discard the
+   first IQ result, and retry the byte-identical request ID and payload.
+2. Assert the second response returns the same task ID and the runtime dispatch
+   counter remains one.
+3. Stop and recreate the gateway after admission, then recover `task-state`
+   from a second resource of the same caller bare JID.
+4. Drop the completed event and retrieve the exact retained terminal payload
+   through `task-result`.
+5. Query state and result as another bare JID, another tenant, and an
+   unauthorized resource; compare the safe error condition and payload to an
+   unknown task.
+6. Query `task-result` while running and assert `unexpected-request`.
+
+Add focused store/service tests for:
+
+- replay retention being the maximum of replay window, task lifetime, and
+  result retention;
+- request-ID reuse with each individual fingerprint field changed;
+- reuse after all promised retention has expired; and
+- restart after database commit but before dispatch or IQ response.
+
+Acceptance criteria:
+
+- one side-effect counter increment;
+- one durable task and one dispatch record;
+- same task ID on identical retry;
+- no dependence on lifecycle message delivery;
+- recovery works from another authorized resource;
+- unauthorized and nonexistent task lookups are indistinguishable.
+
+### P0.2 Complete task transition and race matrix
+
+Target tests:
+
+- `LIFE-003` through `LIFE-019`;
+- `INPUT-001` through `INPUT-014`;
+- `CANCEL-001` through `CANCEL-007`;
+- `DEADLINE-001` through `DEADLINE-005`;
+- `STATE-001` through `STATE-006`;
+- `E2E-007`.
+
+Create table-driven tests around
+`XmppAgentGatewayStore.commitTransition()` and the service action methods:
+
+- every allowed source/destination transition;
+- every forbidden source/destination transition;
+- progress updates from each non-terminal state;
+- identical event replay and conflicting same-revision replay;
+- completion vs cancellation;
+- completion vs deadline;
+- failure vs cancellation;
+- input answer vs cancellation;
+- input answer vs terminal settlement;
+- input expiry vs replacement input;
+- repeated cancellation and repeated accepted input; and
+- late runtime output after a terminal commit.
+
+Add one live embedded scenario that drives:
+
+1. `accepted → running → input_required`;
+2. state recovery of the complete pending request after dropping the event;
+3. schema-invalid and stale-revision answers;
+4. an idempotent repeated valid answer;
+5. cancellation racing completion; and
+6. verification that only one immutable terminal result is queryable.
+
+Use deterministic barriers or promises, not timing sleeps, to choose each race
+winner.
+
+Acceptance criteria:
+
+- exactly one revision per committed transition;
+- exactly one event per revision;
+- no hidden revision gaps;
+- terminal state and result never change;
+- correct IQ errors for stale, expired, conflicting, or unauthorized actions.
+
+### P0.3 Cross-principal authorization matrix
+
+Target tests:
+
+- `TASK-005`, `TASK-008`;
+- `INPUT-003`, `CANCEL-001`, `REC-003`;
+- `ERR-003`, `ERR-008`;
+- `SEC-008`, `SEC-016`, `SEC-017`.
+
+Build a shared authorization matrix fixture with:
+
+- invoking full JID;
+- another resource of the same bare JID;
+- another local bare JID in the same tenant;
+- another tenant;
+- visibility-only federated principal;
+- invocation-allowed federated principal;
+- administrator; and
+- unknown principal.
+
+Apply the matrix to:
+
+- directory and search;
+- endpoint and tool information;
+- manifest and schema retrieval;
+- invocation;
+- input;
+- cancellation;
+- state recovery;
+- result recovery; and
+- registration/admin operations.
+
+Tests should compare semantic error objects and serialized safe payloads, not
+error-message substrings. Add equivalent rate-limit bucket assertions where the
+implementation exposes them.
+
+Acceptance criteria:
+
+- authorization always derives from authenticated bare JID and trusted policy;
+- visibility never implies invocation;
+- task knowledge never grants task control;
+- hidden, unauthorized, expired, and unknown objects do not reveal existence.
+
+### P0.4 Negative wire, identifier, and payload validation
+
+Target tests:
+
+- `ID-001` through `ID-018`;
+- `JSON-001` through `JSON-009`;
+- `EVENT-001` through `EVENT-008`;
+- `ERR-001` through `ERR-013`;
+- `SEC-006`, `SEC-007`.
+
+Expand `task-stanza-codec.test.ts`, `agent-api-disco.test.ts`,
+`protocol.test.ts`, and `schema.test.ts` with table-driven invalid inputs:
+
+- endpoint JIDs with resources or invalid prepared forms;
+- versions at 0, 1, 64, and 65 characters and every forbidden character class;
+- empty, padded, noncanonical, invalid-UTF-8, and Unicode tool nodes;
+- identifiers at 21, 22, 128, and 129 characters;
+- missing, reordered, duplicated, or wrong-namespace XML children;
+- wrong fixed media types and invalid XEP-0082 timestamps;
+- adjacent character nodes, CDATA boundaries, XML entities, trailing JSON, and
+  multiple JSON values;
+- duplicate object names, lone surrogates, forbidden XML characters, excessive
+  nesting, and pathological regex/schema input;
+- every malformed lifecycle event type/payload combination; and
+- unsafe XML external entity payloads.
+
+Where practical, extract and execute the normative XSD/JSON Schema fixtures in
+tests so the checked-in protocol artifacts and runtime validation cannot drift.
+
+Acceptance criteria:
+
+- every invalid case is rejected before task creation or digest calculation;
+- error conditions match the ProtoXEP table;
+- attacker-controlled JSON and host exceptions are not reflected.
+
+## P1 — durability, pinning, and federated completeness
+
+### P1.1 Immutable manifest lifecycle
+
+Target tests:
+
+- `REG-001` through `REG-018`;
+- `ADMIN-001` through `ADMIN-013`;
+- `MAN-001` through `MAN-008`;
+- `E2E-001`, `E2E-008`, `E2E-009`.
+
+Add:
+
+- a normative manifest boundary matrix for every required field, maximum,
+  extension rule, duplicate tool name, HTTPS homepage, and annotation absence;
+- all administrative IQ operations and unauthorized variants;
+- explicit activation of version B while a version-A task is running;
+- exact old-version manifest/tool/schema/task/result checks;
+- removal before and after result retention;
+- tombstone restore with identical content and permanent conflict for changed
+  content; and
+- process restart preserving manifests, selected version, tombstones, and task
+  pins.
+
+### P1.2 Full federated lifecycle
+
+Extend `e2e-federated-gateway.ts` beyond admission:
+
+1. retrieve endpoint information, manifest, tool information, and schema;
+2. invoke and receive a revisioned running/completed event;
+3. deliberately lose one event;
+4. recover state and terminal result;
+5. repeat from another resource of the same remote bare JID;
+6. exercise input and cancellation;
+7. prove a visibility-only grant cannot read hidden schemas or control tasks;
+8. revoke invocation after admission and document which retained operations
+   remain authorized by policy.
+
+This remains integration evidence because both ends use this implementation.
+Label it accordingly.
+
+### P1.3 Resource exhaustion and retention
+
+Target tests:
+
+- `SCHEMA-012`, `SCHEMA-015`;
+- `JSON-008`;
+- `ERR-006`;
+- `SEC-006`, `SEC-009`, `SEC-010`;
+- `E2E-010`.
+
+Add deterministic configurable-limit tests for:
+
+- manifest/schema/JSON/result byte limits;
+- nesting, object/array member, string, and regex complexity;
+- schema worker timeout and external-reference budget;
+- pending IQ, active task, retained task, and input-request limits;
+- registration, discovery, search, schema, invocation, progress, and input rate
+  limits; and
+- cold-start concurrency.
+
+Assert bounded time, bounded memory where measurable, correct
+`resource-constraint`, and zero partial persistence.
+
+### P1.4 Discovery and RSM completeness
+
+Target tests:
+
+- `DIR-010` through `DIR-020`;
+- `SEARCH-001` through `SEARCH-013`;
+- `TOOL-001` through `TOOL-015`.
+
+Add reusable RSM contract tests for directory, search, and tools:
+
+- `max=0`, one-item, exact-page, final-page, and empty-page cases;
+- `after`, `before`, and last-page traversal;
+- server-capped maxima;
+- stable first/last IDs;
+- counts after visibility filtering;
+- exact UTF-8 ordering with ASCII and Unicode tool names; and
+- active-version changes between queries without mutating pinned collections.
+
+## P2 — optional profiles and defense in depth
+
+### P2.1 MCP bridge fidelity
+
+Cover `MCP-001` through `MCP-012` with round-trip fixtures for:
+
+- annotations and `_meta`, including absent and false values;
+- structured and unstructured results;
+- `isError=true`;
+- MCP and XMPP cursor separation;
+- task-state loss table;
+- TTL/absolute-retention conversion; and
+- explicit reporting of semantic loss.
+
+### P2.2 Human delivery safety
+
+Cover `MSG-011` through `MSG-016` and privacy route tests:
+
+- consent and XEP-0191 blocking;
+- provenance;
+- crash after network send but before local delivery commit;
+- duplicate delivery recognition;
+- route-record minimization and task-equivalent access control; and
+- proof that provider prose cannot escape a task session.
+
+### P2.3 Privacy, i18n, accessibility, and operational security
+
+Add checks for:
+
+- log redaction and payload minimization;
+- documented archive/carbons/offline-storage behavior;
+- `xml:lang` inheritance;
+- confusable endpoint display;
+- accessibility labels and non-color-only state;
+- component transport configuration and credential rotation; and
+- timing/rate-limit equivalence for hidden and nonexistent lookups.
+
+These can combine automated policy tests, UI accessibility tests, and a short
+operator verification checklist.
+
+## Traceability and suite structure
+
+Do not create one test per checklist item when one scenario proves a coherent
+invariant. Instead:
+
+1. add the covered ProtoXEP IDs to each new test name or a nearby
+   `Covers:` comment;
+2. maintain a small generated index from ID to test file/name;
+3. allow one test to cover multiple IDs and one ID to have unit plus E2E
+   evidence;
+4. distinguish `unit`, `integration`, `live embedded`, `live federated`, and
+   `independent interoperability`; and
+5. fail CI if a required ID is marked covered but its referenced test no longer
+   exists.
+
+Recommended suite placement:
+
+| Concern                             | Primary surface                   |
+| ----------------------------------- | --------------------------------- |
+| Pure identifier/JSON/schema rules   | `protocol` and `core` unit tests  |
+| XML stanza shape and errors         | `gateway` codec/router unit tests |
+| Atomic replay/state/retention       | `sqlite` and NanoClaw store tests |
+| Authorization and orchestration     | NanoClaw service/policy/IQ tests  |
+| Real routing, restart, and recovery | embedded Openfire E2E             |
+| S2S policy and lifecycle            | federated Openfire E2E            |
+| Provider/model isolation            | Bun container-runner tests        |
+| Cross-implementation behavior       | separate interoperability harness |
+
+## First implementation slice
+
+Completed on 2026-07-29: **P0.0** is green and the live portion of **P0.1
+Durable admission and recovery** is implemented. The gateway now proves that
+an accepted task is replay-safe and recoverable when the acceptance or terminal
+notification is discarded.
+
+The first pull-request-sized slice should:
+
+1. add controllable event/result dropping to the embedded E2E harness;
+2. prove identical invocation retry returns one task and one dispatch;
+3. recover state from a second resource;
+4. recover a dropped terminal result through IQ;
+5. add unauthorized/unknown recovery equivalence; and
+6. attach the relevant `TASK-*`, `REC-*`, and `E2E-*` IDs to those tests.
+
+The slice exposed two implementation defects, both fixed with regression
+coverage: the model-facing invocation omitted the pinned operation schema, and
+IQ error responses omitted the original request payload required by XMPP.
+
+The next P0.1 work is the focused store/service retention and fingerprint
+matrix, followed by expired and cross-tenant live recovery equivalence.
+
+## Definition of done
+
+The coverage improvement effort is complete when:
+
+- every required checklist ID for the claimed profiles has at least one
+  automated test or a justified operational/interoperability check;
+- every security, replay, state-transition, and recovery invariant has both a
+  focused test and at least one real XMPP path;
+- embedded and federated suites remain deterministic and report named
+  checkpoints;
+- container-runner task-isolation tests run in the standard CI environment;
+- protocol artifacts and runtime validators are checked for drift;
+- no test labels integration evidence as independent interoperability; and
+- the generated ID-to-test index has no stale references.

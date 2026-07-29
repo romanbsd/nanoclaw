@@ -4,7 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { ProtocolError, hiddenObjectError, protocolErrorIq, type StanzaErrorCondition } from './protocol-error.js';
 
 const ERROR_NS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
-const request = xml('iq', { type: 'get', id: 'iq-1', from: 'caller@test/device', to: 'agent@test' });
+const request = xml(
+  'iq',
+  { type: 'get', id: 'iq-1', from: 'caller@test/device', to: 'agent@test' },
+  xml('task-result-request', { xmlns: 'urn:xmpp:agent-task:0', 'task-id': 'task-abcdefghijkl' }),
+);
 
 describe('ProtoXEP stanza error mapping', () => {
   it.each([
@@ -27,6 +31,7 @@ describe('ProtoXEP stanza error mapping', () => {
     });
     expect(result.getChild('error')?.attrs.type).toBe(type);
     expect(result.getChild('error')?.getChild(condition, ERROR_NS)).toBeDefined();
+    expect(result.getChild('task-result-request', 'urn:xmpp:agent-task:0')).toBeDefined();
   });
 
   it('makes hidden and unknown objects textually indistinguishable', () => {

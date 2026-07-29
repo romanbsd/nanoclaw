@@ -34,6 +34,7 @@ export function protocolErrorIq(request: Element, error: unknown): Element {
       from: request.attrs.to,
       to: request.attrs.from,
     },
+    ...request.children,
     xml(
       'error',
       { type: protocolError.type },

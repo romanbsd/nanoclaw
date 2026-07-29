@@ -29,7 +29,10 @@ export class IntegrationAgentRuntime implements AgentRuntime {
 
   private readonly endpoints: ReadonlySet<string>;
 
-  constructor(endpointJids: Iterable<string>) {
+  constructor(
+    endpointJids: Iterable<string>,
+    private readonly tenantId?: string,
+  ) {
     this.endpoints = new Set(endpointJids);
   }
 
@@ -37,7 +40,7 @@ export class IntegrationAgentRuntime implements AgentRuntime {
     return {
       bareJid: session.ownerId,
       fullJid: session.ownerId,
-      tenantId: session.ownerId,
+      tenantId: this.tenantId ?? session.ownerId,
       locality: 'local',
       known: true,
     };
