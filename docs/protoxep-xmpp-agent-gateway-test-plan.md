@@ -538,9 +538,10 @@ should be used for a true interoperability claim.
       complete task state instead of assuming failure.
 - [ ] **LIFE-014 required** — Only the target principal can report progress or
       settle its task.
-- [ ] **LIFE-015 required** — Terminal settlement is atomic; exactly one
-      terminal state and payload wins concurrent completion, failure, cancellation,
-      deadline, or input races.
+- [ ] **LIFE-015 required** — Terminal settlement is atomic; the first durable
+      terminal commit determines the one immutable terminal state and payload
+      among concurrent completion, failure, cancellation, or deadline outcomes.
+      Non-terminal input and cancellation races follow their specified commit order.
 - [ ] **LIFE-016 required** — Preserve complete MCP `CallToolResult` content,
       structured content, `isError`, and `_meta`.
 - [ ] **LIFE-017 required** — MCP `isError=true` is a completed tool call, not
@@ -575,12 +576,15 @@ should be used for a true interoperability claim.
       task retention.
 - [ ] **INPUT-010 required** — While pending, every state response contains the
       complete pending request and expiry.
-- [ ] **INPUT-011 required** — On expiry, atomically issue a new request or
-      settle the task; never leave an unrecoverable pending state.
+- [ ] **INPUT-011 required** — At the input-acceptance commit boundary, reject
+      input at or after expiry; atomically issue a new request or settle the task
+      and never leave an unrecoverable pending state.
 - [ ] **INPUT-012 required** — Cancellation can transition pending input to
       `cancelling`.
-- [ ] **INPUT-013 required** — Terminal settlement wins a race with input;
-      input after settlement returns `conflict`.
+- [ ] **INPUT-013 required** — Order races by durable commit: input accepted
+      first remains accepted and permits later terminal settlement from
+      `running`; cancellation, input-expiry handling, or terminal settlement
+      committed first makes the old input return `conflict`.
 - [ ] **INPUT-014 required** — Interactive input is not accepted as a portable
       authorization grant; unenforceable approvals fail closed.
 - [ ] **INPUT-015 recommended** — Secrets are supplied by a credential mechanism
@@ -612,8 +616,10 @@ should be used for a true interoperability claim.
 - [ ] **DEADLINE-001 required** — Accept only XEP-0082-conformant deadlines.
 - [ ] **DEADLINE-002 required** — Reject an already expired invocation before
       admission with `not-acceptable`.
-- [ ] **DEADLINE-003 required** — When an accepted deadline expires on a
-      non-terminal task, atomically fail it with `deadline-expired`.
+- [ ] **DEADLINE-003 required** — Before initial dispatch and at every
+      transition commit boundary, a reached deadline on a non-terminal task
+      atomically wins with `deadline-expired`; a terminal state committed before
+      the deadline remains immutable.
 - [ ] **DEADLINE-004 required** — A caller-side wait timeout never creates or
       asserts a remote terminal state.
 - [ ] **DEADLINE-005 required** — Following a local timeout, recover state or

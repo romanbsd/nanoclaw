@@ -555,6 +555,38 @@ The next P0.2 slice is the remaining deterministic completion/deadline and
 input/cancellation ordering matrix, followed by revision-gap recovery and
 negative authorization expansion.
 
+## Fifth implementation slice
+
+Completed on 2026-07-29: the remaining focused **P0.2** deadline, input,
+cancellation, and terminal ordering matrix is implemented.
+
+Coverage added:
+
+- both durable commit orders for input versus cancellation;
+- input acceptance before terminal settlement and terminal settlement before
+  input;
+- deadline expiry before initial runtime dispatch;
+- deadline expiry before a late runtime completion;
+- rejection of a second input request while one remains pending; and
+- input expiry winning before an attempted replacement request.
+
+The implementation audit found and fixed three correctness defects:
+
+1. deadline enforcement depended on the periodic sweep, so an expired task
+   could still be dispatched or completed before the next sweep;
+2. initial dispatch did not discard durable outbox rows for terminal tasks; and
+3. a second runtime input request surfaced a SQLite uniqueness error instead
+   of the protocol-level `conflict`.
+
+The race review also found two ambiguous normative statements. “Terminal
+settlement wins any race with input” contradicted first-durable-commit ordering,
+and deadline expiry did not define when it became authoritative relative to
+dispatch or another transition. The ProtoXEP and `LIFE-015`, `INPUT-011`,
+`INPUT-013`, and `DEADLINE-003` now define exact commit-boundary behavior.
+
+The next P0.2 slice is revision-gap recovery and negative lifecycle-event
+handling, followed by the P0.3 cross-principal authorization matrix.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:

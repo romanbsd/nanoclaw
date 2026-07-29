@@ -336,6 +336,7 @@ export interface GatewayRepository {
   setTaskDelivery(taskId: string, delivery: Omit<AgentTaskDelivery, 'deliveredAt'>): void;
   getTaskDelivery(taskId: string): AgentTaskDelivery | undefined;
   markTaskDelivered(taskId: string): void;
+  settleExpiredTask(taskId: string, now: string): AgentTaskRecord | null;
   sweep(now?: string): SweepResult;
 }
 

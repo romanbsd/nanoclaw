@@ -747,4 +747,291 @@ describe('remote ProtoXEP task service', () => {
       }),
     );
   });
+
+  it('uses durable commit order for input, cancellation, and terminal races · Covers: LIFE-015, INPUT-012–013, CANCEL-004–006', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      resolveLocalEndpoint: () => ({ id: 'local-endpoint' }),
+      resolveTaskSession: async () => ({ ownerId: 'group-a', contextId: 'session-a' }),
+      dispatch: vi.fn(),
+    };
+    const service = new XmppAgentGatewayService({ repository: store, runtime: localRuntime, authorization: policy });
+    let sequence = 0;
+    const inputRequiredTask = async () => {
+      sequence++;
+      const task = await service.acceptInvocation(
+        {
+          requestId: `request-ordering-${String(sequence).padStart(8, '0')}`,
+          tool: 'echo',
+          apiVersion: '1',
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: manifest.agent.jid,
+          arguments: { text: 'hello' },
+        },
+        principal,
+      );
+      const requestId = `input-ordering-${String(sequence).padStart(10, '0')}`;
+      store.commitTransition({
+        taskId: task.taskId,
+        expectedRevision: 0,
+        eventId: `event-input-ordering-${sequence}`,
+        type: 'input_required',
+        state: 'input_required',
+        payload: { requestId },
+        pendingInput: {
+          requestId,
+          question: 'Continue?',
+          inputSchema: { type: 'boolean' },
+          createdAt: '2026-07-29T10:00:00.000Z',
+        },
+      });
+      return { task, requestId };
+    };
+
+    const inputWins = await inputRequiredTask();
+    await expect(
+      service.provideInputFromWire(inputWins.task.taskId, inputWins.requestId, 1, true, principal, manifest.agent.jid),
+    ).resolves.toEqual({ taskId: inputWins.task.taskId, revision: 2 });
+    await expect(
+      service.cancelFromWire(inputWins.task.taskId, 1, 'too late', principal, manifest.agent.jid),
+    ).rejects.toThrow('stale task revision');
+    store.commitTransition({
+      taskId: inputWins.task.taskId,
+      expectedRevision: 2,
+      eventId: 'event-input-winner-completed',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [], structuredContent: { winner: 'input' }, isError: false } },
+      result: { content: [], structuredContent: { winner: 'input' }, isError: false },
+    });
+
+    const cancellationWins = await inputRequiredTask();
+    await expect(
+      service.cancelFromWire(cancellationWins.task.taskId, 1, 'stop', principal, manifest.agent.jid),
+    ).resolves.toEqual({ taskId: cancellationWins.task.taskId, revision: 2 });
+    await expect(
+      service.provideInputFromWire(
+        cancellationWins.task.taskId,
+        cancellationWins.requestId,
+        1,
+        true,
+        principal,
+        manifest.agent.jid,
+      ),
+    ).rejects.toThrow('input request conflict');
+
+    const terminalWins = await inputRequiredTask();
+    const completed = store.commitTransition({
+      taskId: terminalWins.task.taskId,
+      expectedRevision: 1,
+      eventId: 'event-terminal-wins-input',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [], structuredContent: { winner: 'terminal' }, isError: false } },
+      result: { content: [], structuredContent: { winner: 'terminal' }, isError: false },
+    });
+    await expect(
+      service.provideInputFromWire(
+        terminalWins.task.taskId,
+        terminalWins.requestId,
+        1,
+        true,
+        principal,
+        manifest.agent.jid,
+      ),
+    ).rejects.toThrow('input request conflict');
+    expect(store.getTask(terminalWins.task.taskId)).toEqual(completed);
+    expect(store.listEvents(terminalWins.task.taskId)).toHaveLength(2);
+    expect(localRuntime.dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles an observed deadline before initial dispatch or late completion · Covers: LIFE-015, DEADLINE-003', async () => {
+    let now = new Date('2026-07-29T10:00:00.000Z');
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => ({
+        ...principal,
+        bareJid: session.ownerId,
+        fullJid: session.ownerId,
+      }),
+      resolveLocalEndpoint: () => ({ id: manifest.agent.jid }),
+      resolveTaskSession: async (_endpoint, taskId) => ({ ownerId: manifest.agent.jid, contextId: taskId }),
+      dispatch: vi.fn(),
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: policy,
+      clock: { now: () => now },
+    });
+    const invoke = (requestId: string, deadline: string) =>
+      service.acceptInvocation(
+        {
+          requestId,
+          tool: 'echo',
+          apiVersion: '1',
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: manifest.agent.jid,
+          arguments: { text: 'hello' },
+          deadline,
+        },
+        principal,
+      );
+
+    const undispatched = await invoke('request-expire-before-send', '2026-07-29T10:01:00Z');
+    now = new Date('2026-07-29T10:02:00.000Z');
+    await service.dispatchOutbox();
+    expect(store.getTask(undispatched.taskId)).toMatchObject({
+      state: 'failed',
+      revision: 1,
+      error: { code: 'deadline-expired' },
+    });
+    expect(localRuntime.dispatch).not.toHaveBeenCalled();
+    expect(store.dueDispatches()).toHaveLength(0);
+
+    now = new Date('2026-07-29T11:00:00.000Z');
+    const lateCompletion = await invoke('request-expire-before-done', '2026-07-29T11:01:00Z');
+    await service.dispatchOutbox();
+    const modelTask = (vi.mocked(localRuntime.dispatch).mock.calls[0]?.[2].task as AgentTaskRecord).taskId;
+    now = new Date('2026-07-29T11:02:00.000Z');
+    await service.handle(
+      {
+        requestId: 'request-late-completion-0',
+        action: 'task.complete',
+        payload: {
+          taskId: modelTask,
+          result: { content: [], structuredContent: { late: true }, isError: false },
+        },
+      },
+      { ownerId: manifest.agent.jid, contextId: lateCompletion.taskId },
+    );
+
+    expect(store.getTask(lateCompletion.taskId)).toMatchObject({
+      state: 'failed',
+      revision: 2,
+      error: { code: 'deadline-expired' },
+      result: undefined,
+    });
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ok: false,
+        error: expect.objectContaining({ code: 'conflict' }),
+      }),
+    );
+
+    now = new Date('2026-07-29T12:00:00.000Z');
+    const timelyCompletion = await invoke('request-complete-before-end', '2026-07-29T12:02:00Z');
+    await service.dispatchOutbox();
+    const timelyModelTask = (vi.mocked(localRuntime.dispatch).mock.calls[1]?.[2].task as AgentTaskRecord).taskId;
+    now = new Date('2026-07-29T12:01:00.000Z');
+    await service.handle(
+      {
+        requestId: 'request-timely-completion',
+        action: 'task.complete',
+        payload: {
+          taskId: timelyModelTask,
+          result: { content: [], structuredContent: { timely: true }, isError: false },
+        },
+      },
+      { ownerId: manifest.agent.jid, contextId: timelyCompletion.taskId },
+    );
+    now = new Date('2026-07-29T12:03:00.000Z');
+    await service.sweep();
+    expect(store.getTask(timelyCompletion.taskId)).toMatchObject({
+      state: 'completed',
+      revision: 2,
+      result: { structuredContent: { timely: true } },
+    });
+  });
+
+  it('settles expired input before replacement and rejects a second live request cleanly · Covers: INPUT-002, INPUT-008, INPUT-011, LIFE-015', async () => {
+    let now = new Date('2026-07-29T10:00:00.000Z');
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => ({
+        ...principal,
+        bareJid: session.ownerId,
+        fullJid: session.ownerId,
+      }),
+      resolveLocalEndpoint: () => ({ id: manifest.agent.jid }),
+      resolveTaskSession: async (_endpoint, taskId) => ({ ownerId: manifest.agent.jid, contextId: taskId }),
+      dispatch: vi.fn(),
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: policy,
+      clock: { now: () => now },
+    });
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-input-replacement',
+        tool: 'echo',
+        apiVersion: '1',
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+      },
+      principal,
+    );
+    await service.dispatchOutbox();
+    const modelTask = (vi.mocked(localRuntime.dispatch).mock.calls[0]?.[2].task as AgentTaskRecord).taskId;
+    const requestInput = (requestId: string) =>
+      service.handle(
+        {
+          requestId,
+          action: 'task.request_input',
+          payload: {
+            taskId: modelTask,
+            question: 'Continue?',
+            inputSchema: { type: 'boolean' },
+            expiresAt: '2026-07-29T10:01:00Z',
+          },
+        },
+        { ownerId: manifest.agent.jid, contextId: task.taskId },
+      );
+
+    await requestInput('request-first-input-0000');
+    await requestInput('request-second-input-000');
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ok: false,
+        error: expect.objectContaining({ code: 'conflict', message: 'input request already pending' }),
+      }),
+    );
+    expect(store.getTask(task.taskId)).toMatchObject({ state: 'input_required', revision: 2 });
+
+    now = new Date('2026-07-29T10:02:00.000Z');
+    await requestInput('request-expired-replace-0');
+    expect(store.getTask(task.taskId)).toMatchObject({
+      state: 'failed',
+      revision: 3,
+      error: { code: 'nanoclaw:input-expired' },
+    });
+    expect(store.listEvents(task.taskId)).toHaveLength(3);
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ok: false,
+        error: expect.objectContaining({ code: 'conflict', message: 'task expired' }),
+      }),
+    );
+  });
 });

@@ -793,58 +793,38 @@ export class SqliteGatewayRepository implements GatewayRepository {
       .run(new Date().toISOString(), taskId);
   }
 
+  settleExpiredTask(taskId: string, now: string): AgentTaskRecord | null {
+    const db = this.database();
+    return db.transaction(() => this.settleExpiredTaskInCurrentTransaction(taskId, now))();
+  }
+
   sweep(now = new Date().toISOString()): SweepResult {
     const db = this.database();
     return db.transaction(() => {
       const settledTasks: AgentTaskRecord[] = [];
-      const expired = db
+      const candidates = db
         .prepare(
-          `SELECT task_id, revision FROM xmpp_agent_tasks
-           WHERE state NOT IN ('cancelled','failed','completed')
-             AND deadline IS NOT NULL AND datetime(deadline) <= datetime(?)`,
+          `SELECT DISTINCT t.task_id
+           FROM xmpp_agent_tasks t
+           LEFT JOIN xmpp_agent_pending_inputs p
+             ON p.task_id = t.task_id AND p.answered_at IS NULL
+           WHERE t.state NOT IN ('cancelled','failed','completed')
+             AND (
+               (t.deadline IS NOT NULL AND datetime(t.deadline) <= datetime(?))
+               OR
+               (t.state = 'input_required' AND p.expires_at IS NOT NULL
+                 AND datetime(p.expires_at) <= datetime(?))
+             )`,
         )
-        .all(now) as Array<{ task_id: string; revision: number }>;
-      for (const task of expired) {
-        settledTasks.push(
-          this.commitTransition({
-            taskId: task.task_id,
-            expectedRevision: task.revision,
-            eventId: randomId('evt'),
-            type: 'failed',
-            state: 'failed',
-            payload: {
-              error: { code: 'deadline-expired', message: 'Task deadline expired', retryable: false },
-            },
-            error: { code: 'deadline-expired', message: 'Task deadline expired', retryable: false },
-          }),
-        );
-      }
-      const expiredInputs = db
-        .prepare(
-          `SELECT p.task_id, t.revision FROM xmpp_agent_pending_inputs p
-           JOIN xmpp_agent_tasks t ON t.task_id = p.task_id
-           WHERE t.state = 'input_required' AND p.answered_at IS NULL
-             AND p.expires_at IS NOT NULL AND datetime(p.expires_at) <= datetime(?)`,
-        )
-        .all(now) as Array<{ task_id: string; revision: number }>;
-      for (const task of expiredInputs) {
-        const error = {
-          code: 'nanoclaw:input-expired',
-          message: 'Task input request expired',
-          retryable: false,
-        };
-        settledTasks.push(
-          this.commitTransition({
-            taskId: task.task_id,
-            expectedRevision: task.revision,
-            eventId: randomId('evt'),
-            type: 'failed',
-            state: 'failed',
-            payload: { error },
-            error,
-            pendingInput: null,
-          }),
-        );
+        .all(now, now) as Array<{ task_id: string }>;
+      let expiredTasks = 0;
+      let expiredInputs = 0;
+      for (const candidate of candidates) {
+        const settled = this.settleExpiredTaskInCurrentTransaction(candidate.task_id, now);
+        if (!settled) continue;
+        settledTasks.push(settled);
+        if (settled.error?.code === 'deadline-expired') expiredTasks++;
+        else if (settled.error?.code === 'nanoclaw:input-expired') expiredInputs++;
       }
       const handles = db.prepare('DELETE FROM xmpp_agent_handles WHERE datetime(expires_at) <= datetime(?)').run(now);
       const replays = db
@@ -865,13 +845,63 @@ export class SqliteGatewayRepository implements GatewayRepository {
         )
         .run(now);
       return {
-        expiredTasks: expired.length,
-        expiredInputs: expiredInputs.length,
+        expiredTasks,
+        expiredInputs,
         retainedTasks: retained.changes,
         deletedRows: handles.changes + replays.changes,
         settledTasks,
       };
     })();
+  }
+
+  private settleExpiredTaskInCurrentTransaction(taskId: string, now: string): AgentTaskRecord | null {
+    const db = this.database();
+    const task = this.getTask(taskId);
+    if (!task || terminalTaskStates.has(task.state)) return null;
+    const deadlineExpired = db
+      .prepare(
+        `SELECT 1 FROM xmpp_agent_tasks
+         WHERE task_id = ? AND deadline IS NOT NULL
+           AND datetime(deadline) <= datetime(?)`,
+      )
+      .get(taskId, now);
+    if (deadlineExpired) {
+      const error = { code: 'deadline-expired', message: 'Task deadline expired', retryable: false };
+      return this.commitTransition({
+        taskId,
+        expectedRevision: task.revision,
+        eventId: randomId('evt'),
+        type: 'failed',
+        state: 'failed',
+        payload: { error },
+        error,
+        pendingInput: null,
+      });
+    }
+    if (task.state !== 'input_required') return null;
+    const inputExpired = db
+      .prepare(
+        `SELECT 1 FROM xmpp_agent_pending_inputs
+         WHERE task_id = ? AND answered_at IS NULL AND expires_at IS NOT NULL
+           AND datetime(expires_at) <= datetime(?)`,
+      )
+      .get(taskId, now);
+    if (!inputExpired) return null;
+    const error = {
+      code: 'nanoclaw:input-expired',
+      message: 'Task input request expired',
+      retryable: false,
+    };
+    return this.commitTransition({
+      taskId,
+      expectedRevision: task.revision,
+      eventId: randomId('evt'),
+      type: 'failed',
+      state: 'failed',
+      payload: { error },
+      error,
+      pendingInput: null,
+    });
   }
 
   private withPendingInput(task: AgentTaskRecord): AgentTaskRecord {

@@ -304,8 +304,14 @@ export class XmppAgentGatewayService {
 
   async dispatchOutbox(): Promise<void> {
     for (const row of this.store.dueDispatches()) {
-      const task = this.store.getTask(row.taskId);
+      let task = this.store.getTask(row.taskId);
       if (!task) {
+        this.store.acknowledgeDispatch(row.dispatchId);
+        continue;
+      }
+      const expired = await this.settleTaskExpiry(task.taskId);
+      task = this.store.getTask(row.taskId);
+      if (expired || !task || terminalTaskStates.has(task.state)) {
         this.store.acknowledgeDispatch(row.dispatchId);
         continue;
       }
@@ -379,6 +385,7 @@ export class XmppAgentGatewayService {
   private async markRunning(task: AgentTaskRecord): Promise<void> {
     const payload = { state: 'running', updatedAt: this.clock.now().toISOString() };
     await assertEventPayload('status', payload);
+    if (await this.settleTaskExpiry(task.taskId)) return;
     const running = this.commitTaskTransition(task, {
       type: 'status',
       state: 'running',
@@ -710,6 +717,9 @@ export class XmppAgentGatewayService {
     const updatedAt = this.clock.now().toISOString();
     const eventPayload = { state, updatedAt };
     await assertEventPayload('status', eventPayload);
+    if (await this.settleTaskExpiry(task.taskId)) {
+      throw new GatewayError('conflict', 'task expired');
+    }
     const updated = this.commitTaskTransition(
       task,
       {
@@ -742,7 +752,15 @@ export class XmppAgentGatewayService {
     deliverRequester = false,
   ): Promise<unknown> {
     await assertEventPayload(transition.type, transition.payload);
-    const updated = this.commitTaskTransition(task, transition);
+    if (await this.settleTaskExpiry(task.taskId)) {
+      throw new GatewayError('conflict', 'task expired');
+    }
+    const current = this.store.getTask(task.taskId);
+    if (!current) throw new GatewayError('not-found', 'task not found');
+    if (transition.pendingInput && current.pendingInput) {
+      throw new GatewayError('conflict', 'input request already pending');
+    }
+    const updated = this.commitTaskTransition(current, transition);
     await this.emitCommitted(updated);
     if (deliverRequester) await this.deliverRequesterResult(updated);
     await this.settleTaskWaiters(updated);
@@ -752,6 +770,15 @@ export class XmppAgentGatewayService {
   private async commitWireEvent(task: AgentTaskRecord, event: RemoteTaskEvent): Promise<void> {
     const updated = this.commitTaskTransition(task, transitionFromWireEvent(event), { eventId: event.eventId });
     await this.settleTaskWaiters(updated);
+  }
+
+  private async settleTaskExpiry(taskId: string): Promise<AgentTaskRecord | null> {
+    const settled = this.store.settleExpiredTask(taskId, this.clock.now().toISOString());
+    if (!settled) return null;
+    await this.emitCommitted(settled);
+    await this.deliverRequesterResult(settled);
+    await this.settleTaskWaiters(settled);
+    return settled;
   }
 
   private commitTaskTransition(
