@@ -86,6 +86,19 @@ const TRANSITIONS: Readonly<Record<AgentTaskState, ReadonlySet<AgentTaskState>>>
   completed: new Set(),
 };
 
+function manifestRetainedByTask(db: Database.Database, jid: string, version: string, now: string): boolean {
+  const tasks = db
+    .prepare(
+      `SELECT state, retain_until
+       FROM xmpp_agent_tasks
+       WHERE target_jid = ? AND api_version = ?`,
+    )
+    .all(jid, version) as Array<{ state: AgentTaskState; retain_until: string }>;
+  return tasks.some(
+    (task) => !terminalTaskStates.has(task.state) || compareXep0082DateTimes(task.retain_until, now) > 0,
+  );
+}
+
 export class SqliteGatewayRepository implements GatewayRepository {
   constructor(private readonly database: () => Database.Database) {}
 
@@ -159,30 +172,27 @@ export class SqliteGatewayRepository implements GatewayRepository {
     const now = new Date().toISOString();
     const rows = db
       .prepare(
-        `SELECT m.version, m.manifest_hash, m.removed_at,
-           EXISTS (
-             SELECT 1 FROM xmpp_agent_tasks t
-             WHERE t.target_jid = m.jid AND t.api_version = m.version
-               AND datetime(t.retain_until) > datetime(?)
-           ) AS retained
+        `SELECT m.version, m.manifest_hash, m.removed_at
          FROM xmpp_agent_manifests m WHERE m.jid = ? ORDER BY m.registered_at, m.version`,
       )
-      .all(now, jid) as Array<{
+      .all(jid) as Array<{
       version: string;
       manifest_hash: string;
       removed_at: string | null;
-      retained: number;
     }>;
     return {
       jid,
       activeVersion: endpoint.active_version ?? undefined,
-      versions: rows.map((row) => ({
-        version: row.version,
-        manifestHash: row.manifest_hash,
-        active: endpoint.active_version === row.version,
-        removed: row.removed_at !== null,
-        removable: endpoint.active_version !== row.version && row.retained === 0 && row.removed_at === null,
-      })),
+      versions: rows.map((row) => {
+        const retained = manifestRetainedByTask(db, jid, row.version, now);
+        return {
+          version: row.version,
+          manifestHash: row.manifest_hash,
+          active: endpoint.active_version === row.version,
+          removed: row.removed_at !== null,
+          removable: endpoint.active_version !== row.version && !retained && row.removed_at === null,
+        };
+      }),
     };
   }
 
@@ -196,13 +206,9 @@ export class SqliteGatewayRepository implements GatewayRepository {
       if (endpoint.active_version === version) {
         throw new GatewayError('conflict', 'active manifest cannot be removed');
       }
-      const retained = db
-        .prepare(
-          `SELECT 1 FROM xmpp_agent_tasks
-           WHERE target_jid = ? AND api_version = ? AND datetime(retain_until) > datetime(?) LIMIT 1`,
-        )
-        .get(jid, version, new Date().toISOString());
-      if (retained) throw new GatewayError('conflict', 'manifest is retained by a task');
+      if (manifestRetainedByTask(db, jid, version, new Date().toISOString())) {
+        throw new GatewayError('conflict', 'manifest is retained by a task');
+      }
       const changed = db
         .prepare('UPDATE xmpp_agent_manifests SET removed_at = ? WHERE jid = ? AND version = ? AND removed_at IS NULL')
         .run(new Date().toISOString(), jid, version);
@@ -215,21 +221,12 @@ export class SqliteGatewayRepository implements GatewayRepository {
     db.transaction(() => {
       const status = this.registrationStatus(jid);
       if (!status) throw new GatewayError('not-found', 'endpoint not found');
-      if (status.versions.some((version) => !version.removed && !version.removable && !version.active)) {
+      const now = new Date().toISOString();
+      if (
+        status.versions.some((version) => !version.removed && manifestRetainedByTask(db, jid, version.version, now))
+      ) {
         throw new GatewayError('conflict', 'manifest is retained by a task');
       }
-      const retainedActive = status.versions.some((version) => version.active && !version.removable);
-      if (retainedActive) {
-        const row = db
-          .prepare(
-            `SELECT 1 FROM xmpp_agent_tasks
-             WHERE target_jid = ? AND api_version = ?
-               AND datetime(retain_until) > datetime(?) LIMIT 1`,
-          )
-          .get(jid, status.activeVersion, new Date().toISOString());
-        if (row) throw new GatewayError('conflict', 'manifest is retained by a task');
-      }
-      const now = new Date().toISOString();
       db.prepare('UPDATE xmpp_agent_endpoints SET active_version = NULL, updated_at = ? WHERE jid = ?').run(now, jid);
       db.prepare('UPDATE xmpp_agent_manifests SET removed_at = COALESCE(removed_at, ?) WHERE jid = ?').run(now, jid);
     })();
@@ -841,9 +838,9 @@ export class SqliteGatewayRepository implements GatewayRepository {
           compareXep0082DateTimes(replay.expires_at, now) <= 0 &&
           compareXep0082DateTimes(replay.retain_until, now) <= 0
         ) {
-          deletedReplays += db.prepare('DELETE FROM xmpp_agent_invocation_replays WHERE task_id = ?').run(
-            replay.task_id,
-          ).changes;
+          deletedReplays += db
+            .prepare('DELETE FROM xmpp_agent_invocation_replays WHERE task_id = ?')
+            .run(replay.task_id).changes;
         }
       }
       const retainedCandidates = db

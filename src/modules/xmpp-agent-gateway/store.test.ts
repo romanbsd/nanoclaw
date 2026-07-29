@@ -27,6 +27,24 @@ const manifest: AgentApiManifest = {
   ],
 };
 
+const manifestV2: AgentApiManifest = {
+  ...manifest,
+  agent: { ...manifest.agent, title: 'Mike v2', version: '2' },
+  tools: [
+    {
+      ...manifest.tools[0]!,
+      description: 'Review a branch with the v2 contract',
+      inputSchema: {
+        ...manifest.tools[0]!.inputSchema,
+        properties: {
+          branch: { type: 'string' },
+          thorough: { type: 'boolean' },
+        },
+      },
+    },
+  ],
+};
+
 function registerAndActivate(store: XmppAgentGatewayStore) {
   const registered = store.registerManifest(manifest, 'tenant-a');
   return store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
@@ -86,6 +104,109 @@ describe('ProtoXEP manifest persistence', () => {
     admit(store);
     store.deactivateEndpoint(manifest.agent.jid);
     expect(() => store.removeVersion(manifest.agent.jid, manifest.agent.version)).toThrow('retained by a task');
+  });
+
+  it('pins old manifests across activation and protects live tasks after retain-until', () => {
+    const store = new XmppAgentGatewayStore();
+    const v1 = registerAndActivate(store);
+    const admitted = admit(store, '2000-01-01T00:00:00.000Z');
+    const v2 = store.registerManifest(manifestV2, 'tenant-a');
+
+    store.activateManifest(manifest.agent.jid, manifestV2.agent.version, v2.manifestHash);
+
+    expect(store.getAgent(manifest.agent.jid)).toMatchObject({
+      manifestHash: v2.manifestHash,
+      manifest: { agent: { version: '2' } },
+    });
+    expect(store.getAgent(manifest.agent.jid, manifest.agent.version, true)).toMatchObject({
+      manifestHash: v1.manifestHash,
+      manifest: { agent: { version: '1' } },
+      tools: [{ name: manifest.tools[0]!.name, inputSchema: manifest.tools[0]!.inputSchema }],
+    });
+    expect(store.getTask(admitted.task.taskId)).toMatchObject({
+      apiVersion: '1',
+      manifestHash: v1.manifestHash,
+    });
+    expect(store.registrationStatus(manifest.agent.jid)?.versions).toEqual([
+      expect.objectContaining({ version: '1', active: false, removable: false }),
+      expect.objectContaining({ version: '2', active: true, removable: false }),
+    ]);
+    expect(() => store.removeVersion(manifest.agent.jid, '1')).toThrow('retained by a task');
+
+    store.commitTransition({
+      taskId: admitted.task.taskId,
+      expectedRevision: 0,
+      eventId: 'event-old-version-completed',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [], structuredContent: { version: 1 }, isError: false } },
+      result: { content: [], structuredContent: { version: 1 }, isError: false },
+    });
+    expect(store.registrationStatus(manifest.agent.jid)?.versions[0]).toMatchObject({
+      version: '1',
+      removable: true,
+    });
+  });
+
+  it('persists activation and permanent version tombstones across restart', () => {
+    const firstStore = new XmppAgentGatewayStore();
+    const v1 = firstStore.registerManifest(manifest, 'tenant-a');
+    const v2 = firstStore.registerManifest(manifestV2, 'tenant-a');
+    firstStore.activateManifest(manifest.agent.jid, '2', v2.manifestHash);
+    firstStore.removeVersion(manifest.agent.jid, '1');
+
+    const restartedStore = new XmppAgentGatewayStore();
+    expect(restartedStore.getAgent(manifest.agent.jid)).toMatchObject({
+      manifestHash: v2.manifestHash,
+      manifest: { agent: { version: '2' } },
+    });
+    expect(restartedStore.registrationStatus(manifest.agent.jid)).toMatchObject({
+      activeVersion: '2',
+      versions: [
+        { version: '1', manifestHash: v1.manifestHash, active: false, removed: true, removable: false },
+        { version: '2', manifestHash: v2.manifestHash, active: true, removed: false, removable: false },
+      ],
+    });
+    expect(() =>
+      restartedStore.registerManifest(
+        { ...manifest, agent: { ...manifest.agent, title: 'Changed after removal' } },
+        'tenant-a',
+      ),
+    ).toThrow('version conflict');
+    expect(restartedStore.registerManifest(manifest, 'tenant-a')).toMatchObject({
+      manifestHash: v1.manifestHash,
+      active: false,
+    });
+    expect(restartedStore.getAgent(manifest.agent.jid, '1', true)?.canonicalManifest).toBe(v1.canonicalManifest);
+  });
+
+  it('blocks endpoint removal for any live pinned version and removes all versions after settlement', () => {
+    const store = new XmppAgentGatewayStore();
+    registerAndActivate(store);
+    const admitted = admit(store, '2000-01-01T00:00:00.000Z');
+    const v2 = store.registerManifest(manifestV2, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, '2', v2.manifestHash);
+
+    expect(() => store.removeEndpoint(manifest.agent.jid)).toThrow('retained by a task');
+    store.commitTransition({
+      taskId: admitted.task.taskId,
+      expectedRevision: 0,
+      eventId: 'event-endpoint-removal-completed',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [], structuredContent: {}, isError: false } },
+      result: { content: [], structuredContent: {}, isError: false },
+    });
+    store.removeEndpoint(manifest.agent.jid);
+
+    expect(store.getAgent(manifest.agent.jid)).toBeNull();
+    expect(store.registrationStatus(manifest.agent.jid)).toMatchObject({
+      activeVersion: undefined,
+      versions: [
+        { version: '1', active: false, removed: true, removable: false },
+        { version: '2', active: false, removed: true, removable: false },
+      ],
+    });
   });
 });
 

@@ -14,7 +14,7 @@ This is a group-level assessment. Existing tests do not all carry ProtoXEP test
 IDs, so an exact percentage of the 362 individual checks would still be
 misleading. Progress is therefore reported against the 12 prioritized work
 packages in this document; a package counts only after its acceptance criteria
-are complete. As of the twelfth implementation slice, 5 of 12 packages are
+are complete. As of the thirteenth implementation slice, 5 of 12 packages are
 complete (**41.7% plan coverage**) and all 5 P0 packages are complete
 (**100.0% P0 coverage**).
 
@@ -67,7 +67,7 @@ Status meanings:
 | Endpoint/tool discovery              | Strong happy path             | discovery codec tests and embedded E2E                                                                                  | Malformed/noncanonical nodes, old-version pinning after activation changes                  |
 | Schema retrieval                     | Partial                       | canonical hash/unit tests and live input/output retrieval                                                               | Mismatched-hash wire error, missing/invalid fields, full dialect and resource-budget matrix |
 | Manifest validation/canonicalization | Strong                        | RFC 8785, duplicate-key, Unicode, vocabulary, dynamic-reference tests                                                   | Complete normative manifest-schema boundary table and homepage semantics                    |
-| Registration immutability            | Strong                        | store and IQ handler tests                                                                                              | Complete admin operation matrix, tombstone restore, removal after retention                 |
+| Registration immutability            | Strong                        | activation/pinning, task-lifetime retention, tombstone restore, restart persistence, and IQ registration tests          | Complete administrative IQ operation and authorization matrix                               |
 | Task admission/replay                | Strong                        | atomic admission, restart durability, field-by-field conflicts, live dropped acceptance plus gateway restart and replay | Advertised replay-window configuration and live reuse after expiry                          |
 | Authorization and federation         | Strong policy core            | policy tests and four live federated checkpoints                                                                        | Per-operation cross-principal matrix and federated lifecycle after admission                |
 | Event revisions/deduplication        | Strong at store/service level | exact increment, replay, conflict, gap recovery                                                                         | Live dropped/reordered/duplicated event scenarios and restart persistence                   |
@@ -308,7 +308,7 @@ Acceptance criteria:
 
 Target tests:
 
-- `REG-001` through `REG-018`;
+- `REG-001` through `REG-019`;
 - `ADMIN-001` through `ADMIN-013`;
 - `MAN-001` through `MAN-008`;
 - `E2E-001`, `E2E-008`, `E2E-009`.
@@ -929,6 +929,51 @@ Progress after this slice:
 - P0.4 invalid-input matrix groups: **10/10 complete = 100.0%**.
 
 The next slice is **P1.1 Immutable manifest lifecycle**.
+
+## Thirteenth implementation slice
+
+Completed on 2026-07-29: the first **P1.1 immutable manifest storage
+lifecycle** slice is implemented. The authoritative ProtoXEP is unchanged.
+
+Coverage added:
+
+- activation of version B while a version-A task is running, with the active
+  lookup moving to B while exact manifest, tool, input-schema, task version,
+  and manifest-hash pins remain on A;
+- registration-status flags before and after terminal settlement;
+- version and endpoint removal while a pinned task is non-terminal, including
+  a live task whose nominal `retain-until` is already in the past;
+- removal after terminal result retention has expired;
+- permanent version/hash tombstones, conflict for changed content, and
+  identical-content restoration; and
+- restart persistence for the selected version, canonical manifests, hashes,
+  tombstones, and inactive restored versions.
+
+Implementation fixes:
+
+- a non-terminal task now retains its exact manifest for its whole lifetime
+  even when it runs beyond `retain-until`; previously both `remove-version`
+  and `remove-endpoint` could remove that pinned manifest;
+- `registration-status/@removable` now uses the same task-lifetime rule, so it
+  no longer advertises an unsafe removal;
+- terminal retention comparisons use the exact XEP-0082 comparator instead of
+  SQLite `datetime()`, preserving timezone and arbitrary fractional-second
+  precision; and
+- endpoint removal now applies one consistent retention predicate to every
+  version rather than a separate active-version special case.
+
+Plan correction:
+
+- P1.1 now targets `REG-001` through `REG-019`, including the authoritative
+  `agent.avatarUrl` requirement introduced in ProtoXEP 0.0.3.
+
+Progress after this slice:
+
+- overall prioritized plan: **5/12 complete = 41.7%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- P1.1 remains in progress: storage lifecycle and restart invariants are
+  covered, while the complete administrative IQ operation/authorization
+  matrix is the next sub-slice.
 
 ## Definition of done
 
