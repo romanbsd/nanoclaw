@@ -1,8 +1,8 @@
 <?xml version='1.0' encoding='UTF-8'?>
-<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'
-           targetNamespace='urn:xmpp:agent-task:0'
-           xmlns='urn:xmpp:agent-task:0'
-           elementFormDefault='qualified'>
+<xs:schema xmlns='urn:xmpp:agent-task:0'
+           xmlns:xs='http://www.w3.org/2001/XMLSchema'
+           elementFormDefault='qualified'
+           targetNamespace='urn:xmpp:agent-task:0'>
 
   <xs:simpleType name='eventType'>
     <xs:restriction base='xs:string'>
@@ -55,8 +55,8 @@
 
   <xs:complexType name='hashContainer'>
     <xs:sequence>
-      <xs:any namespace='urn:xmpp:hashes:2'
-              minOccurs='1' maxOccurs='1' processContents='lax'/>
+      <xs:any maxOccurs='1'
+              minOccurs='1' namespace='urn:xmpp:hashes:2' processContents='lax'/>
     </xs:sequence>
   </xs:complexType>
 
@@ -68,13 +68,13 @@
           <xs:complexType>
             <xs:simpleContent>
               <xs:extension base='xs:string'>
-                <xs:attribute name='media-type' type='xs:string'
-                              use='required' fixed='application/json'/>
+                <xs:attribute fixed='application/json' name='media-type'
+                              type='xs:string' use='required'/>
               </xs:extension>
             </xs:simpleContent>
           </xs:complexType>
         </xs:element>
-        <xs:element name='deadline' type='xs:dateTime' minOccurs='0'/>
+        <xs:element minOccurs='0' name='deadline' type='xs:dateTime'/>
       </xs:sequence>
       <xs:attribute name='request-id' type='identifier' use='required'/>
       <xs:attribute name='tool' type='toolName' use='required'/>
@@ -99,8 +99,8 @@
           <xs:complexType>
             <xs:simpleContent>
               <xs:extension base='xs:string'>
-                <xs:attribute name='media-type' type='xs:string'
-                              use='required' fixed='application/json'/>
+                <xs:attribute fixed='application/json' name='media-type'
+                              type='xs:string' use='required'/>
               </xs:extension>
             </xs:simpleContent>
           </xs:complexType>
@@ -122,7 +122,7 @@
   <xs:element name='cancel'>
     <xs:complexType>
       <xs:sequence>
-        <xs:element name='reason' type='xs:string' minOccurs='0'/>
+        <xs:element minOccurs='0' name='reason' type='xs:string'/>
       </xs:sequence>
       <xs:attribute name='task-id' type='identifier' use='required'/>
       <xs:attribute name='expected-revision' type='xs:nonNegativeInteger' use='required'/>
@@ -159,12 +159,12 @@
     <xs:complexType>
       <xs:sequence>
         <xs:element name='manifest-hash' type='hashContainer'/>
-        <xs:element name='pending-input' minOccurs='0'>
+        <xs:element minOccurs='0' name='pending-input'>
           <xs:complexType>
             <xs:simpleContent>
               <xs:extension base='xs:string'>
-                <xs:attribute name='media-type' type='xs:string'
-                              use='required' fixed='application/json'/>
+                <xs:attribute fixed='application/json' name='media-type'
+                              type='xs:string' use='required'/>
               </xs:extension>
             </xs:simpleContent>
           </xs:complexType>
@@ -196,8 +196,8 @@
           <xs:attribute name='task-id' type='identifier' use='required'/>
           <xs:attribute name='state' type='terminalState' use='required'/>
           <xs:attribute name='revision' type='xs:nonNegativeInteger' use='required'/>
-          <xs:attribute name='media-type' type='xs:string'
-                        use='required' fixed='application/json'/>
+          <xs:attribute fixed='application/json' name='media-type'
+                        type='xs:string' use='required'/>
         </xs:extension>
       </xs:simpleContent>
     </xs:complexType>

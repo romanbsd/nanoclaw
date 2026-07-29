@@ -123,8 +123,8 @@ export class XmppAgentGatewayService {
     }
     let deadline: number | undefined;
     if (input.deadline) {
-      deadline = new Date(input.deadline).getTime();
-      if (!Number.isFinite(deadline)) throw new GatewayError('invalid-arguments', 'deadline is invalid');
+      deadline = parseXmppDateTime(input.deadline);
+      if (deadline === undefined) throw new GatewayError('invalid-arguments', 'deadline is invalid');
       if (deadline <= this.clock.now().getTime()) throw new GatewayError('invalid-arguments', 'deadline is expired');
       const maximum = tool.xmpp?.maximumTimeoutSeconds;
       if (maximum && deadline > this.clock.now().getTime() + maximum * 1_000) {
@@ -189,9 +189,20 @@ export class XmppAgentGatewayService {
     input: unknown,
     principal: GatewayPrincipal,
     targetJid: string,
-  ): Promise<AgentTaskRecord> {
+  ): Promise<{ taskId: string; revision: number }> {
     const task = this.authorizedTask(taskId, principal, targetJid);
-    if (!task || task.pendingInput?.requestId !== requestId) {
+    if (!task) {
+      throw new GatewayError('not-found', 'input request not found');
+    }
+    const prior = this.store.getInputRequest(taskId, requestId);
+    if (prior?.acceptedRevision !== undefined) {
+      if (prior.expectedRevision !== expectedRevision || canonicalJson(prior.input) !== canonicalJson(input)) {
+        throw new GatewayError('conflict', 'input request conflict');
+      }
+      return { taskId, revision: prior.acceptedRevision };
+    }
+    if (task.pendingInput?.requestId !== requestId) {
+      if (prior) throw new GatewayError('conflict', 'input request conflict');
       throw new GatewayError('not-found', 'input request not found');
     }
     if (task.pendingInput.expiresAt && new Date(task.pendingInput.expiresAt).getTime() <= this.clock.now().getTime()) {
@@ -201,7 +212,11 @@ export class XmppAgentGatewayService {
     if (errors.length) {
       throw new GatewayError('invalid-arguments', `input schema validation failed: ${errors.join('; ')}`);
     }
-    return this.transitionAndDeliver(task, expectedRevision, 'running', 'task_input', { requestId, input });
+    const updated = await this.transitionAndDeliver(task, expectedRevision, 'running', 'task_input', {
+      requestId,
+      input,
+    });
+    return { taskId: updated.taskId, revision: updated.revision };
   }
 
   async acceptRemoteEvent(event: RemoteTaskEvent): Promise<void> {
@@ -333,8 +348,13 @@ export class XmppAgentGatewayService {
     await this.emitCommitted(running);
   }
 
-  sweep(): void {
-    this.store.sweep();
+  async sweep(): Promise<void> {
+    const { settledTasks } = this.store.sweep(this.clock.now().toISOString());
+    for (const task of settledTasks) {
+      await this.emitCommitted(task);
+      await this.deliverRequesterResult(task);
+      await this.settleTaskWaiters(task);
+    }
   }
 
   private async executeMailbox(
@@ -962,6 +982,25 @@ function optionalNumber(value: unknown): number | undefined {
 
 function compact<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
+}
+
+const XMPP_DATE_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d+)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/;
+
+function parseXmppDateTime(value: string): number | undefined {
+  const match = XMPP_DATE_TIME.exec(value);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year === 0 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return undefined;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : undefined;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
 }
 
 function isOpaqueId(value: string): boolean {

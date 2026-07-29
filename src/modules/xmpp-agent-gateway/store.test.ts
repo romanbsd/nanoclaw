@@ -32,14 +32,18 @@ function registerAndActivate(store: XmppAgentGatewayStore) {
   return store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
 }
 
-function admit(store: XmppAgentGatewayStore, retainUntil = '2099-01-01T00:00:00.000Z') {
+function admit(
+  store: XmppAgentGatewayStore,
+  retainUntil = '2099-01-01T00:00:00.000Z',
+  requestId = 'request-abcdefghijklmnop',
+) {
   const registered = store.getAgent(manifest.agent.jid)!;
   return store.admitTask({
     callerJid: 'jane@agents.test',
     notificationJid: 'jane@agents.test/device',
     targetJid: manifest.agent.jid,
     tenantId: 'tenant-a',
-    requestId: 'request-abcdefghijklmnop',
+    requestId,
     fingerprint: digestJson({ stable: true }),
     tool: manifest.tools[0]!.name,
     apiVersion: manifest.agent.version,
@@ -86,6 +90,91 @@ describe('ProtoXEP manifest persistence', () => {
 });
 
 describe('ProtoXEP task state and replay invariants', () => {
+  it('permits all and only the normative state transitions', () => {
+    const store = new XmppAgentGatewayStore();
+    registerAndActivate(store);
+    const states = ['accepted', 'running', 'input_required', 'cancelling', 'cancelled', 'failed', 'completed'] as const;
+    const allowed = {
+      accepted: new Set(['running', 'input_required', 'cancelling', 'cancelled', 'failed', 'completed']),
+      running: new Set(['input_required', 'cancelling', 'cancelled', 'failed', 'completed']),
+      input_required: new Set(['running', 'cancelling', 'cancelled', 'failed', 'completed']),
+      cancelling: new Set(['cancelled', 'failed', 'completed']),
+      cancelled: new Set<string>(),
+      failed: new Set<string>(),
+      completed: new Set<string>(),
+    };
+    let sequence = 0;
+
+    for (const source of states) {
+      for (const destination of states) {
+        if (source === destination) continue;
+        sequence++;
+        const task = admit(
+          store,
+          '2099-01-01T00:00:00.000Z',
+          `request-transition-${String(sequence).padStart(4, '0')}`,
+        ).task;
+        getDb().prepare('UPDATE xmpp_agent_tasks SET state = ? WHERE task_id = ?').run(source, task.taskId);
+        const transition = () =>
+          store.commitTransition({
+            taskId: task.taskId,
+            expectedRevision: 0,
+            eventId: `event-transition-${sequence}`,
+            type:
+              destination === 'completed' || destination === 'failed' || destination === 'cancelled'
+                ? destination
+                : destination === 'input_required'
+                  ? 'input_required'
+                  : 'status',
+            state: destination,
+            payload: {},
+          });
+
+        if (allowed[source].has(destination)) {
+          expect(transition().state).toBe(destination);
+        } else {
+          expect(transition).toThrow('transition');
+        }
+      }
+    }
+  });
+
+  it('allows exactly one immutable terminal winner for completion, failure, and cancellation races', () => {
+    const store = new XmppAgentGatewayStore();
+    registerAndActivate(store);
+    const races = [
+      ['completed', 'failed'],
+      ['failed', 'cancelled'],
+      ['cancelled', 'completed'],
+    ] as const;
+
+    for (const [winner, loser] of races) {
+      const task = admit(store, '2099-01-01T00:00:00.000Z', `request-race-${winner}-${loser}`).task;
+      const settled = store.commitTransition({
+        taskId: task.taskId,
+        expectedRevision: 0,
+        eventId: `event-${winner}-${task.taskId}`,
+        type: winner,
+        state: winner,
+        payload: { winner },
+        ...(winner === 'completed' ? { result: { content: [], structuredContent: { winner }, isError: false } } : {}),
+        ...(winner === 'failed' ? { error: { code: 'winner', message: 'winner', retryable: false } } : {}),
+      });
+      expect(() =>
+        store.commitTransition({
+          taskId: task.taskId,
+          expectedRevision: 0,
+          eventId: `event-${loser}-${task.taskId}`,
+          type: loser,
+          state: loser,
+          payload: { loser },
+        }),
+      ).toThrow();
+      expect(store.getTask(task.taskId)).toEqual(settled);
+      expect(store.listEvents(task.taskId)).toHaveLength(1);
+    }
+  });
+
   it('atomically admits a task with one durable dispatch and replays only an identical request', () => {
     const store = new XmppAgentGatewayStore();
     registerAndActivate(store);

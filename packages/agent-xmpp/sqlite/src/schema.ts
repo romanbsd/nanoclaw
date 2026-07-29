@@ -81,15 +81,21 @@ export const GATEWAY_SCHEMA_SQL = `
     ON xmpp_agent_invocation_replays(expires_at);
 
   CREATE TABLE IF NOT EXISTS xmpp_agent_pending_inputs (
-    task_id TEXT PRIMARY KEY REFERENCES xmpp_agent_tasks(task_id) ON DELETE CASCADE,
-    request_id TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL REFERENCES xmpp_agent_tasks(task_id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
     question TEXT NOT NULL,
     schema_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     expires_at TEXT,
     answered_json TEXT,
-    answered_at TEXT
+    answered_at TEXT,
+    expected_revision INTEGER,
+    accepted_revision INTEGER,
+    PRIMARY KEY (task_id, request_id),
+    UNIQUE (request_id)
   );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_xmpp_agent_one_pending_input
+    ON xmpp_agent_pending_inputs(task_id) WHERE answered_at IS NULL;
 
   CREATE TABLE IF NOT EXISTS xmpp_agent_task_events (
     task_id TEXT NOT NULL REFERENCES xmpp_agent_tasks(task_id) ON DELETE CASCADE,

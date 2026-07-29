@@ -12,10 +12,12 @@ import {
   type AgentTaskWaiter,
   type DispatchRow,
   type GatewayRepository,
+  type InputRequestRecord,
   type InvocationReplay,
   type RegistrationVersion,
   type RemoteTaskSnapshot,
   type RuntimeCommandKind,
+  type SweepResult,
   type TaskAdmission,
   type TaskTransition,
 } from '@agent-xmpp/core';
@@ -526,26 +528,49 @@ export class SqliteGatewayRepository implements GatewayRepository {
         const answered = db
           .prepare(
             `UPDATE xmpp_agent_pending_inputs
-             SET answered_json = ?, answered_at = ?
+             SET answered_json = ?, answered_at = ?,
+                 expected_revision = ?, accepted_revision = ?
              WHERE task_id = ? AND request_id = ? AND answered_at IS NULL`,
           )
           .run(
             canonicalJson(transition.inputAnswer.input),
             transition.inputAnswer.answeredAt,
+            transition.expectedRevision,
+            revision,
             transition.taskId,
             transition.inputAnswer.requestId,
           );
         if (answered.changes !== 1) throw new GatewayError('conflict', 'input request conflict');
       }
-      if (transition.pendingInput === null || nextState !== 'input_required') {
-        db.prepare('DELETE FROM xmpp_agent_pending_inputs WHERE task_id = ? AND answered_at IS NULL').run(
-          transition.taskId,
-        );
-      } else if (transition.pendingInput) {
+      if (transition.pendingInput) {
         this.insertPendingInput(transition.taskId, transition.pendingInput);
       }
       return this.getTask(transition.taskId)!;
     })();
+  }
+
+  getInputRequest(taskId: string, requestId: string): InputRequestRecord | null {
+    const row = this.database()
+      .prepare(
+        `SELECT request_id, answered_json, expected_revision, accepted_revision
+         FROM xmpp_agent_pending_inputs
+         WHERE task_id = ? AND request_id = ?`,
+      )
+      .get(taskId, requestId) as
+      | {
+          request_id: string;
+          answered_json: string | null;
+          expected_revision: number | null;
+          accepted_revision: number | null;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      requestId: row.request_id,
+      ...(row.answered_json === null ? {} : { input: JSON.parse(row.answered_json) as unknown }),
+      ...(row.expected_revision === null ? {} : { expectedRevision: row.expected_revision }),
+      ...(row.accepted_revision === null ? {} : { acceptedRevision: row.accepted_revision }),
+    };
   }
 
   listEvents(taskId: string, afterRevision = 0): AgentTaskEvent[] {
@@ -737,14 +762,10 @@ export class SqliteGatewayRepository implements GatewayRepository {
       .run(new Date().toISOString(), taskId);
   }
 
-  sweep(now = new Date().toISOString()): {
-    expiredTasks: number;
-    expiredInputs: number;
-    retainedTasks: number;
-    deletedRows: number;
-  } {
+  sweep(now = new Date().toISOString()): SweepResult {
     const db = this.database();
     return db.transaction(() => {
+      const settledTasks: AgentTaskRecord[] = [];
       const expired = db
         .prepare(
           `SELECT task_id, revision FROM xmpp_agent_tasks
@@ -753,17 +774,19 @@ export class SqliteGatewayRepository implements GatewayRepository {
         )
         .all(now) as Array<{ task_id: string; revision: number }>;
       for (const task of expired) {
-        this.commitTransition({
-          taskId: task.task_id,
-          expectedRevision: task.revision,
-          eventId: randomId('evt'),
-          type: 'failed',
-          state: 'failed',
-          payload: {
+        settledTasks.push(
+          this.commitTransition({
+            taskId: task.task_id,
+            expectedRevision: task.revision,
+            eventId: randomId('evt'),
+            type: 'failed',
+            state: 'failed',
+            payload: {
+              error: { code: 'deadline-expired', message: 'Task deadline expired', retryable: false },
+            },
             error: { code: 'deadline-expired', message: 'Task deadline expired', retryable: false },
-          },
-          error: { code: 'deadline-expired', message: 'Task deadline expired', retryable: false },
-        });
+          }),
+        );
       }
       const expiredInputs = db
         .prepare(
@@ -779,16 +802,18 @@ export class SqliteGatewayRepository implements GatewayRepository {
           message: 'Task input request expired',
           retryable: false,
         };
-        this.commitTransition({
-          taskId: task.task_id,
-          expectedRevision: task.revision,
-          eventId: randomId('evt'),
-          type: 'failed',
-          state: 'failed',
-          payload: { error },
-          error,
-          pendingInput: null,
-        });
+        settledTasks.push(
+          this.commitTransition({
+            taskId: task.task_id,
+            expectedRevision: task.revision,
+            eventId: randomId('evt'),
+            type: 'failed',
+            state: 'failed',
+            payload: { error },
+            error,
+            pendingInput: null,
+          }),
+        );
       }
       const handles = db.prepare('DELETE FROM xmpp_agent_handles WHERE datetime(expires_at) <= datetime(?)').run(now);
       const replays = db
@@ -813,11 +838,13 @@ export class SqliteGatewayRepository implements GatewayRepository {
         expiredInputs: expiredInputs.length,
         retainedTasks: retained.changes,
         deletedRows: handles.changes + replays.changes,
+        settledTasks,
       };
     })();
   }
 
   private withPendingInput(task: AgentTaskRecord): AgentTaskRecord {
+    if (task.state !== 'input_required') return task;
     const row = this.database()
       .prepare(
         `SELECT request_id, question, schema_json, created_at, expires_at
@@ -850,15 +877,7 @@ export class SqliteGatewayRepository implements GatewayRepository {
       .prepare(
         `INSERT INTO xmpp_agent_pending_inputs
           (task_id, request_id, question, schema_json, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(task_id) DO UPDATE SET
-           request_id = excluded.request_id,
-           question = excluded.question,
-           schema_json = excluded.schema_json,
-           created_at = excluded.created_at,
-           expires_at = excluded.expires_at,
-           answered_json = NULL,
-           answered_at = NULL`,
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .run(
         taskId,

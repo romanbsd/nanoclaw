@@ -468,4 +468,187 @@ describe('remote ProtoXEP task service', () => {
     expect(store.getTask(task.taskId)).toMatchObject({ state: 'accepted', revision: 0 });
     expect(store.dueDispatches()).toHaveLength(0);
   });
+
+  it('accepts only valid future XEP-0082 deadlines', async () => {
+    const now = new Date('2026-07-29T10:00:00.000Z');
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      clock: { now: () => now },
+    });
+    const invoke = (requestId: string, deadline: string) =>
+      service.acceptInvocation(
+        {
+          requestId,
+          tool: 'echo',
+          apiVersion: '1',
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: manifest.agent.jid,
+          arguments: { text: 'hello' },
+          deadline,
+        },
+        principal,
+      );
+
+    for (const [index, deadline] of [
+      '2026-07-29 11:00:00Z',
+      '2026-07-29T11:00:00',
+      '2026-02-30T11:00:00Z',
+      '2026-07-29T24:00:00Z',
+      '2026-07-29T11:00:00+14:01',
+    ].entries()) {
+      await expect(invoke(`request-invalid-deadline-${index}`, deadline)).rejects.toThrow('deadline is invalid');
+    }
+    await expect(invoke('request-expired-deadline-0', '2026-07-29T11:59:59+02:00')).rejects.toThrow(
+      'deadline is expired',
+    );
+    await expect(invoke('request-valid-deadline-00', '2026-07-29T13:00:00+02:00')).resolves.toMatchObject({
+      deadline: '2026-07-29T13:00:00+02:00',
+    });
+  });
+
+  it('replays an accepted input exactly once, including after terminal settlement', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      resolveLocalEndpoint: () => ({ id: 'local-endpoint' }),
+      resolveTaskSession: async () => ({ ownerId: 'group-a', contextId: 'session-a' }),
+    };
+    const service = new XmppAgentGatewayService({ repository: store, runtime: localRuntime, authorization: policy });
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-input-replay-000',
+        tool: 'echo',
+        apiVersion: '1',
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+      },
+      principal,
+    );
+    store.commitTransition({
+      taskId: task.taskId,
+      expectedRevision: 0,
+      eventId: 'event-input-required-000',
+      type: 'input_required',
+      state: 'input_required',
+      payload: { requestId: 'input-request-replay-000' },
+      pendingInput: {
+        requestId: 'input-request-replay-000',
+        question: 'Continue?',
+        inputSchema: { type: 'boolean' },
+        createdAt: '2026-07-29T10:00:00.000Z',
+      },
+    });
+
+    const first = await service.provideInputFromWire(
+      task.taskId,
+      'input-request-replay-000',
+      1,
+      true,
+      principal,
+      manifest.agent.jid,
+    );
+    const replay = await service.provideInputFromWire(
+      task.taskId,
+      'input-request-replay-000',
+      1,
+      true,
+      principal,
+      manifest.agent.jid,
+    );
+    expect(replay).toEqual(first);
+    expect(localRuntime.dispatch).toHaveBeenCalledTimes(1);
+    await expect(
+      service.provideInputFromWire(task.taskId, 'input-request-replay-000', 1, false, principal, manifest.agent.jid),
+    ).rejects.toThrow('input request conflict');
+
+    store.commitTransition({
+      taskId: task.taskId,
+      expectedRevision: 2,
+      eventId: 'event-input-completed-000',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [], structuredContent: { done: true }, isError: false } },
+      result: { content: [], structuredContent: { done: true }, isError: false },
+    });
+    await expect(
+      service.provideInputFromWire(task.taskId, 'input-request-replay-000', 1, true, principal, manifest.agent.jid),
+    ).resolves.toEqual(first);
+  });
+
+  it('emits and settles deadline and input-expiry transitions committed by the sweep', async () => {
+    let now = new Date('2026-07-29T10:00:00.000Z');
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      clock: { now: () => now },
+    });
+    const invoke = (requestId: string, deadline?: string) =>
+      service.acceptInvocation(
+        {
+          requestId,
+          tool: 'echo',
+          apiVersion: '1',
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: manifest.agent.jid,
+          arguments: { text: 'hello' },
+          deadline,
+        },
+        principal,
+      );
+    const deadlineTask = await invoke('request-sweep-deadline-00', '2026-07-29T10:01:00Z');
+    const inputTask = await invoke('request-sweep-input-00000');
+    store.commitTransition({
+      taskId: inputTask.taskId,
+      expectedRevision: 0,
+      eventId: 'event-expiring-input-000',
+      type: 'input_required',
+      state: 'input_required',
+      payload: { requestId: 'input-expiring-request-00' },
+      pendingInput: {
+        requestId: 'input-expiring-request-00',
+        question: 'Continue?',
+        inputSchema: { type: 'boolean' },
+        createdAt: now.toISOString(),
+        expiresAt: '2026-07-29T10:01:00Z',
+      },
+    });
+
+    now = new Date('2026-07-29T10:02:00.000Z');
+    await service.sweep();
+
+    expect(store.getTask(deadlineTask.taskId)).toMatchObject({
+      state: 'failed',
+      error: { code: 'deadline-expired' },
+    });
+    expect(store.getTask(inputTask.taskId)).toMatchObject({
+      state: 'failed',
+      error: { code: 'nanoclaw:input-expired' },
+    });
+    expect(runtime.emit).toHaveBeenCalledTimes(2);
+    expect(runtime.emit).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: deadlineTask.taskId }),
+      expect.objectContaining({
+        type: 'failed',
+        payload: { error: expect.objectContaining({ code: 'deadline-expired' }) },
+      }),
+    );
+  });
 });

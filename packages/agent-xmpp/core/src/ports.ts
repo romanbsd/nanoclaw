@@ -223,6 +223,21 @@ export interface InvocationReplay {
   task: AgentTaskRecord;
 }
 
+export interface InputRequestRecord {
+  requestId: string;
+  input?: unknown;
+  expectedRevision?: number;
+  acceptedRevision?: number;
+}
+
+export interface SweepResult {
+  expiredTasks: number;
+  expiredInputs: number;
+  retainedTasks: number;
+  deletedRows: number;
+  settledTasks: AgentTaskRecord[];
+}
+
 export interface DispatchRow {
   dispatchId: string;
   taskId: string;
@@ -292,6 +307,7 @@ export interface GatewayRepository {
   recoverRemoteSnapshot(taskId: string, expectedRevision: number, snapshot: RemoteTaskSnapshot): AgentTaskRecord;
   activeTaskCount(targetJid: string): number;
   commitTransition(transition: TaskTransition): AgentTaskRecord;
+  getInputRequest(taskId: string, requestId: string): InputRequestRecord | null;
   listEvents(taskId: string, afterRevision?: number): AgentTaskEvent[];
   dueDispatches(now?: string, limit?: number): DispatchRow[];
   enqueueDispatch(
@@ -310,12 +326,7 @@ export interface GatewayRepository {
   setTaskDelivery(taskId: string, delivery: Omit<AgentTaskDelivery, 'deliveredAt'>): void;
   getTaskDelivery(taskId: string): AgentTaskDelivery | undefined;
   markTaskDelivered(taskId: string): void;
-  sweep(now?: string): {
-    expiredTasks: number;
-    expiredInputs: number;
-    retainedTasks: number;
-    deletedRows: number;
-  };
+  sweep(now?: string): SweepResult;
 }
 
 export interface GatewayClock {

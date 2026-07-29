@@ -190,6 +190,77 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(store.dueDispatches()).toHaveLength(1);
   });
 
+  it('returns the original input-accepted revision for an identical replay without redispatch', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    let dispatches = 0;
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      resolveLocalEndpoint: () => ({ id: 'local-endpoint' }),
+      resolveTaskSession: async () => ({ ownerId: 'group-a', contextId: 'session-a' }),
+      dispatch: async () => {
+        dispatches++;
+      },
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: policy,
+    });
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-input-wire-00000',
+        tool: 'forecast/current',
+        apiVersion: manifest.agent.version,
+        manifestHash: registered.manifestHash,
+        callerJid: 'caller@agents.test',
+        notificationJid: 'caller@agents.test/device',
+        toJid: manifest.agent.jid,
+        arguments: { city: 'Riga' },
+      },
+      local('caller@agents.test/device'),
+    );
+    store.commitTransition({
+      taskId: task.taskId,
+      expectedRevision: 0,
+      eventId: 'event-input-wire-00000',
+      type: 'input_required',
+      state: 'input_required',
+      payload: { requestId: 'input-request-wire-0000' },
+      pendingInput: {
+        requestId: 'input-request-wire-0000',
+        question: 'Continue?',
+        inputSchema: { type: 'boolean' },
+        createdAt: '2026-07-29T10:00:00.000Z',
+      },
+    });
+    const handle = createXmppAgentIqHandler({ componentJid, policy, store, service });
+    const provide = (id: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'set', id, from: 'caller@agents.test/device', to: manifest.agent.jid },
+          xml(
+            'provide-input',
+            {
+              xmlns: 'urn:xmpp:agent-task:0',
+              'task-id': task.taskId,
+              'request-id': 'input-request-wire-0000',
+              'expected-revision': '1',
+            },
+            xml('input', { 'media-type': JSON_MEDIA_TYPE }, 'true'),
+          ),
+        ),
+      );
+
+    const first = await provide('provide-input-first');
+    const replay = await provide('provide-input-replay');
+    expect(first?.getChild('input-accepted', 'urn:xmpp:agent-task:0')?.attrs.revision).toBe('2');
+    expect(replay?.getChild('input-accepted', 'urn:xmpp:agent-task:0')?.attrs.revision).toBe('2');
+    expect(dispatches).toBe(1);
+  });
+
   it('maps semantic gateway failures without inspecting error messages', async () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');

@@ -43,6 +43,19 @@ describe('ProtoXEP JSON contract', () => {
     ).toThrow('surrogate');
   });
 
+  it('keeps public profile URIs aligned with the normative HTTPS-only manifest schema', () => {
+    expect(() =>
+      parseManifestJson(
+        '{"manifestSpecVersion":"0","agent":{"jid":"a@test","name":"a","version":"1","homepage":"http://example.test"},"tools":[]}',
+      ),
+    ).toThrow('pattern');
+    expect(() =>
+      parseManifestJson(
+        '{"manifestSpecVersion":"0","agent":{"jid":"a@test","name":"a","version":"1","avatarUrl":"https://example.test/avatar.png"},"tools":[]}',
+      ),
+    ).not.toThrow();
+  });
+
   it('evaluates 2020-12 unevaluated properties and local dynamic references', () => {
     const schema = {
       $schema: 'https://json-schema.org/draft/2020-12/schema',

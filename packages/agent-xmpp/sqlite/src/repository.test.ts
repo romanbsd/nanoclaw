@@ -76,11 +76,23 @@ describe('SqliteGatewayRepository input transitions', () => {
     expect(
       database
         .prepare(
-          `SELECT request_id, answered_json, answered_at
+          `SELECT request_id, answered_json, answered_at, expected_revision, accepted_revision
            FROM xmpp_agent_pending_inputs WHERE task_id = 'task-1'`,
         )
         .get(),
-    ).toEqual({ request_id: 'input-1', answered_json: '"walk"', answered_at: now });
+    ).toEqual({
+      request_id: 'input-1',
+      answered_json: '"walk"',
+      answered_at: now,
+      expected_revision: 1,
+      accepted_revision: 2,
+    });
+    expect(repository.getInputRequest('task-1', 'input-1')).toEqual({
+      requestId: 'input-1',
+      input: 'walk',
+      expectedRevision: 1,
+      acceptedRevision: 2,
+    });
   });
 
   it('persists virtual-agent presence subscriptions across repository instances', () => {

@@ -48,11 +48,13 @@
         "homepage": {
           "type": "string",
           "format": "uri",
+          "pattern": "^https://",
           "maxLength": 2048
         },
         "avatarUrl": {
           "type": "string",
           "format": "uri",
+          "pattern": "^https://",
           "maxLength": 2048
         }
       },

@@ -21,15 +21,15 @@ The following suites were executed during this assessment:
 | Surface                        |                            Result |
 | ------------------------------ | --------------------------------: |
 | `@agent-xmpp/protocol`         |               13 tests in 2 files |
-| `@agent-xmpp/core`             |                7 tests in 2 files |
+| `@agent-xmpp/core`             |                8 tests in 2 files |
 | `@agent-xmpp/gateway`          |             104 tests in 19 files |
 | `@agent-xmpp/sqlite`           |                3 tests in 2 files |
-| NanoClaw gateway/channel tests |               37 tests in 9 files |
+| NanoClaw gateway/channel tests |              44 tests in 10 files |
 | Bun container-runner tests     | 183 passed, 1 skipped in 28 files |
 | Embedded Openfire E2E          |               20 live checkpoints |
 | Federated Openfire E2E         |                4 live checkpoints |
 
-Total freshly executed: 347 passing automated tests in 62 files, with one
+Total freshly executed: 355 passing automated tests in 63 files, with one
 intentional skip, plus 24 passing live E2E checkpoints.
 
 The previously failing container-runner contract is now resolved:
@@ -68,9 +68,9 @@ Status meanings:
 | Authorization and federation         | Strong policy core            | policy tests and four live federated checkpoints                                                                        | Per-operation cross-principal matrix and federated lifecycle after admission                |
 | Event revisions/deduplication        | Strong at store/service level | exact increment, replay, conflict, gap recovery                                                                         | Live dropped/reordered/duplicated event scenarios and restart persistence                   |
 | Task state/result recovery           | Strong first slice            | live second-resource state, retained result, unauthorized/unknown equivalence, focused cross-tenant equivalence         | Live expired/cross-tenant equivalence and every lifecycle event type                        |
-| Interactive input                    | Minimal                       | one SQLite transition and expiry test; stanza round trip                                                                | Live input request/recovery/answer, schema rejection, idempotency, all races                |
-| Cancellation                         | Partial                       | stanza round trip and durable outbound retry                                                                            | Target-side state transition, authorization, identical replay, settlement races             |
-| Deadlines                            | Minimal                       | schema and state structures indirectly cover the field                                                                  | Pre-admission expiry, accepted deadline settlement, completion/deadline race                |
+| Interactive input                    | Partial                       | durable answer history, exact accepted-input replay, expiry settlement; stanza round trip                               | Live input request/recovery/answer, authorization, replacement input, remaining races       |
+| Cancellation                         | Partial                       | normative store transitions, immutable terminal winners, stanza round trip and durable outbound retry                   | Live authorization, repeated cancellation, and advisory-cancellation settlement races       |
+| Deadlines                            | Partial                       | strict XEP-0082 admission, pre-admission expiry, atomic deadline settlement and notification                            | Live deadline expiry and a deterministic completion/deadline race                           |
 | Terminal result semantics            | Partial                       | terminal freeze, `isError=true`, and live retained-result recovery                                                      | Output-schema rejection and every terminal race                                             |
 | Human/task routing separation        | Strong                        | formatter, poll loop, runtime and embedded message tests                                                                | Direct-delivery crash/deduplication and consent/blocking matrix                             |
 | Error mapping/disclosure             | Partial                       | protocol-error/IQ tests plus live indistinguishable hidden-task errors                                                  | Attacker payload truncation and secret/stack-trace corpus                                   |
@@ -488,6 +488,37 @@ This slice exposed and fixed three correctness defects:
 The next priority is **P0.2 Complete task transition and race matrix**. The
 remaining live expired/cross-tenant recovery equivalence belongs in its
 negative-path expansion.
+
+## Third implementation slice
+
+Completed on 2026-07-29: the first focused **P0.2** transition, input replay,
+and expiry slice is implemented.
+
+Coverage added:
+
+- all allowed and forbidden normative task-state transitions;
+- immutable completion/failure/cancellation terminal winners;
+- strict XEP-0082 deadline lexical, calendar, timezone, and expiry checks;
+- atomic deadline and input-expiry settlement with the required emitted event;
+- accepted-input replay with the original revision and no second dispatch,
+  including after terminal settlement; and
+- a migration that retains multiple historical input requests per task while
+  enforcing at most one unanswered request.
+
+The implementation audit also found four defects in the ProtoXEP and its
+generated contracts. The
+accepted-input idempotency requirement did not define replay identity,
+retention, or the required replay response. The cancellation text also said
+"cancellation committed first" where it needed to distinguish advisory state
+`cancelling` from terminal settlement `cancelled`. In addition, the normative
+manifest schema omitted the already-supported `agent.avatarUrl`, while
+`agent.homepage` was described as HTTPS-only but accepted every URI scheme.
+The XML, generated schemas, runtime validation, and checklist entries now
+agree.
+
+The next P0.2 slice is the live interactive-input scenario plus deterministic
+input/cancellation, input/terminal, completion/deadline, and repeated
+cancellation races.
 
 ## Definition of done
 

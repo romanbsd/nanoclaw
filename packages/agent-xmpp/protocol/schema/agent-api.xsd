@@ -1,8 +1,8 @@
 <?xml version='1.0' encoding='UTF-8'?>
-<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'
-           targetNamespace='urn:xmpp:agent-api:0'
-           xmlns='urn:xmpp:agent-api:0'
-           elementFormDefault='qualified'>
+<xs:schema xmlns='urn:xmpp:agent-api:0'
+           xmlns:xs='http://www.w3.org/2001/XMLSchema'
+           elementFormDefault='qualified'
+           targetNamespace='urn:xmpp:agent-api:0'>
 
   <xs:simpleType name='version'>
     <xs:restriction base='xs:string'>
@@ -25,8 +25,8 @@
 
   <xs:complexType name='hashContainer'>
     <xs:sequence>
-      <xs:any namespace='urn:xmpp:hashes:2'
-              minOccurs='1' maxOccurs='1' processContents='lax'/>
+      <xs:any maxOccurs='1'
+              minOccurs='1' namespace='urn:xmpp:hashes:2' processContents='lax'/>
     </xs:sequence>
   </xs:complexType>
 
@@ -37,8 +37,8 @@
           <xs:complexType>
             <xs:simpleContent>
               <xs:extension base='xs:string'>
-                <xs:attribute name='media-type' type='xs:string'
-                              use='required' fixed='application/json'/>
+                <xs:attribute fixed='application/json' name='media-type'
+                              type='xs:string' use='required'/>
               </xs:extension>
             </xs:simpleContent>
           </xs:complexType>
@@ -50,8 +50,8 @@
   <xs:element name='registered'>
     <xs:complexType>
       <xs:sequence>
-        <xs:any namespace='urn:xmpp:hashes:2'
-                minOccurs='1' maxOccurs='1' processContents='lax'/>
+        <xs:any maxOccurs='1'
+                minOccurs='1' namespace='urn:xmpp:hashes:2' processContents='lax'/>
       </xs:sequence>
       <xs:attribute name='jid' type='xs:string' use='required'/>
       <xs:attribute name='version' type='version' use='required'/>
@@ -61,8 +61,8 @@
   <xs:element name='activate'>
     <xs:complexType>
       <xs:sequence>
-        <xs:any namespace='urn:xmpp:hashes:2'
-                minOccurs='1' maxOccurs='1' processContents='lax'/>
+        <xs:any maxOccurs='1'
+                minOccurs='1' namespace='urn:xmpp:hashes:2' processContents='lax'/>
       </xs:sequence>
       <xs:attribute name='jid' type='xs:string' use='required'/>
       <xs:attribute name='version' type='version' use='required'/>
@@ -102,11 +102,11 @@
   <xs:element name='registration'>
     <xs:complexType>
       <xs:sequence>
-        <xs:element name='version' minOccurs='0' maxOccurs='unbounded'>
+        <xs:element maxOccurs='unbounded' minOccurs='0' name='version'>
           <xs:complexType>
             <xs:sequence>
-              <xs:any namespace='urn:xmpp:hashes:2'
-                      minOccurs='1' maxOccurs='1' processContents='lax'/>
+              <xs:any maxOccurs='1'
+                      minOccurs='1' namespace='urn:xmpp:hashes:2' processContents='lax'/>
             </xs:sequence>
             <xs:attribute name='id' type='version' use='required'/>
             <xs:attribute name='active' type='xs:boolean' use='required'/>
@@ -127,21 +127,21 @@
   <xs:element name='manifest'>
     <xs:complexType>
       <xs:sequence>
-        <xs:any namespace='urn:xmpp:hashes:2'
-                minOccurs='1' maxOccurs='1' processContents='lax'/>
+        <xs:any maxOccurs='1'
+                minOccurs='1' namespace='urn:xmpp:hashes:2' processContents='lax'/>
         <xs:element name='json' type='xs:string'/>
       </xs:sequence>
       <xs:attribute name='version' type='version' use='required'/>
-      <xs:attribute name='media-type' type='xs:string'
-                    use='required' fixed='application/json'/>
+      <xs:attribute fixed='application/json' name='media-type'
+                    type='xs:string' use='required'/>
     </xs:complexType>
   </xs:element>
 
   <xs:element name='schema-request'>
     <xs:complexType>
       <xs:sequence>
-        <xs:any namespace='urn:xmpp:hashes:2'
-                minOccurs='1' maxOccurs='1' processContents='lax'/>
+        <xs:any maxOccurs='1'
+                minOccurs='1' namespace='urn:xmpp:hashes:2' processContents='lax'/>
       </xs:sequence>
       <xs:attribute name='tool' type='toolName' use='required'/>
       <xs:attribute name='version' type='version' use='required'/>
@@ -159,8 +159,8 @@
       <xs:attribute name='tool' type='toolName' use='required'/>
       <xs:attribute name='version' type='version' use='required'/>
       <xs:attribute name='direction' type='direction' use='required'/>
-      <xs:attribute name='media-type' type='xs:string'
-                    use='required' fixed='application/schema+json'/>
+      <xs:attribute fixed='application/schema+json' name='media-type'
+                    type='xs:string' use='required'/>
     </xs:complexType>
   </xs:element>
 </xs:schema>

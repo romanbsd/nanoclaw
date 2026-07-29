@@ -143,7 +143,7 @@ function createAdapter(): ChannelAdapter | null {
       });
       await gateway.start();
       gatewaySweep = setInterval(() => {
-        taskService.sweep();
+        void taskService.sweep().catch((err) => log.error('XMPP task sweep failed', { err }));
         void taskService.dispatchOutbox();
         void gateway?.syncPresence();
       }, 5_000);

@@ -346,6 +346,9 @@ should be used for a true interoperability claim.
       larger than protocol maxima.
 - [ ] **REG-018 required** — When `agent.homepage` is present, accept only a
       valid informational HTTPS URI within the manifest length limit.
+- [ ] **REG-019 required** — When `agent.avatarUrl` is present, accept only a
+      valid public HTTPS URI within the manifest length limit and do not
+      dereference it without applying public-profile and remote-resource policy.
 
 ### 6.2 Self-registration
 
@@ -564,8 +567,12 @@ should be used for a true interoperability claim.
 - [ ] **INPUT-007 required** — Schema-invalid input returns `not-acceptable`.
 - [ ] **INPUT-008 required** — Stale, expired, already answered, or conflicting
       input returns `conflict`.
-- [ ] **INPUT-009 required** — Repeating an identical accepted input IQ is
-      idempotent and does not apply input twice.
+- [ ] **INPUT-009 required** — Repeating an accepted input with the identical
+      caller, target, task ID, request ID, expected revision, media type,
+      canonical input, and security-relevant extensions returns the original
+      accepted revision and does not apply or dispatch input twice, including
+      after later task transitions; the acceptance remains replayable through
+      task retention.
 - [ ] **INPUT-010 required** — While pending, every state response contains the
       complete pending request and expiry.
 - [ ] **INPUT-011 required** — On expiry, atomically issue a new request or
@@ -591,8 +598,9 @@ should be used for a true interoperability claim.
       commits `cancelled`, `completed`, or `failed`.
 - [ ] **CANCEL-005 required** — If terminal settlement commits first,
       cancellation returns `conflict`.
-- [ ] **CANCEL-006 required** — If cancellation settlement commits first, later
-      tool output cannot overwrite it.
+- [ ] **CANCEL-006 required** — State `cancelling` still permits `completed` or
+      `failed`; if terminal `cancelled` settlement commits first, later tool
+      output cannot overwrite it.
 - [ ] **CANCEL-007 required** — Unauthorized and cross-tenant cancellation does
       not reveal task existence.
 - [ ] **DEADLINE-001 required** — Accept only XEP-0082-conformant deadlines.
