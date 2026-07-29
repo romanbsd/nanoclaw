@@ -345,10 +345,14 @@ should be used for a true interoperability claim.
 - [ ] **REG-017 required** — Apply documented deployment limits that are no
       larger than protocol maxima.
 - [ ] **REG-018 required** — When `agent.homepage` is present, accept only a
-      valid informational HTTPS URI within the manifest length limit.
+      valid absolute informational HTTPS URI within the manifest length limit;
+      require the serialized lowercase `https` scheme and a non-empty host,
+      reject userinfo, and enforce the RFC 9110 HTTP URI grammar independently
+      of JSON Schema `format`.
 - [ ] **REG-019 required** — When `agent.avatarUrl` is present, accept only a
-      valid public HTTPS URI within the manifest length limit and do not
-      dereference it without applying public-profile and remote-resource policy.
+      valid absolute public HTTPS URI with the same lowercase-scheme,
+      non-empty-host, no-userinfo, and RFC 9110 checks, and do not dereference it
+      without applying public-profile and remote-resource policy.
 
 ### 6.2 Self-registration
 
@@ -613,15 +617,19 @@ should be used for a true interoperability claim.
       not reveal task existence.
 - [ ] **CANCEL-008 required** — Reusing a task ID with a changed
       accepted-cancellation fingerprint returns `conflict`; the fingerprint
-      covers caller, target, task, expected revision, canonical reason, and
-      security-relevant extensions, but not the outer IQ stanza ID.
+      covers caller, target, protocol namespace, task, expected revision,
+      whether `<reason/>` is present, and the exact parsed XML character data
+      when present, but not the outer IQ stanza ID. In particular, absent and
+      present-but-empty reasons are distinct.
 - [ ] **DEADLINE-001 required** — Accept only XEP-0082-conformant deadlines.
 - [ ] **DEADLINE-002 required** — Reject an already expired invocation before
       admission with `not-acceptable`.
 - [ ] **DEADLINE-003 required** — Before initial dispatch and at every
       transition commit boundary, a reached deadline on a non-terminal task
       atomically wins with `deadline-expired`; a terminal state committed before
-      the deadline remains immutable.
+      the deadline remains immutable. Compare represented instants after
+      timezone offsets while preserving every supplied fractional digit; do
+      not truncate through JavaScript or database timestamp precision.
 - [ ] **DEADLINE-004 required** — A caller-side wait timeout never creates or
       asserts a remote terminal state.
 - [ ] **DEADLINE-005 required** — Following a local timeout, recover state or

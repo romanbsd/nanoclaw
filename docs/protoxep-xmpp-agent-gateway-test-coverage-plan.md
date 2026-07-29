@@ -14,7 +14,7 @@ This is a group-level assessment. Existing tests do not all carry ProtoXEP test
 IDs, so an exact percentage of the 362 individual checks would still be
 misleading. Progress is therefore reported against the 12 prioritized work
 packages in this document; a package counts only after its acceptance criteria
-are complete. As of the ninth implementation slice, 4 of 12 packages are
+are complete. As of the tenth implementation slice, 4 of 12 packages are
 complete (**33.3% plan coverage**) and 4 of 5 P0 packages are complete
 (**80.0% P0 coverage**). P0.4 is in progress and is not counted as complete.
 
@@ -774,6 +774,114 @@ PRECIS/IDNA2008 implementation for every internationalized RFC 7622 address.
 The final P0.4 slice covers that residual plus JSON resource limits, pathological
 schemas/regular expressions, and complete XSD-artifact execution against wire
 fixtures.
+
+## Tenth implementation slice
+
+Completed on 2026-07-29: the third **P0.4** negative resource-boundary and
+artifact-execution slice is implemented.
+
+Coverage added:
+
+- exact accepted/rejected boundaries for JSON byte length, decoded string
+  length, nesting depth, aggregate object/array members, and invalid limit
+  configurations;
+- schema byte, structural-depth, node-count, pattern-length, evaluation-time,
+  and outstanding-work limits;
+- catastrophic regular-expression timeout and worker-replacement recovery;
+- execution of both generated normative XSD artifacts through libxml2/Wasm,
+  with one accepted wire fixture for every declared Agent API and Agent Task
+  top-level element;
+- XSD-negative fixtures for required attributes, child order, cardinality,
+  identifier/version facets, enums, revisions, and fixed media types; and
+- endpoint width/case mapping, final-domain-dot removal, IDNA A-label/U-label
+  comparison, and DNS label-length boundaries.
+
+Implementation fixes:
+
+- invalid JSON limit options can no longer silently weaken or disable a bound;
+- schema preflight now applies iterative depth/node checks before recursive
+  canonicalization, bounds regular-expression size, and rejects invalid
+  ECMA-262 patterns;
+- schema evaluation now caps running plus queued work, and timeouts terminate
+  and replace the affected worker;
+- JSON and schema resource-limit failures are distinct from malformed input and
+  map to `<resource-constraint/>`;
+- resource-limit IQ errors no longer reflect the attacker-controlled request
+  payload; and
+- endpoint comparison now maps width before case/NFC processing, strips the
+  RFC 7622 final domain dot, and compares equivalent IDNA A-label/U-label
+  domains in a common U-label form.
+
+Normative specification fix:
+
+- the JSON encoding section and error table now explicitly require documented
+  JSON/schema resource-limit and validation-time failures to use a bounded
+  `<resource-constraint/>` error without reflecting the oversized payload.
+  Previously the error table named only selected capacity cases, while
+  `E2E-010` required a "correct" error for every documented limit; conforming
+  implementations could therefore choose observably different errors.
+
+The implementation defaults are now documented in
+`docs/xmpp-agent-gateway-resource-limits.md`.
+
+Progress after this slice:
+
+- overall prioritized plan: **4/12 complete = 33.3%**;
+- P0 correctness/security packages: **4/5 complete = 80.0%**;
+- P0.4 invalid-input matrix groups: **9/10 complete = 90.0%**.
+
+P0.4 remains open only for a complete RFC 7622 internationalized address
+profile. The current implementation covers the deployed endpoint subset and
+important PRECIS/IDNA mapping boundaries, but it still does not claim complete
+IdentifierClass, contextual-rule, bidirectional-rule, IP-literal, and IDNA2008
+conformance.
+
+## Eleventh implementation slice
+
+Completed on 2026-07-29: the **authoritative ProtoXEP 0.0.3
+implementation-alignment** slice is implemented. The replacement specification
+is the source of truth; its changes were applied to the implementation and
+tests rather than reconciled against earlier implementation behavior.
+
+Coverage added:
+
+- application-level `agent.homepage` and `agent.avatarUrl` checks for a
+  lowercase `https` scheme, non-empty host, and absent userinfo, independently
+  of JSON Schema `format`;
+- exact XEP-0082 instant comparison across timezone offsets and arbitrary
+  fractional-second precision;
+- admission and sweep boundaries where a deadline is less than one millisecond
+  after the implementation clock;
+- retention cleanup that does not delete a task before a fractional
+  `retain-until` instant; and
+- cancellation replay identity distinguishing an absent `<reason/>` from a
+  present but empty element, including outbound stanza construction and inbound
+  IQ parsing.
+
+Implementation fixes:
+
+- manifest registration no longer accepts HTTPS profile URIs containing
+  embedded credentials;
+- deadline and input-expiry enforcement no longer truncates through
+  `Date.parse()`, `Date#getTime()`, or SQLite `datetime()`;
+- task and invocation-replay retention no longer rounds advertised retention
+  timestamps down to whole seconds; and
+- empty cancellation reasons are preserved on both wire directions instead of
+  being collapsed to absence.
+
+Proposed normative amendment retained:
+
+- the immediately preceding resource-limit proposal is the only change layered
+  onto the authoritative replacement. The JSON encoding section and error table
+  require bounded, non-reflecting `<resource-constraint/>` responses for
+  documented JSON/schema size, complexity, pending-work, and validation-time
+  limits.
+
+Progress after this slice:
+
+- overall prioritized plan: **4/12 complete = 33.3%**;
+- P0 correctness/security packages: **4/5 complete = 80.0%**;
+- P0.4 invalid-input matrix groups: **9/10 complete = 90.0%**.
 
 ## Definition of done
 

@@ -1,5 +1,6 @@
 import {
   GatewayError,
+  SchemaResourceLimitError,
   XmppAgentGatewayService,
   type GatewayAuthorization,
   type GatewayPrincipal,
@@ -42,6 +43,7 @@ import {
 import {
   DEFAULT_PROTOCOL_NAMESPACES,
   JSON_MEDIA_TYPE,
+  JsonResourceLimitError,
   bareJid,
   isApiVersion,
   isNormalizedEndpointJid,
@@ -236,10 +238,11 @@ async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
 
   const cancel = stanza.getChild('cancel', namespaces.task);
   if (cancel) {
+    const reason = cancel.getChild('reason');
     const accepted = await service.cancelFromWire(
       String(cancel.attrs['task-id'] ?? ''),
       Number(cancel.attrs['expected-revision']),
-      cancel.getChildText('reason') ?? undefined,
+      reason ? reason.getText() : undefined,
       principal,
       to,
     );
@@ -363,6 +366,9 @@ function simpleResult(
 
 function mapError(error: unknown): ProtocolError {
   if (error instanceof ProtocolError) return error;
+  if (error instanceof SchemaResourceLimitError) {
+    return new ProtocolError('resource-constraint', 'Schema processing exceeded a configured resource limit');
+  }
   if (error instanceof GatewayError) {
     switch (error.code) {
       case 'not-found':
@@ -387,6 +393,9 @@ function parseWire<T>(message: string, parse: () => T): T {
     return parse();
   } catch (error) {
     if (error instanceof ProtocolError) throw error;
+    if (error instanceof JsonResourceLimitError) {
+      throw new ProtocolError('resource-constraint', 'JSON payload exceeds a configured resource limit');
+    }
     throw new ProtocolError('bad-request', message);
   }
 }

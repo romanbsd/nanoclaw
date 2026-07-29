@@ -171,6 +171,9 @@ importers:
       vitest:
         specifier: ^4.1.9
         version: 4.1.10(@types/node@22.19.17)(vite@8.0.8(@types/node@22.19.17)(esbuild@0.28.1)(tsx@4.23.1)(yaml@2.9.0))
+      xmllint-wasm:
+        specifier: 5.2.0
+        version: 5.2.0(@types/node@22.19.17)
 
   packages/agent-xmpp/sqlite:
     dependencies:
@@ -2017,6 +2020,12 @@ packages:
 
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
+
+  xmllint-wasm@5.2.0:
+    resolution: {integrity: sha512-GVMuR3ViU8R7sakcVm/4GClMtCV8p7xgjXZlc6GmvPpInIz4V41lmRnjSd4uKhVkf5MZj97wEZkPM4RMAhojuQ==}
+    engines: {node: '>=16'}
+    peerDependencies:
+      '@types/node': '>=16'
 
   yaml@2.9.0:
     resolution: {integrity: sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA==}
@@ -3931,6 +3940,10 @@ snapshots:
   word-wrap@1.2.5: {}
 
   wrappy@1.0.2: {}
+
+  xmllint-wasm@5.2.0(@types/node@22.19.17):
+    dependencies:
+      '@types/node': 22.19.17
 
   yaml@2.9.0: {}
 

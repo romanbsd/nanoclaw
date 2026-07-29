@@ -19,6 +19,12 @@ import MANIFEST_SCHEMA_DOCUMENT from './manifest.schema.json' with { type: 'json
 
 export const MANIFEST_MAX_BYTES = 1_048_576;
 export const SCHEMA_MAX_BYTES = 262_144;
+export const SCHEMA_MAX_DEPTH = 64;
+export const SCHEMA_MAX_NODES = 10_000;
+export const SCHEMA_MAX_PATTERN_BYTES = 4_096;
+export const SCHEMA_MAX_PENDING_VALIDATIONS = 64;
+
+export class SchemaResourceLimitError extends Error {}
 
 const MANIFEST_SCHEMA = MANIFEST_SCHEMA_DOCUMENT as JsonSchema;
 const EVENT_SCHEMA = EVENT_SCHEMA_DOCUMENT as JsonSchema;
@@ -110,13 +116,23 @@ export function parseManifestJson(text: string): AgentApiManifest {
 
 export function validateManifest(value: unknown): AgentApiManifest {
   const canonical = canonicalJson(value);
-  if (Buffer.byteLength(canonical, 'utf8') > MANIFEST_MAX_BYTES) throw new Error('manifest exceeds 1 MiB');
+  if (Buffer.byteLength(canonical, 'utf8') > MANIFEST_MAX_BYTES) {
+    throw new SchemaResourceLimitError('manifest exceeds 1 MiB');
+  }
   if (!manifestValidator(value)) throw new Error(`invalid manifest: ${formatErrors(manifestValidator.errors)}`);
   const manifest = value as AgentApiManifest;
   if (!isNormalizedEndpointJid(manifest.agent.jid)) {
     throw new Error('agent.jid must be a normalized endpoint bare JID');
   }
   if (!isApiVersion(manifest.agent.version)) throw new Error('agent.version must be a valid API version');
+  for (const [member, uri] of [
+    ['agent.homepage', manifest.agent.homepage],
+    ['agent.avatarUrl', manifest.agent.avatarUrl],
+  ] as const) {
+    if (uri !== undefined && !isPublicProfileHttpsUri(uri)) {
+      throw new Error(`${member} must be an absolute lowercase HTTPS URI with a non-empty host and no userinfo`);
+    }
+  }
   const names = new Set<string>();
   for (const tool of manifest.tools) {
     assertUnicodeScalarString(tool.name);
@@ -133,6 +149,12 @@ export function validateManifest(value: unknown): AgentApiManifest {
     }
   }
   return manifest;
+}
+
+function isPublicProfileHttpsUri(value: string): boolean {
+  if (!value.startsWith('https://') || !URL.canParse(value)) return false;
+  const uri = new URL(value);
+  return uri.protocol === 'https:' && uri.hostname.length > 0 && uri.username === '' && uri.password === '';
 }
 
 export function registeredTools(manifest: AgentApiManifest): RegisteredTool[] {
@@ -169,6 +191,10 @@ export function validateJsonBounded(
   preflightSchema(schema, 'schema');
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
     return Promise.reject(new Error('schema timeout must be a positive integer'));
+  }
+  const pendingCount = validationQueue.length + schemaWorkers.filter((slot) => slot.pending).length;
+  if (pendingCount >= SCHEMA_MAX_PENDING_VALIDATIONS) {
+    return Promise.reject(new SchemaResourceLimitError('schema validation queue is full'));
   }
   return new Promise<string[]>((resolve, reject) => {
     validationQueue.push({
@@ -229,7 +255,7 @@ function dispatchValidationQueue(): void {
     if (!pending) return;
     slot.pending = pending;
     slot.timer = setTimeout(() => {
-      replaceWorker(slot, new Error(`schema validation timed out after ${pending.timeoutMs}ms`));
+      replaceWorker(slot, new SchemaResourceLimitError(`schema validation timed out after ${pending.timeoutMs}ms`));
     }, pending.timeoutMs);
     slot.timer.unref?.();
     slot.worker.postMessage(pending.request);
@@ -259,14 +285,26 @@ function replaceWorker(slot: SchemaWorkerSlot, error: Error): void {
 }
 
 export function preflightSchema(schema: JsonSchema, label: string): void {
+  assertSchemaComplexity(schema, label);
   const encoded = canonicalJson(schema);
-  if (Buffer.byteLength(encoded, 'utf8') > SCHEMA_MAX_BYTES) throw new Error(`${label} exceeds 256 KiB`);
-  const visit = (value: unknown): void => {
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-      return;
+  if (Buffer.byteLength(encoded, 'utf8') > SCHEMA_MAX_BYTES) {
+    throw new SchemaResourceLimitError(`${label} exceeds 256 KiB`);
+  }
+  if (!ajv.validateSchema(schema)) throw new Error(`${label} is not a valid JSON Schema: ${formatErrors(ajv.errors)}`);
+}
+
+function assertSchemaComplexity(schema: JsonSchema, label: string): void {
+  const pending: Array<{ value: unknown; depth: number }> = [{ value: schema, depth: 0 }];
+  let nodes = 0;
+  while (pending.length > 0) {
+    const { value, depth } = pending.pop()!;
+    if (++nodes > SCHEMA_MAX_NODES) {
+      throw new SchemaResourceLimitError(`${label} exceeds ${SCHEMA_MAX_NODES} nodes`);
     }
-    if (!value || typeof value !== 'object') return;
+    if (depth > SCHEMA_MAX_DEPTH) {
+      throw new SchemaResourceLimitError(`${label} exceeds depth ${SCHEMA_MAX_DEPTH}`);
+    }
+    if (!value || typeof value !== 'object') continue;
     const object = value as Record<string, unknown>;
     for (const keyword of ['$ref', '$dynamicRef'] as const) {
       const reference = object[keyword];
@@ -281,10 +319,26 @@ export function preflightSchema(schema: JsonSchema, label: string): void {
         }
       }
     }
-    Object.values(object).forEach(visit);
-  };
-  visit(schema);
-  if (!ajv.validateSchema(schema)) throw new Error(`${label} is not a valid JSON Schema: ${formatErrors(ajv.errors)}`);
+    if (typeof object.pattern === 'string') assertPattern(object.pattern, label);
+    if (object.patternProperties && typeof object.patternProperties === 'object') {
+      for (const pattern of Object.keys(object.patternProperties as Record<string, unknown>)) {
+        assertPattern(pattern, label);
+      }
+    }
+    const children = Array.isArray(value) ? value : Object.values(object);
+    for (const child of children) pending.push({ value: child, depth: depth + 1 });
+  }
+}
+
+function assertPattern(pattern: string, label: string): void {
+  if (Buffer.byteLength(pattern, 'utf8') > SCHEMA_MAX_PATTERN_BYTES) {
+    throw new SchemaResourceLimitError(`${label} contains a pattern exceeding ${SCHEMA_MAX_PATTERN_BYTES} bytes`);
+  }
+  try {
+    new RegExp(pattern, 'u');
+  } catch (error) {
+    throw new Error(`${label} contains an invalid ECMA-262 pattern`, { cause: error });
+  }
 }
 
 function formatError(error: ErrorObject): string {

@@ -26,6 +26,7 @@ import {
   AGENT_ENDPOINT_NS,
   AGENT_TASK_NS,
   AGENT_TOOLS_NS,
+  compareXep0082DateTimes,
   terminalTaskStates,
   type AgentApiManifest,
   type AgentTaskError,
@@ -810,13 +811,12 @@ export class SqliteGatewayRepository implements GatewayRepository {
              ON p.task_id = t.task_id AND p.answered_at IS NULL
            WHERE t.state NOT IN ('cancelled','failed','completed')
              AND (
-               (t.deadline IS NOT NULL AND datetime(t.deadline) <= datetime(?))
+               t.deadline IS NOT NULL
                OR
-               (t.state = 'input_required' AND p.expires_at IS NOT NULL
-                 AND datetime(p.expires_at) <= datetime(?))
+               (t.state = 'input_required' AND p.expires_at IS NOT NULL)
              )`,
         )
-        .all(now, now) as Array<{ task_id: string }>;
+        .all() as Array<{ task_id: string }>;
       let expiredTasks = 0;
       let expiredInputs = 0;
       for (const candidate of candidates) {
@@ -827,45 +827,51 @@ export class SqliteGatewayRepository implements GatewayRepository {
         else if (settled.error?.code === 'nanoclaw:input-expired') expiredInputs++;
       }
       const handles = db.prepare('DELETE FROM xmpp_agent_handles WHERE datetime(expires_at) <= datetime(?)').run(now);
-      const replays = db
+      const replayCandidates = db
         .prepare(
-          `DELETE FROM xmpp_agent_invocation_replays
-           WHERE datetime(expires_at) <= datetime(?)
-             AND task_id IN (
-               SELECT task_id FROM xmpp_agent_tasks
-               WHERE state IN ('cancelled','failed','completed')
-                 AND datetime(retain_until) <= datetime(?)
-             )`,
+          `SELECT r.task_id, r.expires_at, t.retain_until
+           FROM xmpp_agent_invocation_replays r
+           JOIN xmpp_agent_tasks t ON t.task_id = r.task_id
+           WHERE t.state IN ('cancelled','failed','completed')`,
         )
-        .run(now, now);
-      const retained = db
+        .all() as Array<{ task_id: string; expires_at: string; retain_until: string }>;
+      let deletedReplays = 0;
+      for (const replay of replayCandidates) {
+        if (
+          compareXep0082DateTimes(replay.expires_at, now) <= 0 &&
+          compareXep0082DateTimes(replay.retain_until, now) <= 0
+        ) {
+          deletedReplays += db.prepare('DELETE FROM xmpp_agent_invocation_replays WHERE task_id = ?').run(
+            replay.task_id,
+          ).changes;
+        }
+      }
+      const retainedCandidates = db
         .prepare(
-          `DELETE FROM xmpp_agent_tasks
-           WHERE state IN ('cancelled','failed','completed') AND datetime(retain_until) <= datetime(?)`,
+          `SELECT task_id, retain_until FROM xmpp_agent_tasks
+           WHERE state IN ('cancelled','failed','completed')`,
         )
-        .run(now);
+        .all() as Array<{ task_id: string; retain_until: string }>;
+      let retainedTasks = 0;
+      for (const retained of retainedCandidates) {
+        if (compareXep0082DateTimes(retained.retain_until, now) <= 0) {
+          retainedTasks += db.prepare('DELETE FROM xmpp_agent_tasks WHERE task_id = ?').run(retained.task_id).changes;
+        }
+      }
       return {
         expiredTasks,
         expiredInputs,
-        retainedTasks: retained.changes,
-        deletedRows: handles.changes + replays.changes,
+        retainedTasks,
+        deletedRows: handles.changes + deletedReplays,
         settledTasks,
       };
     })();
   }
 
   private settleExpiredTaskInCurrentTransaction(taskId: string, now: string): AgentTaskRecord | null {
-    const db = this.database();
     const task = this.getTask(taskId);
     if (!task || terminalTaskStates.has(task.state)) return null;
-    const deadlineExpired = db
-      .prepare(
-        `SELECT 1 FROM xmpp_agent_tasks
-         WHERE task_id = ? AND deadline IS NOT NULL
-           AND datetime(deadline) <= datetime(?)`,
-      )
-      .get(taskId, now);
-    if (deadlineExpired) {
+    if (task.deadline && compareXep0082DateTimes(task.deadline, now) <= 0) {
       const error = { code: 'deadline-expired', message: 'Task deadline expired', retryable: false };
       return this.commitTransition({
         taskId,
@@ -879,14 +885,7 @@ export class SqliteGatewayRepository implements GatewayRepository {
       });
     }
     if (task.state !== 'input_required') return null;
-    const inputExpired = db
-      .prepare(
-        `SELECT 1 FROM xmpp_agent_pending_inputs
-         WHERE task_id = ? AND answered_at IS NULL AND expires_at IS NOT NULL
-           AND datetime(expires_at) <= datetime(?)`,
-      )
-      .get(taskId, now);
-    if (!inputExpired) return null;
+    if (!task.pendingInput?.expiresAt || compareXep0082DateTimes(task.pendingInput.expiresAt, now) > 0) return null;
     const error = {
       code: 'nanoclaw:input-expired',
       message: 'Task input request expired',

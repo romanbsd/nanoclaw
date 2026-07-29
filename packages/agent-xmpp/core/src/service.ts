@@ -3,7 +3,10 @@ import { randomBytes } from 'node:crypto';
 import {
   AGENT_TASK_NS,
   bareJid,
+  compareXep0082DateTimeToDate,
+  isXep0082DateTime,
   terminalTaskStates,
+  xep0082DateTimeToEpochMillisecondsCeil,
   type AgentApiManifest,
   type AgentTaskEventType,
   type AgentTaskError,
@@ -121,15 +124,18 @@ export class XmppAgentGatewayService {
     if (this.policy ? !this.policy.mayRunTool(principal, tool) : constrained) {
       throw new GatewayError('forbidden', 'tool authorization is unavailable');
     }
-    let deadline: number | undefined;
+    let deadlineRetainMilliseconds: number | undefined;
     if (input.deadline) {
-      deadline = parseXmppDateTime(input.deadline);
-      if (deadline === undefined) throw new GatewayError('invalid-arguments', 'deadline is invalid');
-      if (deadline <= this.clock.now().getTime()) throw new GatewayError('invalid-arguments', 'deadline is expired');
+      if (!isXep0082DateTime(input.deadline)) throw new GatewayError('invalid-arguments', 'deadline is invalid');
+      const now = this.clock.now();
+      if (compareXep0082DateTimeToDate(input.deadline, now) <= 0) {
+        throw new GatewayError('invalid-arguments', 'deadline is expired');
+      }
       const maximum = tool.xmpp?.maximumTimeoutSeconds;
-      if (maximum && deadline > this.clock.now().getTime() + maximum * 1_000) {
+      if (maximum && compareXep0082DateTimeToDate(input.deadline, new Date(now.getTime() + maximum * 1_000)) > 0) {
         throw new GatewayError('invalid-arguments', 'deadline exceeds the tool maximum');
       }
+      deadlineRetainMilliseconds = xep0082DateTimeToEpochMillisecondsCeil(input.deadline);
     }
     const errors = await validateJsonBounded(tool.inputSchema, input.arguments);
     if (errors.length) {
@@ -140,7 +146,7 @@ export class XmppAgentGatewayService {
       throw new GatewayError('capacity', 'endpoint task capacity exhausted');
     }
     const retainUntil = new Date(
-      Math.max(this.clock.now().getTime() + this.limits.retentionMs, deadline ?? 0),
+      Math.max(this.clock.now().getTime() + this.limits.retentionMs, deadlineRetainMilliseconds ?? 0),
     ).toISOString();
     return this.store.admitTask({
       callerJid: principal.bareJid,
@@ -230,7 +236,10 @@ export class XmppAgentGatewayService {
       if (prior) throw new GatewayError('conflict', 'input request conflict');
       throw new GatewayError('not-found', 'input request not found');
     }
-    if (task.pendingInput.expiresAt && new Date(task.pendingInput.expiresAt).getTime() <= this.clock.now().getTime()) {
+    if (
+      task.pendingInput.expiresAt &&
+      compareXep0082DateTimeToDate(task.pendingInput.expiresAt, this.clock.now()) <= 0
+    ) {
       throw new GatewayError('conflict', 'input request conflict');
     }
     const errors = await validateJsonBounded(task.pendingInput.inputSchema, input);
@@ -1050,25 +1059,6 @@ function optionalNumber(value: unknown): number | undefined {
 
 function compact<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
-}
-
-const XMPP_DATE_TIME =
-  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d+)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/;
-
-function parseXmppDateTime(value: string): number | undefined {
-  const match = XMPP_DATE_TIME.exec(value);
-  if (!match) return undefined;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (year === 0 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return undefined;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : undefined;
-}
-
-function daysInMonth(year: number, month: number): number {
-  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
-  return [4, 6, 9, 11].includes(month) ? 30 : 31;
 }
 
 function isOpaqueId(value: string): boolean {

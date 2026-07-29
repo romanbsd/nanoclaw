@@ -531,6 +531,12 @@ describe('remote ProtoXEP task service', () => {
     await expect(invoke('request-expired-deadline-0', '2026-07-29T11:59:59+02:00')).rejects.toThrow(
       'deadline is expired',
     );
+    await expect(invoke('request-expired-fraction-00', '2026-07-29T10:00:00.0000000Z')).rejects.toThrow(
+      'deadline is expired',
+    );
+    await expect(invoke('request-future-fraction-000', '2026-07-29T10:00:00.0000001Z')).resolves.toMatchObject({
+      deadline: '2026-07-29T10:00:00.0000001Z',
+    });
     await expect(invoke('request-valid-deadline-00', '2026-07-29T13:00:00+02:00')).resolves.toMatchObject({
       deadline: '2026-07-29T13:00:00+02:00',
     });
@@ -704,6 +710,63 @@ describe('remote ProtoXEP task service', () => {
     });
     await expect(service.cancelFromWire(task.taskId, 0, 'stop', principal, manifest.agent.jid)).resolves.toEqual(first);
     expect(localRuntime.dispatch).toHaveBeenCalledTimes(1);
+
+    const emptyReasonTask = await service.acceptInvocation(
+      {
+        requestId: 'request-empty-cancel-000',
+        tool: 'echo',
+        apiVersion: '1',
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+      },
+      principal,
+    );
+    const acceptedEmpty = await service.cancelFromWire(emptyReasonTask.taskId, 0, '', principal, manifest.agent.jid);
+    await expect(service.cancelFromWire(emptyReasonTask.taskId, 0, '', principal, manifest.agent.jid)).resolves.toEqual(
+      acceptedEmpty,
+    );
+    await expect(
+      service.cancelFromWire(emptyReasonTask.taskId, 0, undefined, principal, manifest.agent.jid),
+    ).rejects.toThrow('cancellation request conflict');
+  });
+
+  it('does not expire sub-millisecond deadlines before their represented instant', async () => {
+    let now = new Date('2026-07-29T10:00:00.000Z');
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      clock: { now: () => now },
+    });
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-precise-deadline',
+        tool: 'echo',
+        apiVersion: '1',
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+        deadline: '2026-07-29T10:00:00.0000001Z',
+      },
+      principal,
+    );
+
+    await service.sweep();
+    expect(store.getTask(task.taskId)?.state).toBe('accepted');
+    now = new Date('2026-07-29T10:00:00.001Z');
+    await service.sweep();
+    expect(store.getTask(task.taskId)).toMatchObject({
+      state: 'failed',
+      error: { code: 'deadline-expired' },
+    });
   });
 
   it('emits and settles deadline and input-expiry transitions committed by the sweep', async () => {

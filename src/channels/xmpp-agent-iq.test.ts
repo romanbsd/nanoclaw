@@ -134,6 +134,27 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(store.getAgent(manifest.agent.jid)?.active).toBe(true);
   });
 
+  it('returns a bounded resource-constraint error without reflecting an oversized JSON payload', async () => {
+    const response = await iqHandler(new XmppAgentGatewayStore())(
+      xml(
+        'iq',
+        { type: 'set', id: 'register-large', from: `${manifest.agent.jid}/worker`, to: componentJid },
+        xml(
+          'register',
+          { xmlns: 'urn:xmpp:agent-api:0' },
+          xml('manifest', { 'media-type': JSON_MEDIA_TYPE }, `"${'x'.repeat(1_048_576)}"`),
+        ),
+      ),
+    );
+
+    expect(response?.attrs.type).toBe('error');
+    expect(
+      response?.getChild('error')?.getChild('resource-constraint', 'urn:ietf:params:xml:ns:xmpp-stanzas'),
+    ).toBeDefined();
+    expect(response?.getChild('register', 'urn:xmpp:agent-api:0')).toBeUndefined();
+    expect(response?.toString().length).toBeLessThan(1_024);
+  });
+
   it.each([
     ['activate', 'set', { jid: 'weather@agents.test/runtime', version: '1.0.0' }],
     ['deactivate', 'set', { jid: 'Weather@agents.test' }],
@@ -537,6 +558,24 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
         'urn:xmpp:agent-task:0',
       )?.attrs.revision,
     ).toBe('1');
+
+    const emptyReasonTask = await createTask();
+    await taskRequest(
+      'caller@agents.test/other',
+      manifest.agent.jid,
+      'cancel-empty-reason',
+      xml(
+        'cancel',
+        {
+          xmlns: 'urn:xmpp:agent-task:0',
+          'task-id': emptyReasonTask.taskId,
+          'expected-revision': '0',
+        },
+        xml('reason', {}, ''),
+      ),
+      'set',
+    );
+    expect(store.getCancellation(emptyReasonTask.taskId)?.fingerprint).toBe('{"reason":""}');
 
     const inputTask = await createTask();
     store.commitTransition({

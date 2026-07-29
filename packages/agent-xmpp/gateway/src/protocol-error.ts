@@ -27,7 +27,9 @@ export function protocolErrorIq(request: Element, error: unknown): Element {
   const protocolError =
     error instanceof ProtocolError ? error : new ProtocolError('internal-server-error', 'Request processing failed');
   const echoRequestPayload =
-    protocolError.condition !== 'bad-request' && protocolError.condition !== 'internal-server-error';
+    protocolError.condition !== 'bad-request' &&
+    protocolError.condition !== 'resource-constraint' &&
+    protocolError.condition !== 'internal-server-error';
   return xml(
     'iq',
     {

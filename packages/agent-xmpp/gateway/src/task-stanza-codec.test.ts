@@ -445,9 +445,18 @@ describe('agent task stanza codec', () => {
 
   it('builds cancellation, input, and recovery IQs with the remote task identifier', () => {
     const remoteTaskId = 'task-remoteabcdefghijklmnop';
+    const cancellation = buildTaskCancellation(task, remoteTaskId, 3, 'stop').getChild(
+      'cancel',
+      'urn:xmpp:agent-task:0',
+    )!;
+    expect(cancellation.attrs).toMatchObject({ 'task-id': remoteTaskId, 'expected-revision': '3' });
+    expect(cancellation.getChildText('reason')).toBe('stop');
     expect(
-      buildTaskCancellation(task, remoteTaskId, 3, 'stop').getChild('cancel', 'urn:xmpp:agent-task:0')?.attrs,
-    ).toMatchObject({ 'task-id': remoteTaskId, 'expected-revision': '3' });
+      buildTaskCancellation(task, remoteTaskId, 3, '').getChild('cancel', 'urn:xmpp:agent-task:0')?.getChild('reason'),
+    ).toBeDefined();
+    expect(
+      buildTaskCancellation(task, remoteTaskId, 3).getChild('cancel', 'urn:xmpp:agent-task:0')?.getChild('reason'),
+    ).toBeUndefined();
     expect(
       buildTaskInput(task, remoteTaskId, 'input-abcdefghijklmnopq', 4, { answer: 42 })
         .getChild('provide-input', 'urn:xmpp:agent-task:0')

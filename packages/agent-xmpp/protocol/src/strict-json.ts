@@ -12,12 +12,15 @@ export const DEFAULT_JSON_LIMITS: Readonly<StrictJsonLimits> = Object.freeze({
   maxMembers: 100_000,
 });
 
+export class JsonResourceLimitError extends Error {}
+
 const utf8Length = (value: string): number => new TextEncoder().encode(value).length;
 
 /** A bounded JSON parser that detects duplicate object names before information is lost. */
 export function parseStrictJson(text: string, limits: Partial<StrictJsonLimits> = {}): unknown {
   const resolved = { ...DEFAULT_JSON_LIMITS, ...limits };
-  if (utf8Length(text) > resolved.maxBytes) throw new Error('JSON payload exceeds byte limit');
+  assertJsonLimits(resolved);
+  if (utf8Length(text) > resolved.maxBytes) throw new JsonResourceLimitError('JSON payload exceeds byte limit');
   let offset = 0;
   let members = 0;
   const fail = (message: string): never => {
@@ -32,7 +35,9 @@ export function parseStrictJson(text: string, limits: Partial<StrictJsonLimits> 
     while (offset < text.length) {
       const character = text[offset++]!;
       if (character === '"') {
-        if (utf8Length(result) > resolved.maxStringBytes) fail('JSON string exceeds byte limit');
+        if (utf8Length(result) > resolved.maxStringBytes) {
+          throw new JsonResourceLimitError(`JSON string exceeds byte limit at JSON offset ${offset}`);
+        }
         assertUnicodeScalarString(result);
         return result;
       }
@@ -77,7 +82,9 @@ export function parseStrictJson(text: string, limits: Partial<StrictJsonLimits> 
     return number;
   };
   const parseValue = (depth: number): unknown => {
-    if (depth > resolved.maxDepth) fail('JSON nesting exceeds depth limit');
+    if (depth > resolved.maxDepth) {
+      throw new JsonResourceLimitError(`JSON nesting exceeds depth limit at JSON offset ${offset}`);
+    }
     whitespace();
     const character = text[offset];
     if (character === '"') return parseString();
@@ -96,7 +103,9 @@ export function parseStrictJson(text: string, limits: Partial<StrictJsonLimits> 
         const name = parseString();
         if (names.has(name)) fail(`duplicate object member ${JSON.stringify(name)}`);
         names.add(name);
-        if (++members > resolved.maxMembers) fail('JSON member count exceeds limit');
+        if (++members > resolved.maxMembers) {
+          throw new JsonResourceLimitError(`JSON member count exceeds limit at JSON offset ${offset}`);
+        }
         whitespace();
         if (text[offset++] !== ':') fail('expected colon');
         result[name] = parseValue(depth + 1);
@@ -115,7 +124,9 @@ export function parseStrictJson(text: string, limits: Partial<StrictJsonLimits> 
         return result;
       }
       while (true) {
-        if (++members > resolved.maxMembers) fail('JSON member count exceeds limit');
+        if (++members > resolved.maxMembers) {
+          throw new JsonResourceLimitError(`JSON member count exceeds limit at JSON offset ${offset}`);
+        }
         result.push(parseValue(depth + 1));
         whitespace();
         const separator = text[offset++];
@@ -142,6 +153,14 @@ export function parseStrictJson(text: string, limits: Partial<StrictJsonLimits> 
   whitespace();
   if (offset !== text.length) fail('trailing data');
   return value;
+}
+
+function assertJsonLimits(limits: StrictJsonLimits): void {
+  for (const [name, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value < (name === 'maxDepth' ? 0 : 1)) {
+      throw new Error(`${name} must be a ${name === 'maxDepth' ? 'non-negative' : 'positive'} safe integer`);
+    }
+  }
 }
 
 export function assertUnicodeScalarString(value: string): void {

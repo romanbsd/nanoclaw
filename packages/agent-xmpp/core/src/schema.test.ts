@@ -1,6 +1,9 @@
 import { afterAll, describe, expect, it } from 'vitest';
 
 import {
+  SCHEMA_MAX_DEPTH,
+  SCHEMA_MAX_NODES,
+  SCHEMA_MAX_PATTERN_BYTES,
   canonicalJson,
   closeSchemaWorkers,
   digestJson,
@@ -54,6 +57,21 @@ describe('ProtoXEP JSON contract', () => {
         '{"manifestSpecVersion":"0","agent":{"jid":"a@test","name":"a","version":"1","avatarUrl":"https://example.test/avatar.png"},"tools":[]}',
       ),
     ).not.toThrow();
+    for (const uri of [
+      'HTTPS://example.test/profile',
+      'https://user@example.test/profile',
+      'https://user:secret@example.test/profile',
+    ]) {
+      expect(() =>
+        parseManifestJson(
+          JSON.stringify({
+            manifestSpecVersion: '0',
+            agent: { jid: 'a@test', name: 'a', version: '1', homepage: uri },
+            tools: [],
+          }),
+        ),
+      ).toThrow();
+    }
   });
 
   it.each([
@@ -137,6 +155,28 @@ describe('ProtoXEP JSON contract', () => {
     };
     await expect(validateJsonBounded(schema, { count: 1 }, 2_000)).resolves.toEqual([]);
     await expect(validateJsonBounded(schema, { count: 'one' }, 2_000)).resolves.toEqual(['/count must be integer']);
+  });
+
+  it('rejects pathological schema structure and regular expressions during preflight', () => {
+    let deepSchema: Record<string, unknown> = {};
+    for (let depth = 0; depth <= SCHEMA_MAX_DEPTH; depth++) deepSchema = { annotation: deepSchema };
+    expect(() => preflightSchema(deepSchema, 'schema')).toThrow(`depth ${SCHEMA_MAX_DEPTH}`);
+
+    expect(() =>
+      preflightSchema({ annotation: Array.from({ length: SCHEMA_MAX_NODES }, () => null) }, 'schema'),
+    ).toThrow(`${SCHEMA_MAX_NODES} nodes`);
+    expect(() =>
+      preflightSchema({ type: 'string', pattern: 'x'.repeat(SCHEMA_MAX_PATTERN_BYTES + 1) }, 'schema'),
+    ).toThrow('pattern exceeding');
+    expect(() => preflightSchema({ type: 'string', pattern: '[' }, 'schema')).toThrow('invalid ECMA-262 pattern');
+  });
+
+  it('terminates pathological regex evaluation and replaces the worker', async () => {
+    await expect(validateJsonBounded({ type: 'string' }, 'warm', 2_000)).resolves.toEqual([]);
+    await expect(validateJsonBounded({ type: 'string', pattern: '^(a+)+$' }, `${'a'.repeat(32)}!`, 50)).rejects.toThrow(
+      'timed out',
+    );
+    await expect(validateJsonBounded({ type: 'integer' }, 1, 2_000)).resolves.toEqual([]);
   });
 
   it('compiles distinct task event payload schemas without reusing the artifact id', async () => {

@@ -321,7 +321,7 @@ export function buildTaskCancellation(
         'task-id': remoteTaskId,
         'expected-revision': String(expectedRevision),
       },
-      ...(reason ? [xml('reason', {}, reason)] : []),
+      ...(reason !== undefined ? [xml('reason', {}, reason)] : []),
     ),
   );
 }

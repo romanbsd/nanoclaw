@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { InboundMessage } from './agent-message.js';
 import { DEFAULT_PROTOCOL_NAMESPACES, JSON_MEDIA_TYPE, JSON_SCHEMA_MEDIA_TYPE } from './namespaces.js';
-import { isApiVersion, isOpaqueIdentifier, isToolName, isXep0082DateTime, isXml10Text } from './identifiers.js';
+import {
+  compareXep0082DateTimeToDate,
+  compareXep0082DateTimes,
+  isApiVersion,
+  isOpaqueIdentifier,
+  isToolName,
+  isXep0082DateTime,
+  isXml10Text,
+  xep0082DateTimeToEpochMillisecondsCeil,
+} from './identifiers.js';
 import { bareJid, isNormalizedEndpointJid, normalizeEndpointJid, sameEndpointJid } from './jid.js';
-import { parseStrictJson } from './strict-json.js';
+import { DEFAULT_JSON_LIMITS, parseStrictJson } from './strict-json.js';
 
 describe('ProtoXEP protocol contract', () => {
   it('normalizes resource-qualified JIDs at the shared protocol boundary', () => {
@@ -28,6 +37,39 @@ describe('ProtoXEP protocol contract', () => {
     expect(() => parseStrictJson('"\\ud800"')).toThrow('surrogate');
     expect(() => parseStrictJson('9007199254740993')).toThrow('lossless');
     expect(() => parseStrictJson('{} trailing')).toThrow('trailing');
+  });
+
+  it('enforces every documented JSON resource limit at its exact boundary', () => {
+    expect(parseStrictJson('{"a":1}', { maxBytes: 7 })).toEqual({ a: 1 });
+    expect(() => parseStrictJson('{"a":1}', { maxBytes: 6 })).toThrow('byte limit');
+
+    expect(parseStrictJson('"é"', { maxStringBytes: 2 })).toBe('é');
+    expect(() => parseStrictJson('"é"', { maxStringBytes: 1 })).toThrow('string exceeds');
+
+    expect(parseStrictJson('[[[]]]', { maxDepth: 2 })).toEqual([[[]]]);
+    expect(() => parseStrictJson('[[[[]]]]', { maxDepth: 2 })).toThrow('nesting');
+
+    expect(parseStrictJson('[1,2]', { maxMembers: 2 })).toEqual([1, 2]);
+    expect(() => parseStrictJson('[1,2,3]', { maxMembers: 2 })).toThrow('member count');
+    expect(parseStrictJson('{"a":1,"b":2}', { maxMembers: 2 })).toEqual({ a: 1, b: 2 });
+    expect(() => parseStrictJson('{"a":1,"b":2}', { maxMembers: 1 })).toThrow('member count');
+  });
+
+  it('rejects invalid JSON limit configurations instead of disabling a bound', () => {
+    expect(DEFAULT_JSON_LIMITS).toEqual({
+      maxBytes: 1_048_576,
+      maxDepth: 64,
+      maxStringBytes: 1_048_576,
+      maxMembers: 100_000,
+    });
+    for (const limits of [
+      { maxBytes: 0 },
+      { maxDepth: -1 },
+      { maxStringBytes: Number.POSITIVE_INFINITY },
+      { maxMembers: 1.5 },
+    ]) {
+      expect(() => parseStrictJson('null', limits)).toThrow('safe integer');
+    }
   });
 
   it('shares the normative identifier and XML-character boundaries', () => {
@@ -55,6 +97,8 @@ describe('ProtoXEP protocol contract', () => {
     expect(normalizeEndpointJid('WEATHER@AGENTS.EXAMPLE')).toBe('weather@agents.example');
     expect(normalizeEndpointJid('e\u0301@agents.example')).toBe('é@agents.example');
     expect(sameEndpointJid('É@AGENTS.EXAMPLE', 'e\u0301@agents.example')).toBe(true);
+    expect(normalizeEndpointJid('ＷＥＡＴＨＥＲ@BÜCHER.example.')).toBe('weather@bücher.example');
+    expect(sameEndpointJid('weather@bücher.example', 'WEATHER@xn--bcher-kva.example')).toBe(true);
 
     for (const invalid of [
       'weather@agents.example/runtime',
@@ -63,6 +107,7 @@ describe('ProtoXEP protocol contract', () => {
       'weather@',
       'weather name@agents.example',
       'weather@agents..example',
+      `weather@${'a'.repeat(64)}.example`,
     ]) {
       expect(normalizeEndpointJid(invalid)).toBeNull();
       expect(isNormalizedEndpointJid(invalid)).toBe(false);
@@ -80,6 +125,15 @@ describe('ProtoXEP protocol contract', () => {
     ['lowercase timezone', '2026-07-29T12:34:56z', false],
   ])('validates XEP-0082 date-time: %s', (_label, value, valid) => {
     expect(isXep0082DateTime(value)).toBe(valid);
+  });
+
+  it('compares XEP-0082 instants without losing timezone or fractional precision', () => {
+    expect(compareXep0082DateTimes('2026-07-29T12:00:00.0000001Z', '2026-07-29T12:00:00Z')).toBe(1);
+    expect(compareXep0082DateTimes('2026-07-29T14:00:00.1+02:00', '2026-07-29T12:00:00.10Z')).toBe(0);
+    expect(compareXep0082DateTimeToDate('2026-07-29T12:00:00.0000001Z', new Date('2026-07-29T12:00:00Z'))).toBe(1);
+    expect(xep0082DateTimeToEpochMillisecondsCeil('2026-07-29T12:00:00.0000001Z')).toBe(
+      Date.parse('2026-07-29T12:00:00.001Z'),
+    );
   });
 });
 

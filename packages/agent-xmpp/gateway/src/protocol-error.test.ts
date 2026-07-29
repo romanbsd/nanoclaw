@@ -31,7 +31,7 @@ describe('ProtoXEP stanza error mapping', () => {
     });
     expect(result.getChild('error')?.attrs.type).toBe(type);
     expect(result.getChild('error')?.getChild(condition, ERROR_NS)).toBeDefined();
-    if (condition === 'bad-request' || condition === 'internal-server-error') {
+    if (condition === 'bad-request' || condition === 'resource-constraint' || condition === 'internal-server-error') {
       expect(result.getChild('task-result-request', 'urn:xmpp:agent-task:0')).toBeUndefined();
     } else {
       expect(result.getChild('task-result-request', 'urn:xmpp:agent-task:0')).toBeDefined();
@@ -61,5 +61,19 @@ describe('ProtoXEP stanza error mapping', () => {
     const result = protocolErrorIq(malformed, new ProtocolError('bad-request', 'Malformed task invocation'));
     expect(result.getChild('invoke', 'urn:xmpp:agent-task:0')).toBeUndefined();
     expect(result.toString()).not.toContain('secret-attacker-payload');
+  });
+
+  it('does not reflect payloads that exceeded a resource limit', () => {
+    const oversized = xml(
+      'iq',
+      { type: 'set', id: 'iq-oversized', from: 'caller@test/device', to: 'agent@test' },
+      xml('invoke', { xmlns: 'urn:xmpp:agent-task:0' }, 'oversized-attacker-payload'),
+    );
+    const result = protocolErrorIq(
+      oversized,
+      new ProtocolError('resource-constraint', 'JSON payload exceeds a configured resource limit'),
+    );
+    expect(result.getChild('invoke', 'urn:xmpp:agent-task:0')).toBeUndefined();
+    expect(result.toString()).not.toContain('oversized-attacker-payload');
   });
 });

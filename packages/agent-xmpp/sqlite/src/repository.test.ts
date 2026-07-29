@@ -93,6 +93,14 @@ describe('SqliteGatewayRepository input transitions', () => {
       expectedRevision: 1,
       acceptedRevision: 2,
     });
+
+    database
+      .prepare("UPDATE xmpp_agent_tasks SET retain_until = '2026-07-29T10:00:00.0000001Z' WHERE task_id = 'task-1'")
+      .run();
+    expect(repository.sweep('2026-07-29T10:00:00.0000000Z').retainedTasks).toBe(0);
+    expect(repository.getTask('task-1')).not.toBeNull();
+    expect(repository.sweep('2026-07-29T10:00:00.001Z').retainedTasks).toBe(1);
+    expect(repository.getTask('task-1')).toBeNull();
   });
 
   it('persists virtual-agent presence subscriptions across repository instances', () => {
