@@ -7,6 +7,8 @@ import {
   type JsonSchema,
   type RegisteredTool,
   assertUnicodeScalarString,
+  isApiVersion,
+  isToolName,
   parseStrictJson,
   XMPP_TOOL_EXTENSION_KEY,
 } from '@agent-xmpp/protocol';
@@ -112,9 +114,11 @@ export function validateManifest(value: unknown): AgentApiManifest {
   if (!manifest.agent.jid.includes('@') || manifest.agent.jid.includes('/')) {
     throw new Error('agent.jid must be a bare JID');
   }
+  if (!isApiVersion(manifest.agent.version)) throw new Error('agent.version must be a valid API version');
   const names = new Set<string>();
   for (const tool of manifest.tools) {
     assertUnicodeScalarString(tool.name);
+    if (!isToolName(tool.name)) throw new Error('invalid XML tool name');
     if (names.has(tool.name)) throw new Error(`duplicate tool: ${tool.name}`);
     names.add(tool.name);
     preflightSchema(tool.inputSchema, `tool ${tool.name} inputSchema`);

@@ -190,6 +190,36 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(store.dueDispatches()).toHaveLength(1);
   });
 
+  it('rejects malformed invocation structure before admission without reflecting its payload', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const handle = iqHandler(store);
+    const malformed = xml(
+      'iq',
+      { type: 'set', id: 'invoke-malformed', from: 'caller@agents.test/device', to: manifest.agent.jid },
+      xml(
+        'invoke',
+        {
+          xmlns: 'urn:xmpp:agent-task:0',
+          'request-id': 'request-abcdefghijklmnop',
+          tool: 'forecast/current',
+          'api-version': manifest.agent.version,
+        },
+        xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+        xml('arguments', { xmlns: 'urn:wrong', 'media-type': JSON_MEDIA_TYPE }, '{"secret":"do-not-reflect"}'),
+      ),
+    );
+
+    const response = await handle(malformed);
+
+    expect(response?.attrs.type).toBe('error');
+    expect(response?.getChild('error')?.getChild('bad-request', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+    expect(response?.getChild('invoke', 'urn:xmpp:agent-task:0')).toBeUndefined();
+    expect(response?.toString()).not.toContain('do-not-reflect');
+    expect(store.dueDispatches()).toHaveLength(0);
+  });
+
   it('keeps federated visibility and invocation grants independent in both directions', async () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');

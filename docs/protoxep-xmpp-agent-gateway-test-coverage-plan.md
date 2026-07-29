@@ -10,9 +10,13 @@ Sources:
   `src/modules/xmpp-agent-gateway/`, `src/channels/`, and the relevant
   `container/agent-runner/` files.
 
-This is a group-level assessment. Existing tests do not carry ProtoXEP test IDs,
-so claiming an exact percentage of the 362 checks would be misleading. The
-first planning task below adds durable traceability as new coverage is written.
+This is a group-level assessment. Existing tests do not all carry ProtoXEP test
+IDs, so an exact percentage of the 362 individual checks would still be
+misleading. Progress is therefore reported against the 12 prioritized work
+packages in this document; a package counts only after its acceptance criteria
+are complete. As of the eighth implementation slice, 4 of 12 packages are
+complete (**33.3% plan coverage**) and 4 of 5 P0 packages are complete
+(**80.0% P0 coverage**). P0.4 is in progress and is not counted as complete.
 
 ## Verified baseline
 
@@ -666,6 +670,55 @@ the footer reports all six checks printed by the scenario.
 The next slice is **P0.4 negative wire, identifier, and payload validation**,
 starting with identifier boundaries and missing, duplicated, or
 wrong-namespace task IQ children.
+
+## Eighth implementation slice
+
+Completed on 2026-07-29: the first **P0.4** negative wire and identifier slice
+is implemented.
+
+Coverage added:
+
+- request identifier boundaries at 21, 22, 128, and 129 characters plus a
+  forbidden-character case;
+- API-version boundaries at 0, 1, 64, and 65 characters plus whitespace,
+  slash, colon, and node-separator cases;
+- exact Unicode tool-name preservation without normalization, XML-illegal
+  character rejection, and padded, malformed, noncanonical, empty, and
+  invalid-UTF-8 tool-node rejection;
+- missing, reordered, duplicated, wrong-namespace, extra, and extra-attribute
+  invocation children, plus the fixed JSON media type; and
+- wire-level `bad-request` behavior that creates no task or dispatch and does
+  not reflect the malformed JSON payload.
+
+Implementation fixes:
+
+- shared identifier validators now keep task IQ parsing, discovery-node
+  encoding/decoding, manifest validation, and recovery identifiers aligned;
+- task invocation parsing now enforces the normative XSD child order,
+  cardinality, namespaces, attributes, identifier lengths, API-version
+  grammar, tool-name XML legality, and fixed media type before admission;
+- registration rejects invalid API versions and XML-illegal tool names before
+  canonical digest calculation;
+- malformed wire input is converted to bounded semantic `bad-request` text;
+- `bad-request` and `internal-server-error` IQs omit the optional echoed request
+  payload, preventing attacker-controlled JSON reflection; and
+- unexpected host exceptions now map to generic `internal-server-error`
+  instead of exposing their original message as a client `bad-request`.
+
+RFC 6120 permits, but does not require, an IQ error to include the original
+request child. The non-reflecting malformed-request behavior is therefore
+standards-compatible and matches `ID-018`.
+
+Progress after this slice:
+
+- overall prioritized plan: **4/12 complete = 33.3%**;
+- P0 correctness/security packages: **4/5 complete = 80.0%**;
+- P0.4 invalid-input matrix groups: **4/10 complete = 40.0%** (identifier,
+  API-version, tool-node/name, and invocation XML-shape groups).
+
+The next P0.4 slice covers endpoint JID preparation, JSON character-node and
+CDATA boundaries, lifecycle-event payload combinations, XEP-0082 wire
+timestamps, and unsafe XML entity input.
 
 ## Definition of done
 

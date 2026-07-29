@@ -56,6 +56,31 @@ describe('ProtoXEP JSON contract', () => {
     ).not.toThrow();
   });
 
+  it.each([
+    ['one-character API version', 'v', true],
+    ['64-character API version', 'v'.repeat(64), true],
+    ['empty API version', '', false],
+    ['65-character API version', 'v'.repeat(65), false],
+    ['forbidden API-version character', 'v/1', false],
+  ])('validates %s before registration digesting', (_label, version, valid) => {
+    const encoded = JSON.stringify({
+      manifestSpecVersion: '0',
+      agent: { jid: 'a@test', name: 'a', version },
+      tools: [],
+    });
+    if (valid) expect(() => parseManifestJson(encoded)).not.toThrow();
+    else expect(() => parseManifestJson(encoded)).toThrow();
+  });
+
+  it('rejects XML-illegal tool names before registration digesting', () => {
+    const encoded = JSON.stringify({
+      manifestSpecVersion: '0',
+      agent: { jid: 'a@test', name: 'a', version: 'v1' },
+      tools: [{ name: 'bad\u0000name', inputSchema: { type: 'object' } }],
+    });
+    expect(() => parseManifestJson(encoded)).toThrow('invalid XML tool name');
+  });
+
   it('evaluates 2020-12 unevaluated properties and local dynamic references', () => {
     const schema = {
       $schema: 'https://json-schema.org/draft/2020-12/schema',

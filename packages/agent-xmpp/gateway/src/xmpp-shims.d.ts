@@ -5,8 +5,10 @@ declare module '@xmpp/xml' {
     children: Array<Element | string>;
 
     getChild(name: string, xmlns?: string): Element | undefined;
+    getChildElements(): Element[];
     getChildren(name: string, xmlns?: string): Element[];
     getChildText(name: string, xmlns?: string): string | null;
+    getNS(): string;
     getText(): string;
     append(child: Element | string): this;
     toString(): string;
@@ -40,9 +42,5 @@ declare module '@xmpp/component' {
     stop(): Promise<void>;
   }
 
-  export function component(options: {
-    service: string;
-    domain: string;
-    password: string;
-  }): ComponentClient;
+  export function component(options: { service: string; domain: string; password: string }): ComponentClient;
 }

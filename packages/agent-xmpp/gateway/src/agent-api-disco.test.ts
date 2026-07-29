@@ -66,6 +66,46 @@ describe('ProtoXEP discovery codecs', () => {
     expect(toolFromNode(`${node}=`)).toBeNull();
   });
 
+  it.each([
+    ['one-character version', 'v', true],
+    ['64-character version', 'v'.repeat(64), true],
+    ['empty version', '', false],
+    ['65-character version', 'v'.repeat(65), false],
+    ['whitespace version', 'v 1', false],
+    ['reserved separator in version', 'v#1', false],
+  ])('validates the %s in collection and tool nodes', (_label, version, valid) => {
+    if (valid) {
+      expect(toolsNode(version)).toBe(`urn:xmpp:agent-tools:0#${version}`);
+      expect(toolFromNode(toolNode(version, '工具'))).toEqual({ version, name: '工具' });
+    } else {
+      expect(() => toolsNode(version)).toThrow('invalid API version');
+      expect(() => toolNode(version, 'read')).toThrow('invalid API version');
+      const encoded = Buffer.from('read').toString('base64url');
+      expect(toolFromNode(`urn:xmpp:agent-tool:0#${version}#${encoded}`)).toBeNull();
+    }
+  });
+
+  it.each([
+    ['padded base64url', 'cmVhZA='],
+    ['malformed base64url', 'cmVhZA!'],
+    ['noncanonical base64url', 'AB'],
+    ['invalid UTF-8', '_w'],
+    ['empty decoding', ''],
+    ['XML-illegal decoded name', Buffer.from('bad\u0000name').toString('base64url')],
+  ])('rejects %s tool nodes', (_label, encoded) => {
+    expect(toolFromNode(`urn:xmpp:agent-tool:0#v1#${encoded}`)).toBeNull();
+  });
+
+  it('compares tool names by exact Unicode code points', () => {
+    const composed = 'é';
+    const decomposed = 'e\u0301';
+    const composedNode = toolNode('v1', composed);
+    const decomposedNode = toolNode('v1', decomposed);
+    expect(composedNode).not.toBe(decomposedNode);
+    expect(toolFromNode(composedNode)?.name).toBe(composed);
+    expect(toolFromNode(decomposedNode)?.name).toBe(decomposed);
+  });
+
   it('advertises endpoint/task features and preserves every MCP annotation including open_world=false', () => {
     const endpoint = buildAgentInfo(request(DISCO_INFO_NS), registered).getChild('query', DISCO_INFO_NS)!;
     const features = endpoint.getChildren('feature').map((feature) => feature.attrs.var);

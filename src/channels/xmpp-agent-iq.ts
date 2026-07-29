@@ -94,7 +94,9 @@ async function routeIq(
 
   if (isPingRequest(stanza) && (to === options.componentJid || store.getAgent(to))) return buildPingResponse(stanza);
 
-  const registration = parseManifestRegistration(stanza, namespaces);
+  const registration = parseWire('Malformed manifest registration', () =>
+    parseManifestRegistration(stanza, namespaces),
+  );
   if (registration) {
     const self = options.policy.maySelfRegister(principal, registration.agent.jid);
     if (!self && !options.policy.mayAdmin(principal)) throw new ProtocolError('forbidden', 'Registration denied');
@@ -182,7 +184,10 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
 
   const schemaRequest = stanza.getChild('schema-request', namespaces.api);
   if (schemaRequest) {
-    if (parseHash(schemaRequest, 'manifest-hash').value !== agent.manifestHash)
+    if (
+      parseWire('Malformed schema request', () => parseHash(schemaRequest, 'manifest-hash')).value !==
+      agent.manifestHash
+    )
       throw new ProtocolError('conflict', 'Manifest hash conflict');
     const tool = agent.tools.find((candidate) => candidate.name === schemaRequest.attrs.tool);
     const direction = String(schemaRequest.attrs.direction);
@@ -195,7 +200,7 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
 
 async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
   const { stanza, to, principal, service, namespaces } = context;
-  const invocation = parseTaskInvocation(stanza, namespaces);
+  const invocation = parseWire('Malformed task invocation', () => parseTaskInvocation(stanza, namespaces));
   if (invocation) {
     const task = await service.acceptInvocation(invocation, principal);
     return buildAcceptedResult(
@@ -252,7 +257,7 @@ async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
       String(provide.attrs['task-id'] ?? ''),
       String(provide.attrs['request-id'] ?? ''),
       Number(provide.attrs['expected-revision']),
-      parseStrictJson(input.getText()),
+      parseWire('Malformed task input', () => parseStrictJson(input.getText())),
       principal,
       to,
     );
@@ -282,7 +287,7 @@ async function handleAdmin(
     const agent = store.activateManifest(
       String(activate.attrs.jid ?? ''),
       String(activate.attrs.version ?? ''),
-      parseHash(activate).value,
+      parseWire('Malformed activation request', () => parseHash(activate)).value,
     );
     return simpleResult(stanza, String(stanza.attrs.to), 'active', namespaces.api, {
       jid: agent.manifest.agent.jid,
@@ -362,6 +367,14 @@ function mapError(error: unknown): ProtocolError {
         return new ProtocolError('bad-request', error.message);
     }
   }
-  const message = error instanceof Error ? error.message : String(error);
-  return new ProtocolError('bad-request', message);
+  return new ProtocolError('internal-server-error', 'Request processing failed');
+}
+
+function parseWire<T>(message: string, parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    if (error instanceof ProtocolError) throw error;
+    throw new ProtocolError('bad-request', message);
+  }
 }

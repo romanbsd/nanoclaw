@@ -18,6 +18,36 @@ import {
 import type { AgentTaskRecord } from '@agent-xmpp/protocol';
 import { xml } from '@xmpp/xml';
 
+const TASK_NS = 'urn:xmpp:agent-task:0';
+const HASH_VALUE = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+
+function invocation(
+  attributes: Record<string, string> = {},
+  children?: ReturnType<typeof xml>[],
+  extraPayloads: ReturnType<typeof xml>[] = [],
+) {
+  const invokeChildren = children ?? [
+    xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+    xml('arguments', { 'media-type': 'application/json' }, '{"ok":true}'),
+  ];
+  return xml(
+    'iq',
+    { type: 'set', from: 'caller@agents.test/device', to: 'target@agents.test' },
+    xml(
+      'invoke',
+      {
+        xmlns: TASK_NS,
+        'request-id': 'r'.repeat(22),
+        tool: 'review',
+        'api-version': 'v1',
+        ...attributes,
+      },
+      ...invokeChildren,
+    ),
+    ...extraPayloads,
+  );
+}
+
 const task: AgentTaskRecord = {
   taskId: 'task-abcdefghijklmnopqrstuv',
   requestId: 'req-abcdefghijklmnopqrstuv',
@@ -52,6 +82,113 @@ describe('agent task stanza codec', () => {
       arguments: { branch: 'main' },
       deadline: '2026-07-13T00:10:00.000Z',
     });
+  });
+
+  it.each([
+    ['minimum request ID', 'r'.repeat(22), true],
+    ['maximum request ID', 'r'.repeat(128), true],
+    ['21-character request ID', 'r'.repeat(21), false],
+    ['129-character request ID', 'r'.repeat(129), false],
+    ['request ID with a forbidden character', `${'r'.repeat(21)}/`, false],
+  ])('validates the %s boundary', (_label, requestId, valid) => {
+    const parse = () => parseTaskInvocation(invocation({ 'request-id': requestId }));
+    if (valid) expect(parse()).toMatchObject({ requestId });
+    else expect(parse).toThrow();
+  });
+
+  it.each([
+    ['one-character API version', 'v', true],
+    ['64-character API version', 'v'.repeat(64), true],
+    ['empty API version', '', false],
+    ['65-character API version', 'v'.repeat(65), false],
+    ['space in API version', 'v 1', false],
+    ['slash in API version', 'v/1', false],
+    ['colon in API version', 'v:1', false],
+  ])('validates %s', (_label, apiVersion, valid) => {
+    const parse = () => parseTaskInvocation(invocation({ 'api-version': apiVersion }));
+    if (valid) expect(parse()).toMatchObject({ apiVersion });
+    else expect(parse).toThrow();
+  });
+
+  it('accepts Unicode tool names but rejects empty or XML-illegal names', () => {
+    expect(parseTaskInvocation(invocation({ tool: '工具/é' }))).toMatchObject({ tool: '工具/é' });
+    expect(() => parseTaskInvocation(invocation({ tool: '' }))).toThrow();
+    expect(() => parseTaskInvocation(invocation({ tool: `bad\u0000name` }))).toThrow();
+  });
+
+  it.each([
+    ['missing manifest hash', [xml('arguments', { 'media-type': 'application/json' }, '{}')], []],
+    [
+      'missing arguments',
+      [xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE))],
+      [],
+    ],
+    [
+      'reordered children',
+      [
+        xml('arguments', { 'media-type': 'application/json' }, '{}'),
+        xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+      ],
+      [],
+    ],
+    [
+      'duplicated manifest hash',
+      [
+        xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+        xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+        xml('arguments', { 'media-type': 'application/json' }, '{}'),
+      ],
+      [],
+    ],
+    [
+      'duplicated arguments',
+      [
+        xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+        xml('arguments', { 'media-type': 'application/json' }, '{}'),
+        xml('arguments', { 'media-type': 'application/json' }, '{}'),
+      ],
+      [],
+    ],
+    [
+      'wrong-namespace arguments',
+      [
+        xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+        xml('arguments', { xmlns: 'urn:wrong', 'media-type': 'application/json' }, '{}'),
+      ],
+      [],
+    ],
+    [
+      'duplicated inner hash',
+      [
+        xml(
+          'manifest-hash',
+          {},
+          xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE),
+          xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE),
+        ),
+        xml('arguments', { 'media-type': 'application/json' }, '{}'),
+      ],
+      [],
+    ],
+    [
+      'nested element in JSON arguments',
+      [
+        xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+        xml('arguments', { 'media-type': 'application/json' }, xml('json', {}, '{}')),
+      ],
+      [],
+    ],
+    ['extra IQ payload', undefined, [xml('extra', { xmlns: TASK_NS })]],
+  ])('rejects invocation with %s', (_label, children, extraPayloads) => {
+    expect(() => parseTaskInvocation(invocation({}, children, extraPayloads))).toThrow();
+  });
+
+  it('rejects duplicate invoke payloads, unsupported attributes, and a non-fixed media type', () => {
+    expect(() => parseTaskInvocation(invocation({}, undefined, [invocation().getChild('invoke', TASK_NS)!]))).toThrow();
+    expect(() => parseTaskInvocation(invocation({ unexpected: 'value' }))).toThrow();
+    const wrongMedia = invocation();
+    wrongMedia.getChild('invoke', TASK_NS)!.getChild('arguments')!.attrs['media-type'] = 'text/json';
+    expect(() => parseTaskInvocation(wrongMedia)).toThrow();
   });
 
   it('does NOT request a delivery receipt (side-effecting; no blind resend)', () => {

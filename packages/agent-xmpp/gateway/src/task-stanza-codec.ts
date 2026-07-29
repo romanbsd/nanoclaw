@@ -2,6 +2,9 @@ import {
   DEFAULT_PROTOCOL_NAMESPACES,
   JSON_MEDIA_TYPE,
   bareJid,
+  isApiVersion,
+  isOpaqueIdentifier,
+  isToolName,
   parseStrictJson,
   taskEventTypes,
   taskStates,
@@ -76,13 +79,44 @@ export function parseTaskInvocation(
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): ParsedTaskInvocation | null {
   if (stanza.name !== 'iq' || stanza.attrs.type !== 'set') return null;
+  const payloads = stanza.getChildElements();
   const invoke = stanza.getChild('invoke', namespaces.task);
   if (!invoke) return null;
-  const argumentsElement = invoke.getChild('arguments');
+  if (payloads.length !== 1 || payloads[0] !== invoke) {
+    throw new Error('invoke must be the only IQ payload');
+  }
+  assertOnlyAttributes(invoke, ['xmlns', 'request-id', 'tool', 'api-version']);
+  const children = invoke.getChildElements();
+  const expectedNames =
+    children.length === 3 ? ['manifest-hash', 'arguments', 'deadline'] : ['manifest-hash', 'arguments'];
+  if (
+    children.length < 2 ||
+    children.length > 3 ||
+    children.some((child, index) => child.name !== expectedNames[index] || child.getNS() !== namespaces.task)
+  ) {
+    throw new Error('invoke children must be manifest-hash, arguments, then optional deadline');
+  }
+  const [manifestHashElement, argumentsElement, deadlineElement] = children;
+  assertOnlyAttributes(manifestHashElement!, ['xmlns']);
+  assertOnlyAttributes(argumentsElement!, ['xmlns', 'media-type']);
+  if (deadlineElement) assertOnlyAttributes(deadlineElement, ['xmlns']);
+  const hashChildren = manifestHashElement!.getChildElements();
+  if (hashChildren.length !== 1 || hashChildren[0]!.name !== 'hash' || hashChildren[0]!.getNS() !== namespaces.hashes) {
+    throw new Error('manifest-hash must contain exactly one XEP-0300 hash');
+  }
+  assertOnlyAttributes(hashChildren[0]!, ['xmlns', 'algo']);
+  if (argumentsElement!.getChildElements().length > 0 || (deadlineElement?.getChildElements().length ?? 0) > 0) {
+    throw new Error('arguments and deadline must contain character data only');
+  }
   const requestId = String(invoke.attrs['request-id'] ?? '');
   const tool = String(invoke.attrs.tool ?? '');
   const apiVersion = String(invoke.attrs['api-version'] ?? '');
-  if (!requestId || !tool || !apiVersion || argumentsElement?.attrs['media-type'] !== JSON_MEDIA_TYPE) {
+  if (
+    !isOpaqueIdentifier(requestId) ||
+    !isToolName(tool) ||
+    !isApiVersion(apiVersion) ||
+    argumentsElement!.attrs['media-type'] !== JSON_MEDIA_TYPE
+  ) {
     throw new Error('invoke is missing required attributes or JSON arguments');
   }
   return {
@@ -93,8 +127,8 @@ export function parseTaskInvocation(
     callerJid: bareJid(String(stanza.attrs.from ?? '')),
     notificationJid: String(stanza.attrs.from ?? ''),
     toJid: bareJid(String(stanza.attrs.to ?? '')),
-    arguments: parseStrictJson(argumentsElement.getText()),
-    deadline: invoke.getChildText('deadline') ?? undefined,
+    arguments: parseStrictJson(argumentsElement!.getText()),
+    deadline: deadlineElement?.getText(),
   };
 }
 
@@ -449,5 +483,12 @@ export function buildTaskEvent(
 }
 
 export function isOpaqueId(value: string): boolean {
-  return /^[A-Za-z0-9._~-]{22,128}$/.test(value);
+  return isOpaqueIdentifier(value);
+}
+
+function assertOnlyAttributes(element: Element, allowed: readonly string[]): void {
+  const allowedNames = new Set(allowed);
+  if (Object.keys(element.attrs).some((name) => !allowedNames.has(name))) {
+    throw new Error(`${element.name} has unsupported attributes`);
+  }
 }

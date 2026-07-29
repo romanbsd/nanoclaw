@@ -7,6 +7,8 @@ import {
   DEFAULT_PROTOCOL_NAMESPACES,
   JSON_MEDIA_TYPE,
   JSON_SCHEMA_MEDIA_TYPE,
+  isApiVersion,
+  isToolName,
   type AgentApiManifest,
   type AgentXmppNamespaces,
   type RegisteredAgent,
@@ -292,6 +294,7 @@ export function buildManifestResult(
 }
 
 export function toolsNode(version: string, namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES): string {
+  if (!isApiVersion(version)) throw new Error('invalid API version');
   return `${namespaces.tools}#${version}`;
 }
 
@@ -300,6 +303,8 @@ export function toolNode(
   name: string,
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): string {
+  if (!isApiVersion(version)) throw new Error('invalid API version');
+  if (!isToolName(name)) throw new Error('invalid tool name');
   return `${namespaces.tool}#${version}#${Buffer.from(name, 'utf8').toString('base64url')}`;
 }
 
@@ -313,12 +318,12 @@ export function toolFromNode(
   if (separator < 0) return null;
   const version = node.slice(prefix.length, separator);
   const encoded = node.slice(separator + 1);
-  if (!version || !encoded || encoded.includes('=') || !/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+  if (!isApiVersion(version) || !encoded || encoded.includes('=') || !/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
   try {
     const bytes = Buffer.from(encoded, 'base64url');
     if (bytes.toString('base64url') !== encoded) return null;
     const name = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (!name) return null;
+    if (!isToolName(name)) return null;
     return { version, name };
   } catch {
     return null;

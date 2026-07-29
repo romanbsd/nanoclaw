@@ -31,7 +31,11 @@ describe('ProtoXEP stanza error mapping', () => {
     });
     expect(result.getChild('error')?.attrs.type).toBe(type);
     expect(result.getChild('error')?.getChild(condition, ERROR_NS)).toBeDefined();
-    expect(result.getChild('task-result-request', 'urn:xmpp:agent-task:0')).toBeDefined();
+    if (condition === 'bad-request' || condition === 'internal-server-error') {
+      expect(result.getChild('task-result-request', 'urn:xmpp:agent-task:0')).toBeUndefined();
+    } else {
+      expect(result.getChild('task-result-request', 'urn:xmpp:agent-task:0')).toBeDefined();
+    }
   });
 
   it('makes hidden and unknown objects textually indistinguishable', () => {
@@ -45,5 +49,17 @@ describe('ProtoXEP stanza error mapping', () => {
     const result = protocolErrorIq(request, new Error('database password leaked'));
     expect(result.toString()).toContain('Request processing failed');
     expect(result.toString()).not.toContain('password');
+    expect(result.getChild('task-result-request', 'urn:xmpp:agent-task:0')).toBeUndefined();
+  });
+
+  it('does not reflect malformed attacker-controlled payloads', () => {
+    const malformed = xml(
+      'iq',
+      { type: 'set', id: 'iq-malformed', from: 'caller@test/device', to: 'agent@test' },
+      xml('invoke', { xmlns: 'urn:xmpp:agent-task:0' }, 'secret-attacker-payload'),
+    );
+    const result = protocolErrorIq(malformed, new ProtocolError('bad-request', 'Malformed task invocation'));
+    expect(result.getChild('invoke', 'urn:xmpp:agent-task:0')).toBeUndefined();
+    expect(result.toString()).not.toContain('secret-attacker-payload');
   });
 });

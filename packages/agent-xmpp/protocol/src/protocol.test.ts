@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InboundMessage } from './agent-message.js';
 import { DEFAULT_PROTOCOL_NAMESPACES, JSON_MEDIA_TYPE, JSON_SCHEMA_MEDIA_TYPE } from './namespaces.js';
+import { isApiVersion, isOpaqueIdentifier, isToolName, isXml10Text } from './identifiers.js';
 import { bareJid } from './jid.js';
 import { parseStrictJson } from './strict-json.js';
 
@@ -27,6 +28,26 @@ describe('ProtoXEP protocol contract', () => {
     expect(() => parseStrictJson('"\\ud800"')).toThrow('surrogate');
     expect(() => parseStrictJson('9007199254740993')).toThrow('lossless');
     expect(() => parseStrictJson('{} trailing')).toThrow('trailing');
+  });
+
+  it('shares the normative identifier and XML-character boundaries', () => {
+    expect(isApiVersion('v')).toBe(true);
+    expect(isApiVersion('v'.repeat(64))).toBe(true);
+    expect(isApiVersion('')).toBe(false);
+    expect(isApiVersion('v'.repeat(65))).toBe(false);
+    expect(isApiVersion('v/1')).toBe(false);
+
+    expect(isOpaqueIdentifier('i'.repeat(22))).toBe(true);
+    expect(isOpaqueIdentifier('i'.repeat(128))).toBe(true);
+    expect(isOpaqueIdentifier('i'.repeat(21))).toBe(false);
+    expect(isOpaqueIdentifier('i'.repeat(129))).toBe(false);
+    expect(isOpaqueIdentifier(`${'i'.repeat(21)}:`)).toBe(false);
+
+    expect(isToolName('工具/e\u0301')).toBe(true);
+    expect(isToolName('')).toBe(false);
+    expect(isXml10Text('tab\tline\n')).toBe(true);
+    expect(isXml10Text('\u0000')).toBe(false);
+    expect(isXml10Text('\ufffe')).toBe(false);
   });
 });
 

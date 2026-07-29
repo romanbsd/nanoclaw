@@ -26,6 +26,8 @@ export class ProtocolError extends Error {
 export function protocolErrorIq(request: Element, error: unknown): Element {
   const protocolError =
     error instanceof ProtocolError ? error : new ProtocolError('internal-server-error', 'Request processing failed');
+  const echoRequestPayload =
+    protocolError.condition !== 'bad-request' && protocolError.condition !== 'internal-server-error';
   return xml(
     'iq',
     {
@@ -34,7 +36,7 @@ export function protocolErrorIq(request: Element, error: unknown): Element {
       from: request.attrs.to,
       to: request.attrs.from,
     },
-    ...request.children,
+    ...(echoRequestPayload ? request.children : []),
     xml(
       'error',
       { type: protocolError.type },
