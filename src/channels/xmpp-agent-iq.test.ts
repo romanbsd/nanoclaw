@@ -8,7 +8,7 @@ import {
   type GatewayPrincipal,
 } from '@agent-xmpp/core';
 import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
-import { buildHash, xml } from '@agent-xmpp/gateway';
+import { buildHash, xml, type Element } from '@agent-xmpp/gateway';
 
 import { closeDb, initTestDb, runMigrations } from '../db/index.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
@@ -132,6 +132,202 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     const activated = await handle(activation);
     expect(activated?.getChild('active', 'urn:xmpp:agent-api:0')).toBeDefined();
     expect(store.getAgent(manifest.agent.jid)?.active).toBe(true);
+  });
+
+  it('implements the complete administrative provisioning IQ lifecycle with schema-valid status', async () => {
+    const store = new XmppAgentGatewayStore();
+    const handle = iqHandler(store);
+    const manifestV2: AgentApiManifest = {
+      ...manifest,
+      agent: { ...manifest.agent, version: '2.0.0' },
+    };
+    const register = (value: AgentApiManifest, id: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'set', id, from: 'owner@agents.test/console', to: componentJid },
+          xml(
+            'register',
+            { xmlns: AGENT_API_NS },
+            xml('manifest', { 'media-type': JSON_MEDIA_TYPE }, JSON.stringify(value)),
+          ),
+        ),
+      );
+
+    const registeredV1 = await register(manifest, 'admin-register-v1');
+    const registeredV2 = await register(manifestV2, 'admin-register-v2');
+    const hashV1 = registeredV1?.getChild('registered', AGENT_API_NS)?.getChildText('hash');
+    const hashV2 = registeredV2?.getChild('registered', AGENT_API_NS)?.getChildText('hash');
+    expect(hashV1).toBe(store.getAgent(manifest.agent.jid, '1.0.0', true)?.manifestHash);
+    expect(hashV2).toBe(store.getAgent(manifest.agent.jid, '2.0.0', true)?.manifestHash);
+
+    const hashConflict = await handle(
+      xml(
+        'iq',
+        { type: 'set', id: 'admin-activate-conflict', from: 'owner@agents.test/console', to: componentJid },
+        xml(
+          'activate',
+          { xmlns: AGENT_API_NS, jid: manifest.agent.jid, version: manifestV2.agent.version },
+          buildHash('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='),
+        ),
+      ),
+    );
+    expect(hashConflict?.getChild('error')?.getChild('conflict', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+    expect(store.getAgent(manifest.agent.jid)).toBeNull();
+
+    const activated = await handle(
+      xml(
+        'iq',
+        { type: 'set', id: 'admin-activate', from: 'owner@agents.test/console', to: componentJid },
+        xml(
+          'activate',
+          { xmlns: AGENT_API_NS, jid: manifest.agent.jid, version: manifestV2.agent.version },
+          buildHash(hashV2!),
+        ),
+      ),
+    );
+    expect(activated?.getChild('active', AGENT_API_NS)?.attrs).toMatchObject({
+      jid: manifest.agent.jid,
+      version: manifestV2.agent.version,
+    });
+
+    const status = await handle(
+      xml(
+        'iq',
+        { type: 'get', id: 'admin-status', from: 'owner@agents.test/console', to: componentJid },
+        xml('registration-status', { xmlns: AGENT_API_NS, jid: manifest.agent.jid }),
+      ),
+    );
+    const registration = status?.getChild('registration', AGENT_API_NS);
+    expect(registration?.attrs).toEqual({ xmlns: AGENT_API_NS, jid: manifest.agent.jid });
+    const versions = registration?.getChildren('version') ?? [];
+    expect(versions.map((version: Element) => version.attrs)).toEqual([
+      { id: '1.0.0', active: 'false', removable: 'true' },
+      { id: '2.0.0', active: 'true', removable: 'false' },
+    ]);
+    expect(versions.map((version: Element) => version.getChildText('hash'))).toEqual([hashV1, hashV2]);
+
+    const deactivated = await handle(
+      xml(
+        'iq',
+        { type: 'set', id: 'admin-deactivate', from: 'owner@agents.test/console', to: componentJid },
+        xml('deactivate', { xmlns: AGENT_API_NS, jid: manifest.agent.jid }),
+      ),
+    );
+    expect(deactivated?.getChild('deactivated', AGENT_API_NS)?.attrs.jid).toBe(manifest.agent.jid);
+    expect(store.getAgent(manifest.agent.jid)).toBeNull();
+    expect(store.getAgent(manifest.agent.jid, manifestV2.agent.version, true)).not.toBeNull();
+
+    const removedVersion = await handle(
+      xml(
+        'iq',
+        { type: 'set', id: 'admin-remove-version', from: 'owner@agents.test/console', to: componentJid },
+        xml('remove-version', {
+          xmlns: AGENT_API_NS,
+          jid: manifest.agent.jid,
+          version: manifest.agent.version,
+        }),
+      ),
+    );
+    expect(removedVersion?.getChild('removed', AGENT_API_NS)?.attrs).toMatchObject({
+      jid: manifest.agent.jid,
+      version: manifest.agent.version,
+    });
+
+    const removedEndpoint = await handle(
+      xml(
+        'iq',
+        { type: 'set', id: 'admin-remove-endpoint', from: 'owner@agents.test/console', to: componentJid },
+        xml('remove-endpoint', { xmlns: AGENT_API_NS, jid: manifest.agent.jid }),
+      ),
+    );
+    expect(removedEndpoint?.getChild('removed', AGENT_API_NS)?.attrs).toMatchObject({ jid: manifest.agent.jid });
+    expect(store.getAgent(manifest.agent.jid, manifestV2.agent.version, true)).toBeNull();
+  });
+
+  it('denies every administrative operation to non-administrators without changing registration state', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    const handle = iqHandler(store);
+    const operations = [
+      xml(
+        'register',
+        { xmlns: AGENT_API_NS },
+        xml(
+          'manifest',
+          { 'media-type': JSON_MEDIA_TYPE },
+          JSON.stringify({ ...manifest, agent: { ...manifest.agent, version: '2.0.0' } }),
+        ),
+      ),
+      xml(
+        'activate',
+        { xmlns: AGENT_API_NS, jid: manifest.agent.jid, version: manifest.agent.version },
+        buildHash(registered.manifestHash),
+      ),
+      xml('deactivate', { xmlns: AGENT_API_NS, jid: manifest.agent.jid }),
+      xml('registration-status', { xmlns: AGENT_API_NS, jid: manifest.agent.jid }),
+      xml('remove-version', { xmlns: AGENT_API_NS, jid: manifest.agent.jid, version: manifest.agent.version }),
+      xml('remove-endpoint', { xmlns: AGENT_API_NS, jid: manifest.agent.jid }),
+    ];
+
+    for (const [index, operation] of operations.entries()) {
+      const response = await handle(
+        xml(
+          'iq',
+          {
+            type: operation.name === 'registration-status' ? 'get' : 'set',
+            id: `admin-denied-${index}`,
+            from: 'intruder@agents.test/device',
+            to: componentJid,
+          },
+          operation,
+        ),
+      );
+      expect(response?.getChild('error')?.getChild('forbidden', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+    }
+
+    expect(store.registrationStatus(manifest.agent.jid)).toMatchObject({
+      activeVersion: undefined,
+      versions: [{ version: manifest.agent.version, manifestHash: registered.manifestHash, removed: false }],
+    });
+  });
+
+  it('accepts registration only at the gateway and never grants registration authority through federation', async () => {
+    const store = new XmppAgentGatewayStore();
+    const federatedPolicy: GatewayAuthorization = {
+      ...policy,
+      principal(jid) {
+        return { ...local(jid), locality: 'federated' };
+      },
+    };
+    const service = new XmppAgentGatewayService({ repository: store, runtime, authorization: federatedPolicy });
+    const handle = createXmppAgentIqHandler({
+      componentJid,
+      policy: federatedPolicy,
+      store,
+      service,
+    });
+    const registration = (to: string, id: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'set', id, from: `${manifest.agent.jid}/worker`, to },
+          xml(
+            'register',
+            { xmlns: AGENT_API_NS },
+            xml('manifest', { 'media-type': JSON_MEDIA_TYPE }, JSON.stringify(manifest)),
+          ),
+        ),
+      );
+
+    const federated = await registration(componentJid, 'federated-register');
+    expect(federated?.getChild('error')?.getChild('forbidden', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+
+    const wrongTarget = await registration(manifest.agent.jid, 'misaddressed-register');
+    expect(
+      wrongTarget?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas'),
+    ).toBeDefined();
+    expect(store.registrationStatus(manifest.agent.jid)).toBeNull();
   });
 
   it('returns a bounded resource-constraint error without reflecting an oversized JSON payload', async () => {

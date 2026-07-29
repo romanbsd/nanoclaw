@@ -102,6 +102,7 @@ async function routeIq(
     parseManifestRegistration(stanza, namespaces),
   );
   if (registration) {
+    if (to !== options.componentJid) throw hiddenObjectError();
     const self = options.policy.maySelfRegister(principal, registration.agent.jid);
     if (!self && !options.policy.mayAdmin(principal)) throw new ProtocolError('forbidden', 'Registration denied');
     const registered = store.registerManifest(registration, principal.tenantId);
@@ -316,14 +317,13 @@ async function handleAdmin(
       { type: 'result', id: stanza.attrs.id, from: stanza.attrs.to, to: stanza.attrs.from },
       xml(
         'registration',
-        { xmlns: namespaces.api, jid, ...(status.activeVersion ? { 'active-version': status.activeVersion } : {}) },
+        { xmlns: namespaces.api, jid },
         ...status.versions.map((version) =>
           xml(
             'version',
             {
               id: version.version,
               active: String(version.active),
-              removed: String(version.removed),
               removable: String(version.removable),
             },
             xml('hash', { xmlns: namespaces.hashes, algo: 'sha-256' }, version.manifestHash),

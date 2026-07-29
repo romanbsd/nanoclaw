@@ -975,6 +975,55 @@ Progress after this slice:
   covered, while the complete administrative IQ operation/authorization
   matrix is the next sub-slice.
 
+## Fourteenth implementation slice
+
+Completed on 2026-07-30: the **P1.1 administrative provisioning IQ**
+sub-slice is implemented. The authoritative ProtoXEP is unchanged.
+
+Coverage added:
+
+- the complete administrative IQ lifecycle: register two immutable versions,
+  reject activation with a mismatched hash, activate, inspect status,
+  deactivate, remove one version, and remove the endpoint;
+- exact `registration-status` version/hash and `active`/`removable` response
+  fields;
+- denial of all six provisioning operations to a non-administrator without
+  changing registration state;
+- administrative registration of an endpoint other than the administrator's
+  own JID;
+- rejection of federated self-registration; and
+- rejection of an otherwise-authorized registration addressed to an endpoint
+  instead of the gateway.
+
+Implementation fixes:
+
+- `registration-status` no longer emits the undeclared
+  `registration/@active-version` and `version/@removed` attributes. The active
+  selection is now represented by the normative `version/@active` flag, so the
+  response conforms to the authoritative embedded XSD;
+- manifest registration now verifies that the IQ is addressed to the gateway
+  before applying self-registration or administrative authority. Previously a
+  valid sender could register through an IQ addressed to an endpoint; and
+- the full provisioning path is now exercised through the real IQ policy and
+  repository boundary, including safe `forbidden`, `item-not-found`, and
+  `conflict` results.
+
+Spec reconciliation:
+
+- no ProtoXEP change was needed. The replacement document is internally
+  consistent here: its XSD defines `registration/@jid` and per-version
+  `id`/`active`/`removable`, with the selected version identified by
+  `active='true'`. The implementation had retained non-normative response
+  attributes and was corrected to the document.
+
+Progress after this slice:
+
+- overall prioritized plan: **5/12 complete = 41.7%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- P1.1 remains in progress: the storage lifecycle, restart invariants, and
+  administrative IQ/authorization matrix are covered; the normative manifest
+  boundary matrix and real-XMPP lifecycle checks remain.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:
