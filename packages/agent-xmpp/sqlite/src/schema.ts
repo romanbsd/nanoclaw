@@ -143,6 +143,14 @@ export const GATEWAY_SCHEMA_SQL = `
     PRIMARY KEY (subject_kind, subject)
   );
 
+  CREATE TABLE IF NOT EXISTS xmpp_agent_presence_subscriptions (
+    agent_jid TEXT NOT NULL REFERENCES xmpp_agent_endpoints(jid) ON DELETE CASCADE,
+    subscriber_jid TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (agent_jid, subscriber_jid)
+  );
+
   CREATE TABLE IF NOT EXISTS xmpp_agent_task_deliveries (
     task_id TEXT PRIMARY KEY REFERENCES xmpp_agent_tasks(task_id) ON DELETE CASCADE,
     channel_type TEXT NOT NULL,

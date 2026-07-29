@@ -129,18 +129,23 @@ function createAdapter(): ChannelAdapter | null {
 
     async setup(channelSetup) {
       setup = channelSetup;
-      gateway = new EmbeddedXmppGateway(gatewayConfig, mailbox, handleIq, (jid) => {
-        const agent = store.getAgent(jid);
-        if (!agent) return null;
-        return {
-          jid: agent.manifest.agent.jid,
-          name: agent.manifest.agent.title ?? agent.manifest.agent.name,
-        };
+      gateway = new EmbeddedXmppGateway(gatewayConfig, mailbox, {
+        onIqGet: handleIq,
+        resolveVirtualAgent: (jid) => {
+          const agent = store.getAgent(jid);
+          if (!agent) return null;
+          return {
+            jid: agent.manifest.agent.jid,
+            name: agent.manifest.agent.title ?? agent.manifest.agent.name,
+          };
+        },
+        presenceStore: store,
       });
       await gateway.start();
       gatewaySweep = setInterval(() => {
         taskService.sweep();
         void taskService.dispatchOutbox();
+        void gateway?.syncPresence();
       }, 5_000);
       gatewaySweep.unref?.();
       await taskService.dispatchOutbox();

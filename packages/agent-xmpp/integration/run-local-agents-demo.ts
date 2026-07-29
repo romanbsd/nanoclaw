@@ -8,7 +8,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 
 import { AGENT_TASK_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
-import { buildHash, parseTaskEvent, xml } from '@agent-xmpp/gateway';
+import { buildHash, parseTaskEvent, virtualAgentPresenceJid, xml } from '@agent-xmpp/gateway';
 import Database from 'better-sqlite3';
 
 import { getDefaultContainerImage } from '../../../src/install-slug.js';
@@ -761,7 +761,9 @@ async function subscribeToAgent(client: XmppSession, agent: ProvisionedAgent): P
     );
   const available = client.waitForStanza(
     (stanza) =>
-      stanza.is('presence') && !stanza.attrs.type && String(stanza.attrs.from || '').split('/')[0] === agent.jid,
+      stanza.is('presence') &&
+      !stanza.attrs.type &&
+      String(stanza.attrs.from || '') === virtualAgentPresenceJid({ jid: agent.jid, name: agent.name }),
   );
   await client.subscribe(agent.jid);
   await client.probe(agent.jid);

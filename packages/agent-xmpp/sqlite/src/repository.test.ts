@@ -82,4 +82,47 @@ describe('SqliteGatewayRepository input transitions', () => {
         .get(),
     ).toEqual({ request_id: 'input-1', answered_json: '"walk"', answered_at: now });
   });
+
+  it('persists virtual-agent presence subscriptions across repository instances', () => {
+    database = new Database(':memory:');
+    database.pragma('foreign_keys = ON');
+    initializeGatewaySchema(database);
+    const now = new Date().toISOString();
+    database
+      .prepare(
+        `INSERT INTO xmpp_agent_endpoints (jid, tenant_id, active_version, created_at, updated_at)
+         VALUES ('jane@example.test', 'default', NULL, ?, ?)`,
+      )
+      .run(now, now);
+
+    new SqliteGatewayRepository(() => database!).setPresenceSubscription(
+      'jane@example.test',
+      'john@example.test',
+      true,
+    );
+    const reopened = new SqliteGatewayRepository(() => database!);
+    const inserted = database
+      .prepare(
+        `SELECT created_at, updated_at
+         FROM xmpp_agent_presence_subscriptions
+         WHERE agent_jid = ? AND subscriber_jid = ?`,
+      )
+      .get('jane@example.test', 'john@example.test');
+    reopened.setPresenceSubscription('jane@example.test', 'john@example.test', true);
+    expect(reopened.listPresenceSubscriptions()).toEqual([
+      { agentJid: 'jane@example.test', subscriberJid: 'john@example.test' },
+    ]);
+    expect(
+      database
+        .prepare(
+          `SELECT created_at, updated_at
+           FROM xmpp_agent_presence_subscriptions
+           WHERE agent_jid = ? AND subscriber_jid = ?`,
+        )
+        .get('jane@example.test', 'john@example.test'),
+    ).toEqual(inserted);
+
+    reopened.setPresenceSubscription('jane@example.test', 'john@example.test', false);
+    expect(reopened.listPresenceSubscriptions()).toEqual([]);
+  });
 });

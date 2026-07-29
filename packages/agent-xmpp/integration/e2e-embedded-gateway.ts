@@ -20,6 +20,7 @@ import {
   SEARCH_NS,
   VCARD_TEMP_NS,
   buildTaskInvocation,
+  virtualAgentPresenceJid,
   toolFromNode,
   parseTaskEvent,
   toolsNode,
@@ -30,11 +31,7 @@ import {
 import { xml, type Element } from '@xmpp/xml';
 
 import { closeDb, getDb, initTestDb, runMigrations } from '../../../src/db/index.js';
-import {
-  closeSchemaWorkers,
-  type GatewayAuthorization,
-  XmppAgentGatewayService,
-} from '@agent-xmpp/core';
+import { closeSchemaWorkers, type GatewayAuthorization, XmppAgentGatewayService } from '@agent-xmpp/core';
 import { XmppAgentGatewayStore } from '../../../src/modules/xmpp-agent-gateway/store.js';
 import { createXmppAgentIqHandler } from '../../../src/channels/xmpp-agent-iq.js';
 import {
@@ -255,33 +252,36 @@ async function main(): Promise<void> {
     store,
     service,
   });
-  const gateway = new EmbeddedXmppGateway(
-    {
-      gatewayId: 'integration',
-      componentJid,
-      agentDomain: componentJid,
-      serverDomain: config.xmppDomain,
-      componentService: `xmpp://127.0.0.1:${config.componentPort}`,
-      componentSecret: 'component-secret',
-      defaultAgentJid: agents[0].manifest.agent.jid,
-      receiptTimeoutMs: 250,
-      receiptMaxResends: 1,
-      receiptSweepMs: 50,
-      reconnectInitialMs: 100,
-      reconnectMaxMs: 1_000,
-      pingIntervalMs: 1_000,
-      pingTimeoutMs: 500,
-      pingFailureThreshold: 2,
-    },
-    mailbox,
-    iqHandler,
-    (jid) => {
-      const agent = store.getAgent(jid);
-      return agent
-        ? { jid: agent.manifest.agent.jid, name: agent.manifest.agent.title ?? agent.manifest.agent.name }
-        : null;
-    },
-  );
+  const gatewayConfig = {
+    gatewayId: 'integration',
+    componentJid,
+    agentDomain: componentJid,
+    serverDomain: config.xmppDomain,
+    componentService: `xmpp://127.0.0.1:${config.componentPort}`,
+    componentSecret: 'component-secret',
+    defaultAgentJid: agents[0].manifest.agent.jid,
+    receiptTimeoutMs: 250,
+    receiptMaxResends: 1,
+    receiptSweepMs: 50,
+    reconnectInitialMs: 100,
+    reconnectMaxMs: 1_000,
+    pingIntervalMs: 1_000,
+    pingTimeoutMs: 500,
+    pingFailureThreshold: 2,
+  };
+  const resolveVirtualAgent = (jid: string) => {
+    const agent = store.getAgent(jid);
+    return agent
+      ? { jid: agent.manifest.agent.jid, name: agent.manifest.agent.title ?? agent.manifest.agent.name }
+      : null;
+  };
+  const createGateway = () =>
+    new EmbeddedXmppGateway(gatewayConfig, mailbox, {
+      onIqGet: iqHandler,
+      resolveVirtualAgent,
+      presenceStore: store,
+    });
+  let gateway = createGateway();
   const user = new XmppSession({
     service: config.xmppService,
     domain: config.xmppDomain,
@@ -369,7 +369,10 @@ async function main(): Promise<void> {
         stanza.attrs.type === 'subscribed',
     );
     const presence = user.waitForStanza(
-      (stanza) => stanza.is('presence') && stanza.attrs.from === agents[0].manifest.agent.jid && !stanza.attrs.type,
+      (stanza) =>
+        stanza.is('presence') &&
+        stanza.attrs.from === virtualAgentPresenceJid(agents[0].manifest.agent) &&
+        !stanza.attrs.type,
     );
     await user.subscribe(agents[0].manifest.agent.jid);
     await subscribed;
@@ -382,11 +385,25 @@ async function main(): Promise<void> {
       password: 'secret',
     });
     const presenceAfterReconnect = reconnectingUser.waitForStanza(
-      (stanza) => stanza.is('presence') && stanza.attrs.from === agents[0].manifest.agent.jid && !stanza.attrs.type,
+      (stanza) =>
+        stanza.is('presence') &&
+        stanza.attrs.from === virtualAgentPresenceJid(agents[0].manifest.agent) &&
+        !stanza.attrs.type,
     );
     await reconnectingUser.start();
     assert.equal((await presenceAfterReconnect).getChildText('show'), 'chat');
     await reconnectingUser.stop();
+
+    const presenceAfterGatewayRestart = user.waitForStanza(
+      (stanza) =>
+        stanza.is('presence') &&
+        stanza.attrs.from === virtualAgentPresenceJid(agents[0].manifest.agent) &&
+        !stanza.attrs.type,
+    );
+    await gateway.stop();
+    gateway = createGateway();
+    await gateway.start();
+    assert.equal((await presenceAfterGatewayRestart).getChildText('show'), 'chat');
     reporter.pass();
 
     reporter.start('Serve agent vCards');

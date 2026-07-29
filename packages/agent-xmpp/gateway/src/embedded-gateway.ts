@@ -33,6 +33,44 @@ export interface EmbeddedIqHandlerOptions {
   protocolNamespaces?: AgentXmppNamespaces;
 }
 
+export interface PresenceSubscription {
+  agentJid: string;
+  subscriberJid: string;
+}
+
+export interface PresenceSubscriptionStore {
+  listPresenceSubscriptions(): PresenceSubscription[];
+  setPresenceSubscription(agentJid: string, subscriberJid: string, subscribed: boolean): void;
+}
+
+export type XmppComponentSessionFactory = (config: GatewayConfig, onIqGet?: IqGetHandler) => XmppComponentSession;
+
+export interface EmbeddedXmppGatewayDependencies {
+  onIqGet?: IqGetHandler;
+  resolveVirtualAgent?: ResolveVirtualAgentFn;
+  presenceStore?: PresenceSubscriptionStore;
+  componentSessionFactory?: XmppComponentSessionFactory;
+}
+
+function presenceRouteKey(route: PresenceSubscription): string {
+  return `${bareJid(route.agentJid).toLowerCase()}\u0000${bareJid(route.subscriberJid).toLowerCase()}`;
+}
+
+class InMemoryPresenceSubscriptionStore implements PresenceSubscriptionStore {
+  private readonly subscriptions = new Map<string, PresenceSubscription>();
+
+  listPresenceSubscriptions(): PresenceSubscription[] {
+    return [...this.subscriptions.values()];
+  }
+
+  setPresenceSubscription(agentJid: string, subscriberJid: string, subscribed: boolean): void {
+    const route = { agentJid: bareJid(agentJid), subscriberJid: bareJid(subscriberJid) };
+    const key = presenceRouteKey(route);
+    if (subscribed) this.subscriptions.set(key, route);
+    else this.subscriptions.delete(key);
+  }
+}
+
 /**
  * Root service identity belongs to the reusable gateway itself. Host handlers
  * extend this surface with directory, endpoint, task, and administrative IQs.
@@ -56,14 +94,16 @@ export class EmbeddedXmppGateway {
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private keepalive: XmppKeepalive | null = null;
   private connectionState: ReturnType<XmppComponentSession['getState']> = 'offline';
-  private readonly presencePeers = new Map<string, { agent: VirtualAgentIdentity; peers: Set<string> }>();
+  private readonly presenceStore: PresenceSubscriptionStore;
+  private readonly publishedPresence = new Map<string, { agent: VirtualAgentIdentity; subscriberJid: string }>();
+  private presenceSync: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly config: GatewayConfig,
     private readonly mailbox: GatewayRuntimeMailbox,
-    private readonly onIqGet?: IqGetHandler,
-    private readonly resolveVirtualAgent?: ResolveVirtualAgentFn,
+    private readonly dependencies: EmbeddedXmppGatewayDependencies = {},
   ) {
+    this.presenceStore = dependencies.presenceStore ?? new InMemoryPresenceSubscriptionStore();
     this.receipts = new ReceiptTracker({
       timeoutMs: config.receiptTimeoutMs,
       maxResends: config.receiptMaxResends,
@@ -72,22 +112,24 @@ export class EmbeddedXmppGateway {
 
   async start(): Promise<void> {
     if (this.session) return;
-    const session = createComponentSession(this.config, createEmbeddedIqHandler(this.config, this.onIqGet));
+    const createSession = this.dependencies.componentSessionFactory ?? createComponentSession;
+    const session = createSession(this.config, createEmbeddedIqHandler(this.config, this.dependencies.onIqGet));
     const sendForAgent = async (_agentJid: string, stanza: Element) => session.send(stanza);
     const router = new StanzaRouter(
       this.config,
       this.mailbox,
       sendForAgent,
-      this.resolveVirtualAgent,
+      this.dependencies.resolveVirtualAgent,
       (id) => this.receipts.ack(id),
-      (agent, peer, reachable) => this.observePresencePeer(agent, peer, reachable),
+      (agent, subscriberJid, subscribed) => this.updatePresenceSubscription(agent, subscriberJid, subscribed),
     );
     session.onStanza((stanza) => void router.handleIncoming(stanza));
     session.onStateChange((state) => {
       const wasOnline = this.connectionState === 'online';
       this.connectionState = state;
       if (state === 'online' && !wasOnline) {
-        void this.publishPresence(session, true);
+        this.publishedPresence.clear();
+        void this.syncPresence(session);
       }
     });
     this.session = session;
@@ -120,7 +162,7 @@ export class EmbeddedXmppGateway {
   async stop(): Promise<void> {
     const session = this.session;
     this.connectionState = 'stopping';
-    if (session) await this.publishPresence(session, false);
+    if (session) await this.publishUnavailablePresence(session);
     this.session = null;
     this.router = null;
     this.keepalive?.stop();
@@ -132,27 +174,57 @@ export class EmbeddedXmppGateway {
     // Drop pending receipts so a restart's sweep can't resend this session's stanzas.
     this.receipts.clear();
     if (session) await session.stop();
+    this.publishedPresence.clear();
     this.connectionState = 'offline';
   }
 
-  private observePresencePeer(agent: VirtualAgentIdentity, peer: string, reachable: boolean): void {
-    const agentJid = agent.jid.toLowerCase();
-    const route = this.presencePeers.get(agentJid) ?? { agent, peers: new Set<string>() };
-    route.agent = agent;
-    if (reachable) route.peers.add(peer);
-    else route.peers.delete(peer);
-    if (route.peers.size === 0) this.presencePeers.delete(agentJid);
-    else this.presencePeers.set(agentJid, route);
+  private updatePresenceSubscription(agent: VirtualAgentIdentity, subscriberJid: string, subscribed: boolean): void {
+    const route = {
+      agentJid: bareJid(agent.jid),
+      subscriberJid: bareJid(subscriberJid),
+    };
+    this.presenceStore.setPresenceSubscription(route.agentJid, route.subscriberJid, subscribed);
+    void this.syncPresence();
   }
 
-  private async publishPresence(session: XmppComponentSession, available: boolean): Promise<void> {
-    for (const { agent, peers } of this.presencePeers.values()) {
-      for (const peer of peers) {
-        const stanza = available ? buildAvailablePresence(agent, peer) : buildUnavailablePresence(agent, peer);
-        await session.send(stanza).catch((err) => {
-          console.error(`[xmpp-gateway] ${available ? 'available' : 'unavailable'} presence send failed:`, err);
-        });
-      }
+  syncPresence(session = this.session): Promise<void> {
+    if (!session || session.getState() !== 'online') return Promise.resolve();
+    const run = this.presenceSync
+      .catch(() => undefined)
+      .then(() => this.reconcilePresence(session))
+      .catch((err) => {
+        console.error('[xmpp-gateway] presence synchronization failed:', err);
+      });
+    this.presenceSync = run;
+    return run;
+  }
+
+  private async reconcilePresence(session: XmppComponentSession): Promise<void> {
+    const desired = new Map<string, { agent: VirtualAgentIdentity; subscriberJid: string }>();
+    for (const subscription of this.presenceStore.listPresenceSubscriptions()) {
+      const agent = this.dependencies.resolveVirtualAgent?.(bareJid(subscription.agentJid));
+      if (!agent) continue;
+      const route = { agent, subscriberJid: bareJid(subscription.subscriberJid) };
+      desired.set(presenceRouteKey(subscription), route);
+    }
+
+    for (const [key, route] of this.publishedPresence) {
+      if (desired.has(key)) continue;
+      await session.send(buildUnavailablePresence(route.agent, route.subscriberJid));
+      this.publishedPresence.delete(key);
+    }
+    for (const [key, route] of desired) {
+      if (this.publishedPresence.has(key)) continue;
+      await session.send(buildAvailablePresence(route.agent, route.subscriberJid));
+      this.publishedPresence.set(key, route);
+    }
+  }
+
+  private async publishUnavailablePresence(session: XmppComponentSession): Promise<void> {
+    for (const route of this.publishedPresence.values()) {
+      await session.send(buildUnavailablePresence(route.agent, route.subscriberJid)).catch((err) => {
+        console.error('[xmpp-gateway] unavailable presence send failed:', err);
+      });
     }
   }
 

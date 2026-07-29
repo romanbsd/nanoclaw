@@ -105,8 +105,10 @@ async function main(): Promise<void> {
       pingFailureThreshold: 2,
     },
     mailbox,
-    createXmppAgentIqHandler({ componentJid, policy, store, service }),
-    (jid) => (jid === endpointJid ? { jid, name: 'Federated Echo' } : null),
+    {
+      onIqGet: createXmppAgentIqHandler({ componentJid, policy, store, service }),
+      resolveVirtualAgent: (jid) => (jid === endpointJid ? { jid, name: 'Federated Echo' } : null),
+    },
   );
   const remote = new XmppSession({
     service: stack.remoteXmppService,

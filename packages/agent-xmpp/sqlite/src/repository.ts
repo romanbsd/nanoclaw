@@ -263,6 +263,35 @@ export class SqliteGatewayRepository implements GatewayRepository {
     return rows.map(fromManifestRow);
   }
 
+  listPresenceSubscriptions(): Array<{ agentJid: string; subscriberJid: string }> {
+    return (
+      this.database()
+        .prepare(
+          `SELECT agent_jid, subscriber_jid
+           FROM xmpp_agent_presence_subscriptions
+           ORDER BY agent_jid, subscriber_jid`,
+        )
+        .all() as Array<{ agent_jid: string; subscriber_jid: string }>
+    ).map((row) => ({ agentJid: row.agent_jid, subscriberJid: row.subscriber_jid }));
+  }
+
+  setPresenceSubscription(agentJid: string, subscriberJid: string, subscribed: boolean): void {
+    const db = this.database();
+    if (!subscribed) {
+      db.prepare(
+        `DELETE FROM xmpp_agent_presence_subscriptions
+         WHERE agent_jid = ? AND subscriber_jid = ?`,
+      ).run(agentJid, subscriberJid);
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT OR IGNORE INTO xmpp_agent_presence_subscriptions
+         (agent_jid, subscriber_jid, created_at, updated_at)
+       VALUES (?, ?, ?, ?)`,
+    ).run(agentJid, subscriberJid, now, now);
+  }
+
   discover(tenantId: string, query: string, limit = 10): VirtualMcpEndpoint[] {
     const normalized = query.trim().toLocaleLowerCase();
     return this.listAgents(tenantId)

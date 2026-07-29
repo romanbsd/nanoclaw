@@ -25,6 +25,7 @@ import { migration101 } from './101-xmpp-agent-requester-delivery.js';
 import { migration102 } from './102-xmpp-agent-protoxep-v0.js';
 import { migration103 } from './103-xmpp-agent-task-waiters.js';
 import { migration104 } from './104-xmpp-agent-generic-context-columns.js';
+import { migration105 } from './105-xmpp-agent-presence-subscriptions.js';
 
 export interface Migration {
   version: number;
@@ -66,6 +67,7 @@ export const migrations: Migration[] = [
   migration102,
   migration103,
   migration104,
+  migration105,
 ];
 
 /** Row shape of PRAGMA foreign_key_check. Child rowids are stable across a

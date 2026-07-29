@@ -37,12 +37,16 @@ import {
   requestsReceipt,
 } from './xep-plugins/receipts.js';
 import { parseTaskEvent } from './task-stanza-codec.js';
-import { presenceResponses, type VirtualAgentIdentity } from './xep-plugins/presence.js';
+import { handleVirtualAgentPresence, type VirtualAgentIdentity } from './xep-plugins/presence.js';
 
 export type SendStanzaFn = (stanza: Element) => Promise<void>;
 export type SendForAgentFn = (agentJid: string, stanza: Element) => Promise<void>;
 export type ResolveVirtualAgentFn = (jid: string) => VirtualAgentIdentity | null;
-export type ObservePresencePeerFn = (agent: VirtualAgentIdentity, peer: string, reachable: boolean) => void;
+export type UpdatePresenceSubscriptionFn = (
+  agent: VirtualAgentIdentity,
+  subscriberJid: string,
+  subscribed: boolean,
+) => void;
 
 export class StanzaRouter {
   constructor(
@@ -51,7 +55,7 @@ export class StanzaRouter {
     private sendForAgent: SendForAgentFn,
     private resolveVirtualAgent?: ResolveVirtualAgentFn,
     private onReceipt?: (ackedId: string) => void,
-    private observePresencePeer?: ObservePresencePeerFn,
+    private updatePresenceSubscription?: UpdatePresenceSubscriptionFn,
   ) {}
 
   async handleIncoming(stanza: Element): Promise<void> {
@@ -59,14 +63,10 @@ export class StanzaRouter {
       const to = bareJid(String(stanza.attrs.to ?? ''));
       const agent = this.resolveVirtualAgent?.(to);
       if (agent) {
-        const peer = String(stanza.attrs.from ?? '');
-        const type = String(stanza.attrs.type ?? '');
-        if (peer && ['subscribe', 'probe', ''].includes(type)) {
-          this.observePresencePeer?.(agent, peer, true);
-        } else if (peer && ['unsubscribe', 'unsubscribed', 'unavailable'].includes(type)) {
-          this.observePresencePeer?.(agent, peer, false);
-        }
-        for (const response of presenceResponses(stanza, agent)) {
+        const result = handleVirtualAgentPresence(stanza, agent);
+        const change = result.subscriptionChange;
+        if (change) this.updatePresenceSubscription?.(agent, change.subscriberJid, change.subscribed);
+        for (const response of result.responses) {
           await this.sendForAgent(agent.jid, response);
         }
       }

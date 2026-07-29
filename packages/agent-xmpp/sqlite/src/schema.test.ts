@@ -33,6 +33,7 @@ describe('initializeGatewaySchema', () => {
       'xmpp_agent_invocation_replays',
       'xmpp_agent_manifests',
       'xmpp_agent_pending_inputs',
+      'xmpp_agent_presence_subscriptions',
       'xmpp_agent_task_deliveries',
       'xmpp_agent_task_events',
       'xmpp_agent_task_waiters',

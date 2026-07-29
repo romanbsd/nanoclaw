@@ -21,10 +21,26 @@ export interface VirtualAgentIdentity {
   name: string;
 }
 
+export interface PresenceSubscriptionChange {
+  subscriberJid: string;
+  subscribed: boolean;
+}
+
+export interface VirtualAgentPresenceResult {
+  responses: Element[];
+  subscriptionChange?: PresenceSubscriptionChange;
+}
+
+export const VIRTUAL_AGENT_RESOURCE = 'gateway';
+
+export function virtualAgentPresenceJid(agent: VirtualAgentIdentity): string {
+  return `${bareJid(agent.jid)}/${VIRTUAL_AGENT_RESOURCE}`;
+}
+
 export function buildAvailablePresence(agent: VirtualAgentIdentity, to: string): Element {
   return xml(
     'presence',
-    { from: bareJid(agent.jid), to },
+    { from: virtualAgentPresenceJid(agent), to },
     xml('show', {}, 'chat'),
     xml('status', {}, `${agent.name} is available`),
   );
@@ -33,7 +49,7 @@ export function buildAvailablePresence(agent: VirtualAgentIdentity, to: string):
 export function buildUnavailablePresence(agent: VirtualAgentIdentity, to: string): Element {
   return xml('presence', {
     type: 'unavailable',
-    from: bareJid(agent.jid),
+    from: virtualAgentPresenceJid(agent),
     to,
   });
 }
@@ -46,13 +62,30 @@ export function buildSubscriptionRemoved(agent: VirtualAgentIdentity, to: string
   return xml('presence', { type: 'unsubscribed', from: bareJid(agent.jid), to });
 }
 
-export function presenceResponses(stanza: Element, agent: VirtualAgentIdentity): Element[] {
-  if (stanza.name !== 'presence') return [];
+export function handleVirtualAgentPresence(stanza: Element, agent: VirtualAgentIdentity): VirtualAgentPresenceResult {
+  if (stanza.name !== 'presence') return { responses: [] };
   const to = String(stanza.attrs.from ?? '');
-  if (!to) return [];
+  if (!to) return { responses: [] };
   const type = String(stanza.attrs.type ?? '');
-  if (type === 'subscribe') return [buildSubscriptionAccepted(agent, to), buildAvailablePresence(agent, to)];
-  if (type === 'probe' || type === '') return [buildAvailablePresence(agent, to)];
-  if (type === 'unsubscribe') return [buildSubscriptionRemoved(agent, to)];
-  return [];
+  const subscriberJid = bareJid(to);
+  if (type === 'subscribe') {
+    return {
+      responses: [buildSubscriptionAccepted(agent, to), buildAvailablePresence(agent, to)],
+      subscriptionChange: { subscriberJid, subscribed: true },
+    };
+  }
+  if (type === 'probe') {
+    return {
+      responses: [buildAvailablePresence(agent, to)],
+      subscriptionChange: { subscriberJid, subscribed: true },
+    };
+  }
+  if (type === '') return { responses: [buildAvailablePresence(agent, to)] };
+  if (type === 'unsubscribe') {
+    return {
+      responses: [buildSubscriptionRemoved(agent, to)],
+      subscriptionChange: { subscriberJid, subscribed: false },
+    };
+  }
+  return { responses: [] };
 }
