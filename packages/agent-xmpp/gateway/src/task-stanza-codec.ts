@@ -3,8 +3,10 @@ import {
   JSON_MEDIA_TYPE,
   bareJid,
   isApiVersion,
+  isNormalizedEndpointJid,
   isOpaqueIdentifier,
   isToolName,
+  isXep0082DateTime,
   parseStrictJson,
   taskEventTypes,
   taskStates,
@@ -111,10 +113,14 @@ export function parseTaskInvocation(
   const requestId = String(invoke.attrs['request-id'] ?? '');
   const tool = String(invoke.attrs.tool ?? '');
   const apiVersion = String(invoke.attrs['api-version'] ?? '');
+  const targetJid = String(stanza.attrs.to ?? '');
+  const deadline = deadlineElement?.getText();
   if (
     !isOpaqueIdentifier(requestId) ||
     !isToolName(tool) ||
     !isApiVersion(apiVersion) ||
+    !isNormalizedEndpointJid(targetJid) ||
+    (deadline !== undefined && !isXep0082DateTime(deadline)) ||
     argumentsElement!.attrs['media-type'] !== JSON_MEDIA_TYPE
   ) {
     throw new Error('invoke is missing required attributes or JSON arguments');
@@ -126,9 +132,9 @@ export function parseTaskInvocation(
     manifestHash: parseHash(invoke, 'manifest-hash').value,
     callerJid: bareJid(String(stanza.attrs.from ?? '')),
     notificationJid: String(stanza.attrs.from ?? ''),
-    toJid: bareJid(String(stanza.attrs.to ?? '')),
+    toJid: targetJid,
     arguments: parseStrictJson(argumentsElement!.getText()),
-    deadline: deadlineElement?.getText(),
+    deadline,
   };
 }
 
@@ -195,7 +201,12 @@ export function parseAcceptedResult(
     created: String(accepted.attrs.created ?? ''),
     retainUntil: String(accepted.attrs['retain-until'] ?? ''),
   };
-  if (!parsed.requestId || !parsed.taskId || !parsed.created || !parsed.retainUntil) {
+  if (
+    !parsed.requestId ||
+    !parsed.taskId ||
+    !isXep0082DateTime(parsed.created) ||
+    !isXep0082DateTime(parsed.retainUntil)
+  ) {
     throw new Error('accepted task is missing required attributes');
   }
   if (!isOpaqueId(parsed.requestId) || !isOpaqueId(parsed.taskId)) {
@@ -365,7 +376,7 @@ export function parseTaskStateResult(stanza: Element): TaskStateSnapshot | null 
   const taskState = String(state.attrs.state ?? '') as AgentTaskState;
   const taskId = String(state.attrs['task-id'] ?? '');
   const revision = Number(state.attrs.revision);
-  const endpoint = bareJid(String(state.attrs.endpoint ?? ''));
+  const endpoint = String(state.attrs.endpoint ?? '');
   const apiVersion = String(state.attrs['api-version'] ?? '');
   const created = String(state.attrs.created ?? '');
   const updated = String(state.attrs.updated ?? '');
@@ -375,11 +386,12 @@ export function parseTaskStateResult(stanza: Element): TaskStateSnapshot | null 
     !taskStates.includes(taskState) ||
     !Number.isSafeInteger(revision) ||
     revision < 0 ||
-    !endpoint ||
-    !apiVersion ||
-    !created ||
-    !updated ||
-    !retainUntil
+    !isNormalizedEndpointJid(endpoint) ||
+    !isApiVersion(apiVersion) ||
+    !isXep0082DateTime(created) ||
+    !isXep0082DateTime(updated) ||
+    !isXep0082DateTime(retainUntil) ||
+    (state.attrs.deadline !== undefined && !isXep0082DateTime(String(state.attrs.deadline)))
   ) {
     throw new Error('invalid task-state result');
   }
@@ -441,6 +453,8 @@ export function parseTaskEvent(
   const messageType = String(stanza.attrs.type ?? 'normal');
   if (messageType !== 'normal') throw new Error('invalid task event message type');
   const event = events[0]!;
+  assertOnlyAttributes(event, ['xmlns', 'task-id', 'event-id', 'revision', 'type']);
+  if (event.getChildElements().length > 0) throw new Error('task event payload must contain character data only');
   const type = String(event.attrs.type ?? '') as AgentTaskEventType;
   if (!taskEventTypes.includes(type)) {
     throw new Error('unknown task event type');

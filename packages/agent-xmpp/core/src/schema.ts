@@ -8,7 +8,9 @@ import {
   type RegisteredTool,
   assertUnicodeScalarString,
   isApiVersion,
+  isNormalizedEndpointJid,
   isToolName,
+  isXep0082DateTime,
   parseStrictJson,
   XMPP_TOOL_EXTENSION_KEY,
 } from '@agent-xmpp/protocol';
@@ -38,7 +40,7 @@ ajv.addFormat('uri', {
     }
   },
 });
-ajv.addFormat('date-time', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/);
+ajv.addFormat('date-time', isXep0082DateTime);
 const manifestValidator = ajv.compile(MANIFEST_SCHEMA);
 const validatorCache = new Map<string, ValidateFunction>();
 const SCHEMA_WORKER_COUNT = 2;
@@ -111,8 +113,8 @@ export function validateManifest(value: unknown): AgentApiManifest {
   if (Buffer.byteLength(canonical, 'utf8') > MANIFEST_MAX_BYTES) throw new Error('manifest exceeds 1 MiB');
   if (!manifestValidator(value)) throw new Error(`invalid manifest: ${formatErrors(manifestValidator.errors)}`);
   const manifest = value as AgentApiManifest;
-  if (!manifest.agent.jid.includes('@') || manifest.agent.jid.includes('/')) {
-    throw new Error('agent.jid must be a bare JID');
+  if (!isNormalizedEndpointJid(manifest.agent.jid)) {
+    throw new Error('agent.jid must be a normalized endpoint bare JID');
   }
   if (!isApiVersion(manifest.agent.version)) throw new Error('agent.version must be a valid API version');
   const names = new Set<string>();

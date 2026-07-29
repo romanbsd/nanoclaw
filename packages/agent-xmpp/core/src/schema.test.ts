@@ -81,6 +81,21 @@ describe('ProtoXEP JSON contract', () => {
     expect(() => parseManifestJson(encoded)).toThrow('invalid XML tool name');
   });
 
+  it.each(['Agent@test', 'agent@TEST', 'agent@test/runtime', 'agent name@test', 'agent@@test', 'agent@test..invalid'])(
+    'rejects non-normalized endpoint JID %s before registration digesting',
+    (jid) => {
+      expect(() =>
+        parseManifestJson(
+          JSON.stringify({
+            manifestSpecVersion: '0',
+            agent: { jid, name: 'a', version: 'v1' },
+            tools: [],
+          }),
+        ),
+      ).toThrow('normalized endpoint bare JID');
+    },
+  );
+
   it('evaluates 2020-12 unevaluated properties and local dynamic references', () => {
     const schema = {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -136,5 +151,55 @@ describe('ProtoXEP JSON contract', () => {
         result: { content: [], structuredContent: { recovered: true } },
       }),
     ).resolves.toEqual([]);
+  });
+
+  it('binds every lifecycle event type to only its normative payload shape', async () => {
+    const payloads = {
+      status: { state: 'running', updatedAt: '2026-07-29T10:00:00Z' },
+      progress: { percent: 50 },
+      input_required: {
+        requestId: 'input-abcdefghijklmnop',
+        question: 'Continue?',
+        inputSchema: { type: 'boolean' },
+        createdAt: '2026-07-29T10:00:00Z',
+      },
+      completed: { result: { content: [] } },
+      failed: { error: { code: 'tool_error', message: 'failed', retryable: false } },
+      cancelled: { reason: 'caller request' },
+    } as const;
+    const types = Object.keys(payloads) as Array<keyof typeof payloads>;
+
+    for (const type of types) {
+      await expect(validateTaskEventPayload(type, payloads[type])).resolves.toEqual([]);
+      for (const otherType of types) {
+        if (otherType === type) continue;
+        const errors = await validateTaskEventPayload(type, payloads[otherType]);
+        expect(errors, `${type} must reject ${otherType} payload`).not.toEqual([]);
+      }
+    }
+  });
+
+  it.each([
+    ['missing timezone', '2026-07-29T10:00:00'],
+    ['impossible date', '2026-02-29T10:00:00Z'],
+    ['invalid hour', '2026-07-29T24:00:00Z'],
+    ['invalid offset', '2026-07-29T10:00:00+14:01'],
+  ])('rejects lifecycle XEP-0082 timestamp with %s', async (_label, updatedAt) => {
+    await expect(validateTaskEventPayload('status', { state: 'running', updatedAt })).resolves.not.toEqual([]);
+  });
+
+  it('rejects lifecycle casing drift and unknown top-level members', async () => {
+    await expect(
+      validateTaskEventPayload('status', {
+        state: 'running',
+        updated_at: '2026-07-29T10:00:00Z',
+      }),
+    ).resolves.not.toEqual([]);
+    await expect(
+      validateTaskEventPayload('progress', {
+        percent: 50,
+        unexpected: true,
+      }),
+    ).resolves.not.toEqual([]);
   });
 });

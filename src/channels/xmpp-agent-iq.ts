@@ -43,6 +43,8 @@ import {
   DEFAULT_PROTOCOL_NAMESPACES,
   JSON_MEDIA_TYPE,
   bareJid,
+  isApiVersion,
+  isNormalizedEndpointJid,
   parseStrictJson,
   terminalTaskStates,
   type AgentXmppNamespaces,
@@ -284,9 +286,12 @@ async function handleAdmin(
   if (!activate && !deactivate && !registrationStatus && !removeVersion && !removeEndpoint) return null;
   if (!policy.mayAdmin(principal)) throw new ProtocolError('forbidden', 'Administrative access denied');
   if (activate) {
+    const jid = endpointJid(activate);
+    const version = String(activate.attrs.version ?? '');
+    if (!isApiVersion(version)) throw new ProtocolError('bad-request', 'Malformed activation request');
     const agent = store.activateManifest(
-      String(activate.attrs.jid ?? ''),
-      String(activate.attrs.version ?? ''),
+      jid,
+      version,
       parseWire('Malformed activation request', () => parseHash(activate)).value,
     );
     return simpleResult(stanza, String(stanza.attrs.to), 'active', namespaces.api, {
@@ -295,12 +300,12 @@ async function handleAdmin(
     });
   }
   if (deactivate) {
-    const jid = String(deactivate.attrs.jid ?? '');
+    const jid = endpointJid(deactivate);
     store.deactivateEndpoint(jid);
     return simpleResult(stanza, String(stanza.attrs.to), 'deactivated', namespaces.api, { jid });
   }
   if (registrationStatus) {
-    const jid = String(registrationStatus.attrs.jid ?? '');
+    const jid = endpointJid(registrationStatus);
     const status = store.registrationStatus(jid);
     if (!status) throw hiddenObjectError();
     return xml(
@@ -325,14 +330,21 @@ async function handleAdmin(
     );
   }
   if (removeEndpoint) {
-    const jid = String(removeEndpoint.attrs.jid ?? '');
+    const jid = endpointJid(removeEndpoint);
     store.removeEndpoint(jid);
     return simpleResult(stanza, String(stanza.attrs.to), 'removed', namespaces.api, { jid });
   }
-  const jid = String(removeVersion!.attrs.jid ?? '');
+  const jid = endpointJid(removeVersion!);
   const version = String(removeVersion!.attrs.version ?? '');
+  if (!isApiVersion(version)) throw new ProtocolError('bad-request', 'Malformed remove-version request');
   store.removeVersion(jid, version);
   return simpleResult(stanza, String(stanza.attrs.to), 'removed', namespaces.api, { jid, version });
+}
+
+function endpointJid(element: Element): string {
+  const jid = String(element.attrs.jid ?? '');
+  if (!isNormalizedEndpointJid(jid)) throw new ProtocolError('bad-request', 'Malformed endpoint JID');
+  return jid;
 }
 
 function simpleResult(

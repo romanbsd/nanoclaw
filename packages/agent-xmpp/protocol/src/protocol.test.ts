@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { InboundMessage } from './agent-message.js';
 import { DEFAULT_PROTOCOL_NAMESPACES, JSON_MEDIA_TYPE, JSON_SCHEMA_MEDIA_TYPE } from './namespaces.js';
-import { isApiVersion, isOpaqueIdentifier, isToolName, isXml10Text } from './identifiers.js';
-import { bareJid } from './jid.js';
+import { isApiVersion, isOpaqueIdentifier, isToolName, isXep0082DateTime, isXml10Text } from './identifiers.js';
+import { bareJid, isNormalizedEndpointJid, normalizeEndpointJid, sameEndpointJid } from './jid.js';
 import { parseStrictJson } from './strict-json.js';
 
 describe('ProtoXEP protocol contract', () => {
@@ -48,6 +48,38 @@ describe('ProtoXEP protocol contract', () => {
     expect(isXml10Text('tab\tline\n')).toBe(true);
     expect(isXml10Text('\u0000')).toBe(false);
     expect(isXml10Text('\ufffe')).toBe(false);
+  });
+
+  it('prepares, validates, and compares endpoint bare JIDs', () => {
+    expect(isNormalizedEndpointJid('weather@agents.example')).toBe(true);
+    expect(normalizeEndpointJid('WEATHER@AGENTS.EXAMPLE')).toBe('weather@agents.example');
+    expect(normalizeEndpointJid('e\u0301@agents.example')).toBe('é@agents.example');
+    expect(sameEndpointJid('É@AGENTS.EXAMPLE', 'e\u0301@agents.example')).toBe(true);
+
+    for (const invalid of [
+      'weather@agents.example/runtime',
+      'weather@@agents.example',
+      '@agents.example',
+      'weather@',
+      'weather name@agents.example',
+      'weather@agents..example',
+    ]) {
+      expect(normalizeEndpointJid(invalid)).toBeNull();
+      expect(isNormalizedEndpointJid(invalid)).toBe(false);
+    }
+  });
+
+  it.each([
+    ['UTC', '2026-07-29T12:34:56Z', true],
+    ['fractional seconds', '2024-02-29T12:34:56.123456Z', true],
+    ['maximum timezone offset', '2026-07-29T12:34:56+14:00', true],
+    ['missing timezone', '2026-07-29T12:34:56', false],
+    ['impossible calendar date', '2026-02-29T12:34:56Z', false],
+    ['hour 24', '2026-07-29T24:00:00Z', false],
+    ['offset beyond 14 hours', '2026-07-29T12:34:56+14:01', false],
+    ['lowercase timezone', '2026-07-29T12:34:56z', false],
+  ])('validates XEP-0082 date-time: %s', (_label, value, valid) => {
+    expect(isXep0082DateTime(value)).toBe(valid);
   });
 });
 

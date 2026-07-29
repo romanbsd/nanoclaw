@@ -1,6 +1,7 @@
 import { parentPort } from 'node:worker_threads';
 
 import { Ajv2020, type ErrorObject, type ValidateFunction } from 'ajv/dist/2020.js';
+import { isXep0082DateTime } from '@agent-xmpp/protocol';
 
 interface ValidationRequest {
   id: number;
@@ -32,7 +33,7 @@ ajv.addFormat('uri', {
     }
   },
 });
-ajv.addFormat('date-time', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/);
+ajv.addFormat('date-time', isXep0082DateTime);
 
 const validators = new Map<string, ValidateFunction>();
 

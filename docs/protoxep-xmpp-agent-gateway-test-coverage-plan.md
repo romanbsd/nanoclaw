@@ -14,7 +14,7 @@ This is a group-level assessment. Existing tests do not all carry ProtoXEP test
 IDs, so an exact percentage of the 362 individual checks would still be
 misleading. Progress is therefore reported against the 12 prioritized work
 packages in this document; a package counts only after its acceptance criteria
-are complete. As of the eighth implementation slice, 4 of 12 packages are
+are complete. As of the ninth implementation slice, 4 of 12 packages are
 complete (**33.3% plan coverage**) and 4 of 5 P0 packages are complete
 (**80.0% P0 coverage**). P0.4 is in progress and is not counted as complete.
 
@@ -719,6 +719,61 @@ Progress after this slice:
 The next P0.4 slice covers endpoint JID preparation, JSON character-node and
 CDATA boundaries, lifecycle-event payload combinations, XEP-0082 wire
 timestamps, and unsafe XML entity input.
+
+## Ninth implementation slice
+
+Completed on 2026-07-29: the second **P0.4** negative wire and payload slice is
+implemented.
+
+Coverage added:
+
+- endpoint bare-JID resource rejection, structural invalid forms, NFC/case
+  preparation, equivalent prepared-form comparison, and validation on every
+  administrative endpoint operation;
+- adjacent JSON character nodes, CDATA boundaries, predefined XML entity
+  decoding, preservation of whitespace inside strings, and rejection of nested
+  XML in JSON/event payloads;
+- the complete cross-product of lifecycle event types and payload definitions,
+  plus exact camel-case and unknown-member rejection;
+- XEP-0082 UTC, fractional-second, timezone-offset, leap-day, impossible-date,
+  missing-timezone, hour, and offset boundaries; and
+- an XXE probe against the actual XMPP XML parser, proving that a DTD/external
+  entity payload produces no stanza for application delivery or expansion.
+
+Implementation fixes:
+
+- registration now rejects non-normalized endpoint JIDs before canonical digest
+  calculation;
+- invocation rejects resource-qualified or otherwise invalid endpoint targets
+  before task admission;
+- all administrative endpoint operations validate the endpoint JID before
+  storage access, while activation/removal also validate the API version;
+- task deadlines, acceptance timestamps, and recovery-state timestamps now use
+  one calendar-aware XEP-0082 validator instead of presence checks or a lexical
+  regex that accepted impossible dates;
+- host and worker-side JSON Schema evaluation now share that exact date-time
+  format assertion; and
+- lifecycle event parsing now rejects extra attributes and nested XML before
+  JSON parsing and event-schema validation.
+
+Standards review found no normative ProtoXEP defect in this slice. The
+specification already requires normalized bare JIDs, XEP-0082/XML Schema
+date-times, logical JSON character content, type-selected lifecycle schemas,
+and XMPP Core's restricted-XML behavior. The fixes close implementation drift
+from those requirements.
+
+Progress after this slice:
+
+- overall prioritized plan: **4/12 complete = 33.3%**;
+- P0 correctness/security packages: **4/5 complete = 80.0%**;
+- P0.4 invalid-input matrix groups: **8/10 complete = 80.0%**.
+
+The endpoint group remains partially open because the current validator covers
+the deployed normalized forms but does not claim a complete independent
+PRECIS/IDNA2008 implementation for every internationalized RFC 7622 address.
+The final P0.4 slice covers that residual plus JSON resource limits, pathological
+schemas/regular expressions, and complete XSD-artifact execution against wire
+fixtures.
 
 ## Definition of done
 

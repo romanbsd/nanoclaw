@@ -14,6 +14,13 @@ declare module '@xmpp/xml' {
     toString(): string;
   }
 
+  export class Parser {
+    on(event: 'start' | 'element' | 'end', handler: (element: Element) => void): this;
+    on(event: 'error', handler: (error: Error) => void): this;
+    write(data: string): void;
+    end(data?: string): void;
+  }
+
   export function xml(
     name: string,
     attrs?: Record<string, unknown>,

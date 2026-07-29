@@ -134,6 +134,27 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(store.getAgent(manifest.agent.jid)?.active).toBe(true);
   });
 
+  it.each([
+    ['activate', 'set', { jid: 'weather@agents.test/runtime', version: '1.0.0' }],
+    ['deactivate', 'set', { jid: 'Weather@agents.test' }],
+    ['registration-status', 'get', { jid: 'weather@@agents.test' }],
+    ['remove-version', 'set', { jid: 'weather name@agents.test', version: '1.0.0' }],
+    ['remove-endpoint', 'set', { jid: 'weather@agents..test' }],
+  ])('rejects an invalid endpoint JID in %s before storage access', async (operation, type, attrs) => {
+    const store = new XmppAgentGatewayStore();
+    const response = await iqHandler(store)(
+      xml(
+        'iq',
+        { type, id: `invalid-${operation}`, from: 'owner@agents.test/console', to: componentJid },
+        xml(operation, { xmlns: AGENT_API_NS, ...attrs }),
+      ),
+    );
+
+    expect(response?.attrs.type).toBe('error');
+    expect(response?.getChild('error')?.getChild('bad-request', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+    expect(store.registrationStatus(manifest.agent.jid)).toBeNull();
+  });
+
   it('discovers and invokes an active endpoint with exact ProtoXEP namespaces', async () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');

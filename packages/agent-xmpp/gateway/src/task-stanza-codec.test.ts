@@ -16,7 +16,7 @@ import {
   parseTaskStateResult,
 } from './task-stanza-codec.js';
 import type { AgentTaskRecord } from '@agent-xmpp/protocol';
-import { xml } from '@xmpp/xml';
+import { Parser, xml, type Element } from '@xmpp/xml';
 
 const TASK_NS = 'urn:xmpp:agent-task:0';
 const HASH_VALUE = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
@@ -46,6 +46,14 @@ function invocation(
     ),
     ...extraPayloads,
   );
+}
+
+function parseStreamElements(source: string): Element[] {
+  const parser = new Parser();
+  const elements: Element[] = [];
+  parser.on('element', (element) => elements.push(element));
+  parser.write(source);
+  return elements;
 }
 
 const task: AgentTaskRecord = {
@@ -191,6 +199,50 @@ describe('agent task stanza codec', () => {
     expect(() => parseTaskInvocation(wrongMedia)).toThrow();
   });
 
+  it('requires a normalized bare endpoint target and a valid XEP-0082 deadline', () => {
+    const resourceTarget = invocation();
+    resourceTarget.attrs.to = 'target@agents.test/runtime';
+    expect(() => parseTaskInvocation(resourceTarget)).toThrow();
+
+    const impossibleDeadline = invocation({}, [
+      xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+      xml('arguments', { 'media-type': 'application/json' }, '{}'),
+      xml('deadline', {}, '2026-02-29T10:00:00Z'),
+    ]);
+    expect(() => parseTaskInvocation(impossibleDeadline)).toThrow();
+
+    const offsetDeadline = invocation({}, [
+      xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, HASH_VALUE)),
+      xml('arguments', { 'media-type': 'application/json' }, '{}'),
+      xml('deadline', {}, '2026-07-29T10:00:00+03:00'),
+    ]);
+    expect(parseTaskInvocation(offsetDeadline)?.deadline).toBe('2026-07-29T10:00:00+03:00');
+  });
+
+  it('concatenates adjacent JSON text and XML CDATA boundaries without changing string content', () => {
+    const adjacent = invocation();
+    const argumentsElement = adjacent.getChild('invoke', TASK_NS)!.getChild('arguments')!;
+    argumentsElement.children = ['{"message":"a', ' b ', 'c"}'];
+    expect(parseTaskInvocation(adjacent)?.arguments).toEqual({ message: 'a b c' });
+
+    const [fromCdata] = parseStreamElements(
+      `<stream><iq type="set" from="caller@agents.test/device" to="target@agents.test"><invoke xmlns="${TASK_NS}" request-id="${'r'.repeat(22)}" tool="review" api-version="v1"><manifest-hash><hash xmlns="urn:xmpp:hashes:2" algo="sha-256">${HASH_VALUE}</hash></manifest-hash><arguments media-type="application/json"><![CDATA[{"message":"a]]><![CDATA[ b c"}]]></arguments></invoke></iq></stream>`,
+    );
+    expect(parseTaskInvocation(fromCdata!)?.arguments).toEqual({ message: 'a b c' });
+  });
+
+  it('decodes predefined XML entities but never emits an XXE-bearing stanza', () => {
+    const [withEntity] = parseStreamElements(
+      `<stream><iq type="set" from="caller@agents.test/device" to="target@agents.test"><invoke xmlns="${TASK_NS}" request-id="${'r'.repeat(22)}" tool="review" api-version="v1"><manifest-hash><hash xmlns="urn:xmpp:hashes:2" algo="sha-256">${HASH_VALUE}</hash></manifest-hash><arguments media-type="application/json">{"operator":"&amp;"}</arguments></invoke></iq></stream>`,
+    );
+    expect(parseTaskInvocation(withEntity!)?.arguments).toEqual({ operator: '&' });
+
+    const unsafe = parseStreamElements(
+      '<stream><!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><message><event>&xxe;</event></message></stream>',
+    );
+    expect(unsafe).toEqual([]);
+  });
+
   it('does NOT request a delivery receipt (side-effecting; no blind resend)', () => {
     // Task invocations rely on their own lifecycle-event acks + idempotency, not XEP-0184,
     // so a lost receipt can never trigger a duplicate (re-executing) invocation.
@@ -333,6 +385,45 @@ describe('agent task stanza codec', () => {
       ),
       'JSON',
     ],
+    [
+      'an unexpected event attribute',
+      xml(
+        'message',
+        { type: 'normal' },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': task.taskId,
+            'event-id': 'event-abcdefghijklmnopqrstuv',
+            revision: '1',
+            type: 'progress',
+            unexpected: 'value',
+          },
+          '{"percent":50}',
+        ),
+      ),
+      'unsupported attribute',
+    ],
+    [
+      'nested XML in an event payload',
+      xml(
+        'message',
+        { type: 'normal' },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': task.taskId,
+            'event-id': 'event-abcdefghijklmnopqrstuv',
+            revision: '1',
+            type: 'progress',
+          },
+          xml('json', {}, '{"percent":50}'),
+        ),
+      ),
+      'character data only',
+    ],
   ])('rejects %s', (_label, stanza, message) => {
     expect(() => parseTaskEvent(stanza)).toThrow(message);
   });
@@ -346,7 +437,10 @@ describe('agent task stanza codec', () => {
       created: task.createdAt,
       retainUntil: task.retainUntil,
     };
-    expect(parseAcceptedResult(buildAcceptedResult(request, accepted, task.targetJid))).toEqual(accepted);
+    const stanza = buildAcceptedResult(request, accepted, task.targetJid);
+    expect(parseAcceptedResult(stanza)).toEqual(accepted);
+    stanza.getChild('accepted', TASK_NS)!.attrs.created = '2026-02-29T10:00:00Z';
+    expect(() => parseAcceptedResult(stanza)).toThrow();
   });
 
   it('builds cancellation, input, and recovery IQs with the remote task identifier', () => {
@@ -403,6 +497,11 @@ describe('agent task stanza codec', () => {
       revision: 5,
       resultAvailable: true,
     });
+    state.getChild('task-state', TASK_NS)!.attrs.endpoint = `${task.targetJid}/runtime`;
+    expect(() => parseTaskStateResult(state)).toThrow();
+    state.getChild('task-state', TASK_NS)!.attrs.endpoint = task.targetJid;
+    state.getChild('task-state', TASK_NS)!.attrs.updated = '2026-07-29T24:00:00Z';
+    expect(() => parseTaskStateResult(state)).toThrow();
 
     const result = xml(
       'iq',
