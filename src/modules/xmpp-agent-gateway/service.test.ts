@@ -206,6 +206,7 @@ describe('remote ProtoXEP task service', () => {
     );
     await service.acceptRemoteEvent(event);
     await service.acceptRemoteEvent(event);
+    expect(store.listEvents(task.taskId)).toHaveLength(1);
     await expect(
       service.acceptRemoteEvent({
         ...event,
@@ -213,6 +214,28 @@ describe('remote ProtoXEP task service', () => {
         payload: { state: 'cancelling', updatedAt: '2026-07-28T00:01:00.000Z' },
       }),
     ).rejects.toThrowError('conflicting task event revision');
+    expect(store.getTask(task.taskId)).toMatchObject({ state: 'running', revision: 1 });
+    expect(store.listEvents(task.taskId)).toHaveLength(1);
+    for (const [type, payload] of [
+      ['status', { state: 'running' }],
+      ['progress', { percent: Number.NaN }],
+      ['input_required', { requestId: 'too-short' }],
+      ['completed', { result: { structuredContent: { missing: 'content' } } }],
+      ['failed', { error: { code: 'failed', message: '', retryable: false } }],
+      ['cancelled', { unexpected: true }],
+    ] as const) {
+      await expect(
+        service.acceptRemoteEvent({
+          ...event,
+          eventId: `remote-invalid-${type}-event`,
+          revision: 2,
+          type,
+          payload,
+        }),
+      ).rejects.toThrowError('task event schema validation failed');
+      expect(store.getTask(task.taskId)).toMatchObject({ state: 'running', revision: 1 });
+      expect(store.listEvents(task.taskId)).toHaveLength(1);
+    }
     await service.acceptRemoteEvent({
       taskId: 'remote-task-abcdefghijkl',
       eventId: 'remote-event-gap',

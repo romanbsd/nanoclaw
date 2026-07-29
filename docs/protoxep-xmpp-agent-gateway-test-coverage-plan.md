@@ -587,6 +587,43 @@ dispatch or another transition. The ProtoXEP and `LIFE-015`, `INPUT-011`,
 The next P0.2 slice is revision-gap recovery and negative lifecycle-event
 handling, followed by the P0.3 cross-principal authorization matrix.
 
+## Sixth implementation slice
+
+Completed on 2026-07-29: the focused **P0.2** revision-gap, replay, and
+negative lifecycle-event slice is implemented.
+
+Coverage added:
+
+- identical lifecycle-event replay preserves one durable event and revision;
+- a changed event at an already committed revision is rejected without
+  changing durable history;
+- a received revision gap queries complete remote state and adopts an
+  authoritative non-terminal or terminal snapshot;
+- all six lifecycle payload types reject representative schema-invalid
+  payloads before persistence;
+- lifecycle stanza parsing rejects non-normal message types, duplicate event
+  elements, revision zero, unknown event types, and malformed JSON; and
+- malformed or conflicting recognized lifecycle messages are logged and
+  dropped without leaking into ordinary chat delivery.
+
+The implementation audit found and fixed a correctness defect at the XMPP
+message boundary: lifecycle parse, schema, conflict, and unrecoverable-gap
+errors escaped a fire-and-forget stanza callback as rejected promises. The
+router now contains these peer protocol errors, logs them, and drops the
+recognized lifecycle stanza. The codec also enforces the previously implicit
+single-event and normal-message wire shape.
+
+The ProtoXEP was incomplete about malformed recognized lifecycle messages. It
+now explicitly requires whole-stanza drop and logging, prohibits fallback to
+ordinary chat, and distinguishes malformed known-namespace events from
+unsupported message extensions as required by RFC 6120. `EVENT-009` records
+the new conformance obligation.
+
+The next slice is **P0.3 cross-principal authorization**: same bare JID on
+another resource, different local principal, tenant peer, unknown sender, and
+federated principal across state, result, cancel, input, and lifecycle-event
+surfaces.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:

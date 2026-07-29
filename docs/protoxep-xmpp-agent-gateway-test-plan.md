@@ -458,6 +458,8 @@ should be used for a true interoperability claim.
 - [ ] **EVENT-007 required** — `task-result` contains the same object as the
       corresponding immutable terminal event payload.
 - [ ] **EVENT-008 required** — Reject any event payload that fails validation.
+- [ ] **EVENT-009 required** — A malformed recognized lifecycle-event message
+      is logged and dropped as a whole; it is never delivered as ordinary chat.
 
 ## 8. Task Execution profile
 

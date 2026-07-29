@@ -89,6 +89,117 @@ describe('agent task stanza codec', () => {
     expect(parseTaskEvent(stanza)).toEqual(event);
   });
 
+  it.each([
+    [
+      'a non-normal message type',
+      xml(
+        'message',
+        { type: 'chat' },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': task.taskId,
+            'event-id': 'event-abcdefghijklmnopqrstuv',
+            revision: '1',
+            type: 'progress',
+          },
+          '{"percent":50}',
+        ),
+      ),
+      'invalid task event message type',
+    ],
+    [
+      'multiple lifecycle events',
+      xml(
+        'message',
+        { type: 'normal' },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': task.taskId,
+            'event-id': 'event-abcdefghijklmnopqrstuv',
+            revision: '1',
+            type: 'progress',
+          },
+          '{"percent":25}',
+        ),
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': task.taskId,
+            'event-id': 'event-bcdefghijklmnopqrstuvw',
+            revision: '2',
+            type: 'progress',
+          },
+          '{"percent":50}',
+        ),
+      ),
+      'exactly one event',
+    ],
+    [
+      'revision zero',
+      xml(
+        'message',
+        { type: 'normal' },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': task.taskId,
+            'event-id': 'event-abcdefghijklmnopqrstuv',
+            revision: '0',
+            type: 'progress',
+          },
+          '{"percent":50}',
+        ),
+      ),
+      'invalid task event revision',
+    ],
+    [
+      'an unknown event type',
+      xml(
+        'message',
+        { type: 'normal' },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': task.taskId,
+            'event-id': 'event-abcdefghijklmnopqrstuv',
+            revision: '1',
+            type: 'mystery',
+          },
+          '{}',
+        ),
+      ),
+      'unknown task event type',
+    ],
+    [
+      'invalid JSON',
+      xml(
+        'message',
+        { type: 'normal' },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': task.taskId,
+            'event-id': 'event-abcdefghijklmnopqrstuv',
+            revision: '1',
+            type: 'progress',
+          },
+          '{"percent":',
+        ),
+      ),
+      'JSON',
+    ],
+  ])('rejects %s', (_label, stanza, message) => {
+    expect(() => parseTaskEvent(stanza)).toThrow(message);
+  });
+
   it('round-trips durable revision-zero acceptance', () => {
     const request = buildTaskInvocation(task);
     const accepted = {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { xml } from '@xmpp/xml';
 
 import type { GatewayConfig } from './config.js';
@@ -28,6 +28,8 @@ const mailbox: GatewayRuntimeMailbox = {
   deliverFormResponse: async () => undefined,
   deliverTaskEvent: async () => undefined,
 };
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('StanzaRouter presence subscriptions', () => {
   it('persists server probes as durable routes and removes explicit unsubscriptions', async () => {
@@ -60,5 +62,75 @@ describe('StanzaRouter presence subscriptions', () => {
       { subscriberJid: 'john@example.test', subscribed: true },
       { subscriberJid: 'john@example.test', subscribed: false },
     ]);
+  });
+});
+
+describe('StanzaRouter task lifecycle events', () => {
+  it.each([
+    [
+      'malformed wire syntax',
+      xml(
+        'message',
+        {
+          from: 'remote@remote.test',
+          to: config.defaultAgentJid,
+          type: 'normal',
+        },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': 'remote-task-abcdefghijkl',
+            'event-id': 'remote-event-abcdefghijklm',
+            revision: '0',
+            type: 'progress',
+          },
+          '{"percent":50}',
+        ),
+      ),
+      async () => undefined,
+    ],
+    [
+      'a mailbox protocol rejection',
+      xml(
+        'message',
+        {
+          from: 'remote@remote.test',
+          to: config.defaultAgentJid,
+          type: 'normal',
+        },
+        xml(
+          'event',
+          {
+            xmlns: 'urn:xmpp:agent-task:0',
+            'task-id': 'remote-task-abcdefghijkl',
+            'event-id': 'remote-event-abcdefghijklm',
+            revision: '1',
+            type: 'progress',
+          },
+          '{"percent":50}',
+        ),
+      ),
+      async () => {
+        throw new Error('conflicting task event revision');
+      },
+    ],
+  ])('logs and drops %s without leaking it into ordinary messages', async (_label, stanza, deliverTaskEvent) => {
+    const deliverInbound = vi.fn(async () => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const router = new StanzaRouter(
+      config,
+      {
+        deliverInbound,
+        deliverFormResponse: async () => undefined,
+        deliverTaskEvent,
+      },
+      async () => undefined,
+    );
+
+    await expect(router.handleIncoming(stanza)).resolves.toBeUndefined();
+
+    expect(deliverInbound).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith('[xmpp-gateway] invalid task lifecycle event:', expect.any(String));
   });
 });

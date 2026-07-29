@@ -401,8 +401,12 @@ export function parseTaskEvent(
   namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): TaskWireEvent | null {
   if (stanza.name !== 'message') return null;
-  const event = stanza.getChild('event', namespaces.task);
-  if (!event) return null;
+  const events = stanza.getChildren('event', namespaces.task);
+  if (events.length === 0) return null;
+  if (events.length !== 1) throw new Error('task event message must contain exactly one event');
+  const messageType = String(stanza.attrs.type ?? 'normal');
+  if (messageType !== 'normal') throw new Error('invalid task event message type');
+  const event = events[0]!;
   const type = String(event.attrs.type ?? '') as AgentTaskEventType;
   if (!taskEventTypes.includes(type)) {
     throw new Error('unknown task event type');

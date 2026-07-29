@@ -88,9 +88,13 @@ export class StanzaRouter {
     // C2S inbox receives agent self-sent stanzas (outbound loopback) — drop them.
     if (fromBare && agentBare && fromBare === agentBare) return;
     const namespaces = this.config.protocolNamespaces ?? DEFAULT_PROTOCOL_NAMESPACES;
-    const taskEvent = parseTaskEvent(stanza, namespaces);
-    if (taskEvent) {
-      await this.mailbox.deliverTaskEvent(taskEvent);
+    if (stanza.getChildren('event', namespaces.task).length > 0) {
+      try {
+        const taskEvent = parseTaskEvent(stanza, namespaces);
+        if (taskEvent) await this.mailbox.deliverTaskEvent(taskEvent);
+      } catch (err) {
+        console.error('[xmpp-gateway] invalid task lifecycle event:', err instanceof Error ? err.message : err);
+      }
       return;
     }
 
