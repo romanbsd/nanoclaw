@@ -1024,6 +1024,50 @@ Progress after this slice:
   administrative IQ/authorization matrix are covered; the normative manifest
   boundary matrix and real-XMPP lifecycle checks remain.
 
+## Fifteenth implementation slice
+
+Completed on 2026-07-30: the **P1.1 normative manifest boundary matrix**
+sub-slice is implemented. The authoritative ProtoXEP is unchanged.
+
+Coverage added:
+
+- every required top-level, agent, implementation, and tool member;
+- every declared string maximum, the 64-character API-version boundary, the
+  2,048-character public-URI boundary, the endpoint-JID schema ceiling, and the
+  4,096-tool maximum;
+- manifest constants, patterns, minimum lengths, integer timeout constraints,
+  and the default-timeout/maximum-timeout relationship;
+- extension placement: URI-valued tool extension names are accepted, while
+  top-level, agent, implementation, non-URI tool, uppercase-scheme, and unknown
+  XMPP-extension members are rejected;
+- duplicate tool names, permissions, and tags;
+- exact preservation of absent MCP annotations and explicit `false` hints; and
+- strict public HTTPS URI cases, including valid percent encoding and IPv6,
+  plus malformed text that a WHATWG URL parser would otherwise normalize.
+
+Implementation fix:
+
+- public `agent.homepage` and `agent.avatarUrl` validation now checks the
+  original wire value as RFC 3986 text before constructing a URL. It rejects
+  raw spaces, controls, backslashes, non-ASCII URI characters, malformed
+  percent escapes, empty ports, and fragments. Previously Node's URL parser
+  normalized and accepted these values even though the ProtoXEP requires an
+  absolute lowercase HTTPS URI whose HTTP components satisfy RFC 9110.
+
+Spec reconciliation:
+
+- no ProtoXEP change was needed. The prose deliberately requires application
+  validation independently of the annotation-only JSON Schema `format`
+  keyword, and the implementation was corrected to enforce that rule.
+
+Progress after this slice:
+
+- overall prioritized plan: **5/12 complete = 41.7%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- P1.1 remains in progress: focused manifest, storage, restart, and
+  administrative coverage is complete; real-XMPP immutable lifecycle and
+  restart checks remain.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:

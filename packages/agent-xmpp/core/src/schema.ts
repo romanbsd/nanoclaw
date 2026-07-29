@@ -152,9 +152,24 @@ export function validateManifest(value: unknown): AgentApiManifest {
 }
 
 function isPublicProfileHttpsUri(value: string): boolean {
-  if (!value.startsWith('https://') || !URL.canParse(value)) return false;
+  if (
+    !value.startsWith('https://') ||
+    !/^[A-Za-z0-9\-._~:/?[\]@!$&'()*+,;=%]+$/.test(value) ||
+    /%(?![0-9A-Fa-f]{2})/.test(value) ||
+    !URL.canParse(value)
+  ) {
+    return false;
+  }
+  const authority = value.slice('https://'.length).split(/[/?]/, 1)[0]!;
+  if (authority.endsWith(':')) return false;
   const uri = new URL(value);
-  return uri.protocol === 'https:' && uri.hostname.length > 0 && uri.username === '' && uri.password === '';
+  return (
+    uri.protocol === 'https:' &&
+    uri.hostname.length > 0 &&
+    uri.username === '' &&
+    uri.password === '' &&
+    uri.hash === ''
+  );
 }
 
 export function registeredTools(manifest: AgentApiManifest): RegisteredTool[] {

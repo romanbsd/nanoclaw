@@ -9,10 +9,38 @@ import {
   digestJson,
   parseManifestJson,
   preflightSchema,
+  registeredTools,
+  validateManifest,
   validateJson,
   validateJsonBounded,
   validateTaskEventPayload,
 } from './schema.js';
+
+function manifestFixture(): Record<string, unknown> {
+  return {
+    manifestSpecVersion: '0',
+    agent: {
+      jid: 'agent@test',
+      name: 'agent',
+      title: 'Agent',
+      description: 'Description',
+      version: '1',
+      vendor: 'Vendor',
+    },
+    implementation: { name: 'implementation', version: '1' },
+    mcpProtocolVersion: '2025-11-25',
+    tools: [{ name: 'tool', inputSchema: {} }],
+  };
+}
+
+function deletePath(value: Record<string, unknown>, path: string[]): void {
+  const parent = path.slice(0, -1).reduce<Record<string, unknown>>((current, member) => {
+    const next = current[member];
+    if (!next || typeof next !== 'object' || Array.isArray(next)) throw new Error(`invalid fixture path: ${path}`);
+    return next as Record<string, unknown>;
+  }, value);
+  delete parent[path.at(-1)!];
+}
 
 afterAll(async () => {
   await closeSchemaWorkers();
@@ -75,6 +103,276 @@ describe('ProtoXEP JSON contract', () => {
   });
 
   it.each([
+    ['manifestSpecVersion', ['manifestSpecVersion']],
+    ['agent', ['agent']],
+    ['tools', ['tools']],
+    ['agent.jid', ['agent', 'jid']],
+    ['agent.name', ['agent', 'name']],
+    ['agent.version', ['agent', 'version']],
+    ['implementation.name', ['implementation', 'name']],
+    ['implementation.version', ['implementation', 'version']],
+    ['tools[].name', ['tools', '0', 'name']],
+    ['tools[].inputSchema', ['tools', '0', 'inputSchema']],
+  ])('rejects a manifest missing required member %s', (_label, path) => {
+    const value = manifestFixture();
+    if (path[0] === 'tools' && path.length > 1) {
+      const tools = value.tools as Array<Record<string, unknown>>;
+      delete tools[0]![path.at(-1)!];
+    } else {
+      deletePath(value, path);
+    }
+    expect(() => validateManifest(value)).toThrow();
+  });
+
+  it.each([
+    [
+      'agent.name',
+      128,
+      (text) => ({ ...manifestFixture(), agent: { ...(manifestFixture().agent as object), name: text } }),
+    ],
+    [
+      'agent.title',
+      256,
+      (text) => ({ ...manifestFixture(), agent: { ...(manifestFixture().agent as object), title: text } }),
+    ],
+    [
+      'agent.description',
+      4096,
+      (text) => ({ ...manifestFixture(), agent: { ...(manifestFixture().agent as object), description: text } }),
+    ],
+    [
+      'agent.vendor',
+      256,
+      (text) => ({ ...manifestFixture(), agent: { ...(manifestFixture().agent as object), vendor: text } }),
+    ],
+    ['implementation.name', 128, (text) => ({ ...manifestFixture(), implementation: { name: text, version: '1' } })],
+    [
+      'implementation.version',
+      128,
+      (text) => ({ ...manifestFixture(), implementation: { name: 'implementation', version: text } }),
+    ],
+    ['tool.title', 256, (text) => ({ ...manifestFixture(), tools: [{ name: 'tool', title: text, inputSchema: {} }] })],
+    [
+      'tool.description',
+      8192,
+      (text) => ({ ...manifestFixture(), tools: [{ name: 'tool', description: text, inputSchema: {} }] }),
+    ],
+    [
+      'requiredPermissions[]',
+      256,
+      (text) => ({
+        ...manifestFixture(),
+        tools: [
+          {
+            name: 'tool',
+            inputSchema: {},
+            'urn:xmpp:agent-api:0': { requiredPermissions: [text] },
+          },
+        ],
+      }),
+    ],
+    [
+      'tags[]',
+      128,
+      (text) => ({
+        ...manifestFixture(),
+        tools: [{ name: 'tool', inputSchema: {}, 'urn:xmpp:agent-api:0': { tags: [text] } }],
+      }),
+    ],
+  ] satisfies Array<[string, number, (text: string) => unknown]>)(
+    'accepts the %s maximum and rejects maximum + 1',
+    (_label, maximum, create) => {
+      expect(() => validateManifest(create('x'.repeat(maximum)))).not.toThrow();
+      expect(() => validateManifest(create('x'.repeat(maximum + 1)))).toThrow();
+    },
+  );
+
+  it('enforces public URI, tool-count, endpoint-JID, and API-version maxima at their boundaries', () => {
+    const uriPrefix = 'https://example.test/';
+    for (const member of ['homepage', 'avatarUrl']) {
+      const atLimit = {
+        ...manifestFixture(),
+        agent: {
+          ...(manifestFixture().agent as object),
+          [member]: `${uriPrefix}${'x'.repeat(2048 - uriPrefix.length)}`,
+        },
+      };
+      expect(() => validateManifest(atLimit)).not.toThrow();
+      const overLimit = structuredClone(atLimit);
+      (overLimit.agent as Record<string, string>)[member] += 'x';
+      expect(() => validateManifest(overLimit)).toThrow();
+    }
+
+    const atToolLimit = {
+      ...manifestFixture(),
+      tools: Array.from({ length: 4096 }, (_, index) => ({ name: `tool-${index}`, inputSchema: {} })),
+    };
+    expect(() => validateManifest(atToolLimit)).not.toThrow();
+    expect(() =>
+      validateManifest({
+        ...atToolLimit,
+        tools: [...atToolLimit.tools, { name: 'tool-over-limit', inputSchema: {} }],
+      }),
+    ).toThrow();
+
+    expect(() =>
+      validateManifest({
+        ...manifestFixture(),
+        agent: { ...(manifestFixture().agent as object), jid: `${'a'.repeat(3068)}@x.y` },
+      }),
+    ).toThrow();
+    expect(() =>
+      validateManifest({
+        ...manifestFixture(),
+        agent: { ...(manifestFixture().agent as object), version: 'v'.repeat(64) },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validateManifest({
+        ...manifestFixture(),
+        agent: { ...(manifestFixture().agent as object), version: 'v'.repeat(65) },
+      }),
+    ).toThrow();
+  });
+
+  it('rejects invalid manifest constants, patterns, and minimum values', () => {
+    for (const invalid of [
+      { ...manifestFixture(), manifestSpecVersion: '1' },
+      { ...manifestFixture(), agent: { ...(manifestFixture().agent as object), name: '' } },
+      { ...manifestFixture(), implementation: { name: '', version: '1' } },
+      { ...manifestFixture(), implementation: { name: 'implementation', version: '' } },
+      { ...manifestFixture(), mcpProtocolVersion: '2025-1-1' },
+      { ...manifestFixture(), tools: [{ name: '', inputSchema: {} }] },
+      {
+        ...manifestFixture(),
+        tools: [{ name: 'tool', inputSchema: {}, 'urn:xmpp:agent-api:0': { requiredPermissions: [''] } }],
+      },
+      {
+        ...manifestFixture(),
+        tools: [{ name: 'tool', inputSchema: {}, 'urn:xmpp:agent-api:0': { tags: [''] } }],
+      },
+      {
+        ...manifestFixture(),
+        tools: [{ name: 'tool', inputSchema: {}, 'urn:xmpp:agent-api:0': { defaultTimeoutSeconds: 0 } }],
+      },
+      {
+        ...manifestFixture(),
+        tools: [{ name: 'tool', inputSchema: {}, 'urn:xmpp:agent-api:0': { maximumTimeoutSeconds: 1.5 } }],
+      },
+    ]) {
+      expect(() => validateManifest(invalid)).toThrow();
+    }
+  });
+
+  it('enforces tool extension placement, URI-valued names, uniqueness, and XMPP extension constraints', () => {
+    expect(() =>
+      validateManifest({
+        ...manifestFixture(),
+        tools: [{ name: 'tool', inputSchema: {}, 'https://example.test/tool-extension': { custom: true } }],
+      }),
+    ).not.toThrow();
+
+    for (const invalid of [
+      { ...manifestFixture(), 'https://example.test/top-level': {} },
+      {
+        ...manifestFixture(),
+        agent: { ...(manifestFixture().agent as object), 'https://example.test/agent-extension': {} },
+      },
+      {
+        ...manifestFixture(),
+        implementation: {
+          ...(manifestFixture().implementation as object),
+          'https://example.test/implementation-extension': {},
+        },
+      },
+      { ...manifestFixture(), tools: [{ name: 'tool', inputSchema: {}, custom: true }] },
+      { ...manifestFixture(), tools: [{ name: 'tool', inputSchema: {}, 'HTTPS://example.test/extension': {} }] },
+      {
+        ...manifestFixture(),
+        tools: [{ name: 'tool', inputSchema: {}, 'urn:xmpp:agent-api:0': { unknown: true } }],
+      },
+      {
+        ...manifestFixture(),
+        tools: [
+          { name: 'duplicate', inputSchema: {} },
+          { name: 'duplicate', inputSchema: {} },
+        ],
+      },
+      {
+        ...manifestFixture(),
+        tools: [
+          {
+            name: 'tool',
+            inputSchema: {},
+            'urn:xmpp:agent-api:0': { requiredPermissions: ['same', 'same'] },
+          },
+        ],
+      },
+      {
+        ...manifestFixture(),
+        tools: [{ name: 'tool', inputSchema: {}, 'urn:xmpp:agent-api:0': { tags: ['same', 'same'] } }],
+      },
+      {
+        ...manifestFixture(),
+        tools: [
+          {
+            name: 'tool',
+            inputSchema: {},
+            'urn:xmpp:agent-api:0': { defaultTimeoutSeconds: 2, maximumTimeoutSeconds: 1 },
+          },
+        ],
+      },
+    ]) {
+      expect(() => validateManifest(invalid)).toThrow();
+    }
+  });
+
+  it('rejects HTTPS values that URL parsing would normalize instead of accepting as RFC 3986 text', () => {
+    for (const homepage of [
+      'https://example.test/a b',
+      'https://example.test/a\\b',
+      'https://example.test/%',
+      'https://example.test/%zz',
+      'https://example.test/\n',
+      'https://éxample.test/profile',
+      'https://example.test:',
+      'https://example.test/#fragment',
+    ]) {
+      expect(() =>
+        validateManifest({
+          ...manifestFixture(),
+          agent: { ...(manifestFixture().agent as object), homepage },
+        }),
+      ).toThrow();
+    }
+    expect(() =>
+      validateManifest({
+        ...manifestFixture(),
+        agent: {
+          ...(manifestFixture().agent as object),
+          homepage: 'https://example.test/a%20b?language=en',
+          avatarUrl: 'https://[2001:db8::1]/avatar.png',
+        },
+      }),
+    ).not.toThrow();
+  });
+
+  it('preserves annotation absence and explicit false hints without inventing defaults', () => {
+    const absent = validateManifest(manifestFixture());
+    expect(Object.hasOwn(absent.tools[0]!, 'annotations')).toBe(false);
+    expect(Object.hasOwn(registeredTools(absent)[0]!, 'annotations')).toBe(false);
+
+    const explicit = validateManifest({
+      ...manifestFixture(),
+      tools: [{ name: 'tool', inputSchema: {}, annotations: { readOnlyHint: false, destructiveHint: false } }],
+    });
+    expect(registeredTools(explicit)[0]?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+    });
+  });
+
+  it.each([
     ['one-character API version', 'v', true],
     ['64-character API version', 'v'.repeat(64), true],
     ['empty API version', '', false],
@@ -111,20 +409,17 @@ describe('ProtoXEP JSON contract', () => {
     'a·b@test',
     'agent@a·b.test',
     'agent@[not-ipv6]',
-  ])(
-    'rejects non-normalized endpoint JID %s before registration digesting',
-    (jid) => {
-      expect(() =>
-        parseManifestJson(
-          JSON.stringify({
-            manifestSpecVersion: '0',
-            agent: { jid, name: 'a', version: 'v1' },
-            tools: [],
-          }),
-        ),
-      ).toThrow('normalized endpoint bare JID');
-    },
-  );
+  ])('rejects non-normalized endpoint JID %s before registration digesting', (jid) => {
+    expect(() =>
+      parseManifestJson(
+        JSON.stringify({
+          manifestSpecVersion: '0',
+          agent: { jid, name: 'a', version: 'v1' },
+          tools: [],
+        }),
+      ),
+    ).toThrow('normalized endpoint bare JID');
+  });
 
   it('accepts a normalized internationalized endpoint JID', () => {
     const manifest = parseManifestJson(
