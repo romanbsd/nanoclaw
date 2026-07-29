@@ -24,12 +24,12 @@ The following suites were executed during this assessment:
 | `@agent-xmpp/core`             |                7 tests in 2 files |
 | `@agent-xmpp/gateway`          |             104 tests in 19 files |
 | `@agent-xmpp/sqlite`           |                3 tests in 2 files |
-| NanoClaw gateway/channel tests |               31 tests in 9 files |
+| NanoClaw gateway/channel tests |               37 tests in 9 files |
 | Bun container-runner tests     | 183 passed, 1 skipped in 28 files |
 | Embedded Openfire E2E          |               20 live checkpoints |
 | Federated Openfire E2E         |                4 live checkpoints |
 
-Total freshly executed: 341 passing automated tests in 62 files, with one
+Total freshly executed: 347 passing automated tests in 62 files, with one
 intentional skip, plus 24 passing live E2E checkpoints.
 
 The previously failing container-runner contract is now resolved:
@@ -53,35 +53,35 @@ Status meanings:
 - **Minimal** — only a narrow or indirect assertion exists.
 - **Missing** — no concrete current test was found.
 
-| Protocol area                        | Status                        | Current evidence                                                               | Important gaps                                                                              |
-| ------------------------------------ | ----------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| Fixed namespaces and strict JSON     | Strong                        | `protocol.test.ts`, `schema.test.ts`, config tests                             | Full invalid identifier and XML grammar matrices                                            |
-| Component connection supervision     | Strong                        | `xmpp-component.test.ts`, `xmpp-keepalive.test.ts`, live Openfire outage       | Transport confidentiality and credential rotation                                           |
-| Gateway discovery                    | Strong                        | discovery codec tests, IQ handler tests, embedded E2E                          | Directory-node `disco#info`, hidden/nonexistent equivalence across every entity             |
-| Directory RSM and visibility         | Partial                       | codec paging test, embedded listing, federated default deny                    | Forward/backward boundary matrix, visibility-scoped counts, concurrent page stability       |
-| Jabber Search                        | Partial                       | search plugin tests and embedded search                                        | RSM search paging, visible-only counts, hidden-only queries over live policy                |
-| Endpoint/tool discovery              | Strong happy path             | discovery codec tests and embedded E2E                                         | Malformed/noncanonical nodes, old-version pinning after activation changes                  |
-| Schema retrieval                     | Partial                       | canonical hash/unit tests and live input/output retrieval                      | Mismatched-hash wire error, missing/invalid fields, full dialect and resource-budget matrix |
-| Manifest validation/canonicalization | Strong                        | RFC 8785, duplicate-key, Unicode, vocabulary, dynamic-reference tests          | Complete normative manifest-schema boundary table and homepage semantics                    |
-| Registration immutability            | Strong                        | store and IQ handler tests                                                     | Complete admin operation matrix, tombstone restore, removal after retention                 |
-| Task admission/replay                | Strong                        | atomic admission, live dropped acceptance plus gateway restart and replay      | Replay-window expiry and field-by-field fingerprint conflicts                               |
-| Authorization and federation         | Strong policy core            | policy tests and four live federated checkpoints                               | Per-operation cross-principal matrix and federated lifecycle after admission                |
-| Event revisions/deduplication        | Strong at store/service level | exact increment, replay, conflict, gap recovery                                | Live dropped/reordered/duplicated event scenarios and restart persistence                   |
-| Task state/result recovery           | Strong first slice            | live second-resource state, retained result, unauthorized/unknown equivalence  | Expired/cross-tenant equivalence and every lifecycle event type                             |
-| Interactive input                    | Minimal                       | one SQLite transition and expiry test; stanza round trip                       | Live input request/recovery/answer, schema rejection, idempotency, all races                |
-| Cancellation                         | Partial                       | stanza round trip and durable outbound retry                                   | Target-side state transition, authorization, identical replay, settlement races             |
-| Deadlines                            | Minimal                       | schema and state structures indirectly cover the field                         | Pre-admission expiry, accepted deadline settlement, completion/deadline race                |
-| Terminal result semantics            | Partial                       | terminal freeze, `isError=true`, and live retained-result recovery             | Output-schema rejection and every terminal race                                             |
-| Human/task routing separation        | Strong                        | formatter, poll loop, runtime and embedded message tests                       | Direct-delivery crash/deduplication and consent/blocking matrix                             |
-| Error mapping/disclosure             | Partial                       | protocol-error/IQ tests plus live indistinguishable hidden-task errors         | Attacker payload truncation and secret/stack-trace corpus                                   |
-| Resource limits and rate limiting    | Minimal                       | pending-IQ cap, JSON worker bound, search cap                                  | Registration, schema, task, event, result, cold-start, and retention exhaustion             |
-| Opaque model handles                 | Strong unit coverage          | store isolation and container MCP-tool tests                                   | Expiry and stale-handle coverage through the real container boundary                        |
-| Runtime task contract                | Strong                        | arguments, pinned schemas, opaque ownership, and provider-prose isolation pass | Full container-backed remote task execution                                                 |
-| MCP bridge fidelity                  | Partial                       | ordinary MCP tool projection and structured result tests                       | Explicit loss table, cursors, TTL, task-state mapping, metadata round trips                 |
-| Presence/vCard                       | Strong                        | plugin, persistence, restart and embedded tests                                | Public-profile disclosure boundaries and volatile/static capability distinction             |
-| Security hardening                   | Partial                       | default deny, fail-closed permissions, handle isolation                        | XXE, prompt-injection treatment, credential leakage corpus, confused-deputy attempts        |
-| Privacy/accessibility/i18n           | Minimal                       | locale-independent search and JID behavior                                     | Logging/retention checks, side-channel classes, `xml:lang`, accessibility UI checks         |
-| Independent interoperability         | Missing                       | two Openfire domains use the same implementation                               | A second independently developed caller or target                                           |
+| Protocol area                        | Status                        | Current evidence                                                                                                        | Important gaps                                                                              |
+| ------------------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Fixed namespaces and strict JSON     | Strong                        | `protocol.test.ts`, `schema.test.ts`, config tests                                                                      | Full invalid identifier and XML grammar matrices                                            |
+| Component connection supervision     | Strong                        | `xmpp-component.test.ts`, `xmpp-keepalive.test.ts`, live Openfire outage                                                | Transport confidentiality and credential rotation                                           |
+| Gateway discovery                    | Strong                        | discovery codec tests, IQ handler tests, embedded E2E                                                                   | Directory-node `disco#info`, hidden/nonexistent equivalence across every entity             |
+| Directory RSM and visibility         | Partial                       | codec paging test, embedded listing, federated default deny                                                             | Forward/backward boundary matrix, visibility-scoped counts, concurrent page stability       |
+| Jabber Search                        | Partial                       | search plugin tests and embedded search                                                                                 | RSM search paging, visible-only counts, hidden-only queries over live policy                |
+| Endpoint/tool discovery              | Strong happy path             | discovery codec tests and embedded E2E                                                                                  | Malformed/noncanonical nodes, old-version pinning after activation changes                  |
+| Schema retrieval                     | Partial                       | canonical hash/unit tests and live input/output retrieval                                                               | Mismatched-hash wire error, missing/invalid fields, full dialect and resource-budget matrix |
+| Manifest validation/canonicalization | Strong                        | RFC 8785, duplicate-key, Unicode, vocabulary, dynamic-reference tests                                                   | Complete normative manifest-schema boundary table and homepage semantics                    |
+| Registration immutability            | Strong                        | store and IQ handler tests                                                                                              | Complete admin operation matrix, tombstone restore, removal after retention                 |
+| Task admission/replay                | Strong                        | atomic admission, restart durability, field-by-field conflicts, live dropped acceptance plus gateway restart and replay | Advertised replay-window configuration and live reuse after expiry                          |
+| Authorization and federation         | Strong policy core            | policy tests and four live federated checkpoints                                                                        | Per-operation cross-principal matrix and federated lifecycle after admission                |
+| Event revisions/deduplication        | Strong at store/service level | exact increment, replay, conflict, gap recovery                                                                         | Live dropped/reordered/duplicated event scenarios and restart persistence                   |
+| Task state/result recovery           | Strong first slice            | live second-resource state, retained result, unauthorized/unknown equivalence, focused cross-tenant equivalence         | Live expired/cross-tenant equivalence and every lifecycle event type                        |
+| Interactive input                    | Minimal                       | one SQLite transition and expiry test; stanza round trip                                                                | Live input request/recovery/answer, schema rejection, idempotency, all races                |
+| Cancellation                         | Partial                       | stanza round trip and durable outbound retry                                                                            | Target-side state transition, authorization, identical replay, settlement races             |
+| Deadlines                            | Minimal                       | schema and state structures indirectly cover the field                                                                  | Pre-admission expiry, accepted deadline settlement, completion/deadline race                |
+| Terminal result semantics            | Partial                       | terminal freeze, `isError=true`, and live retained-result recovery                                                      | Output-schema rejection and every terminal race                                             |
+| Human/task routing separation        | Strong                        | formatter, poll loop, runtime and embedded message tests                                                                | Direct-delivery crash/deduplication and consent/blocking matrix                             |
+| Error mapping/disclosure             | Partial                       | protocol-error/IQ tests plus live indistinguishable hidden-task errors                                                  | Attacker payload truncation and secret/stack-trace corpus                                   |
+| Resource limits and rate limiting    | Minimal                       | pending-IQ cap, JSON worker bound, search cap                                                                           | Registration, schema, task, event, result, cold-start, and retention exhaustion             |
+| Opaque model handles                 | Strong unit coverage          | store isolation and container MCP-tool tests                                                                            | Expiry and stale-handle coverage through the real container boundary                        |
+| Runtime task contract                | Strong                        | arguments, pinned schemas, opaque ownership, and provider-prose isolation pass                                          | Full container-backed remote task execution                                                 |
+| MCP bridge fidelity                  | Partial                       | ordinary MCP tool projection and structured result tests                                                                | Explicit loss table, cursors, TTL, task-state mapping, metadata round trips                 |
+| Presence/vCard                       | Strong                        | plugin, persistence, restart and embedded tests                                                                         | Public-profile disclosure boundaries and volatile/static capability distinction             |
+| Security hardening                   | Partial                       | default deny, fail-closed permissions, handle isolation                                                                 | XXE, prompt-injection treatment, credential leakage corpus, confused-deputy attempts        |
+| Privacy/accessibility/i18n           | Minimal                       | locale-independent search and JID behavior                                                                              | Logging/retention checks, side-channel classes, `xml:lang`, accessibility UI checks         |
+| Independent interoperability         | Missing                       | two Openfire domains use the same implementation                                                                        | A second independently developed caller or target                                           |
 
 ## Priority principles
 
@@ -153,6 +153,16 @@ Add focused store/service tests for:
 - request-ID reuse with each individual fingerprint field changed;
 - reuse after all promised retention has expired; and
 - restart after database commit but before dispatch or IQ response.
+
+Implemented in the second slice:
+
+- repository reopen preserves the admitted task and single dispatch;
+- identical replay is resolved before endpoint state and capacity checks;
+- changes to tool, API version, manifest hash, arguments, or deadline conflict;
+- caller and target bare JIDs independently scope the request ID;
+- a live task retains replay identity even after the nominal replay window;
+- terminal expiry permits the request ID to create new work; and
+- a later task deadline extends task and replay retention.
 
 Acceptance criteria:
 
@@ -458,8 +468,26 @@ The slice exposed two implementation defects, both fixed with regression
 coverage: the model-facing invocation omitted the pinned operation schema, and
 IQ error responses omitted the original request payload required by XMPP.
 
-The next P0.1 work is the focused store/service retention and fingerprint
-matrix, followed by expired and cross-tenant live recovery equivalence.
+## Second implementation slice
+
+Completed on 2026-07-29: the focused **P0.1** durability, replay precedence,
+fingerprint, identity-scope, and retention matrix is implemented. Repository
+restart preserves the admitted task and its one dispatch; retries cannot be
+rejected merely because capacity or endpoint state changed after acceptance;
+and replay identity is not swept while its task is still live.
+
+This slice exposed and fixed three correctness defects:
+
+1. replay lookup occurred after mutable admission checks, so an accepted retry
+   could incorrectly fail after capacity or endpoint state changed;
+2. replay rows could expire while their nonterminal task was still live, and a
+   deadline later than result retention did not extend task retention; and
+3. optional operation fields containing `undefined` reached strict canonical
+   JSON serialization instead of being compacted at the model boundary.
+
+The next priority is **P0.2 Complete task transition and race matrix**. The
+remaining live expired/cross-tenant recovery equivalence belongs in its
+negative-path expansion.
 
 ## Definition of done
 

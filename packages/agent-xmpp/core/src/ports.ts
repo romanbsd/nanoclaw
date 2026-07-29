@@ -218,6 +218,11 @@ export interface AdmissionResult {
   replay: boolean;
 }
 
+export interface InvocationReplay {
+  fingerprint: string;
+  task: AgentTaskRecord;
+}
+
 export interface DispatchRow {
   dispatchId: string;
   taskId: string;
@@ -278,6 +283,7 @@ export interface GatewayRepository {
   getAgent(jid: string, version?: string, includeInactive?: boolean): RegisteredAgent | null;
   listAgents(tenantId: string): RegisteredAgent[];
   discover(tenantId: string, query: string, limit?: number): VirtualMcpEndpoint[];
+  getInvocationReplay(callerJid: string, targetJid: string, requestId: string): InvocationReplay | null;
   admitTask(admission: TaskAdmission): AdmissionResult;
   getTask(taskId: string): AgentTaskRecord | null;
   getTaskByWireId(taskId: string): AgentTaskRecord | null;

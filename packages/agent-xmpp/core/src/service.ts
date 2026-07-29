@@ -91,6 +91,22 @@ export class XmppAgentGatewayService {
 
   async acceptInvocation(input: TaskInvocation, principal: GatewayPrincipal): Promise<AgentTaskRecord> {
     if (!isOpaqueId(input.requestId)) throw new GatewayError('invalid-arguments', 'invalid request ID');
+    const fingerprint = digestJson({
+      caller: principal.bareJid,
+      target: input.toJid,
+      namespace: AGENT_TASK_NS,
+      requestId: input.requestId,
+      tool: input.tool,
+      apiVersion: input.apiVersion,
+      manifestHash: input.manifestHash,
+      arguments: input.arguments,
+      deadline: input.deadline ?? null,
+    });
+    const replay = this.store.getInvocationReplay(principal.bareJid, input.toJid, input.requestId);
+    if (replay) {
+      if (replay.fingerprint !== fingerprint) throw new GatewayError('conflict', 'request replay conflict');
+      return replay.task;
+    }
     const agent = this.store.getAgent(input.toJid, input.apiVersion, true);
     const mayInvoke = this.policy
       ? this.policy.mayInvoke(principal, agent?.tenantId ?? '')
@@ -105,8 +121,9 @@ export class XmppAgentGatewayService {
     if (this.policy ? !this.policy.mayRunTool(principal, tool) : constrained) {
       throw new GatewayError('forbidden', 'tool authorization is unavailable');
     }
+    let deadline: number | undefined;
     if (input.deadline) {
-      const deadline = new Date(input.deadline).getTime();
+      deadline = new Date(input.deadline).getTime();
       if (!Number.isFinite(deadline)) throw new GatewayError('invalid-arguments', 'deadline is invalid');
       if (deadline <= this.clock.now().getTime()) throw new GatewayError('invalid-arguments', 'deadline is expired');
       const maximum = tool.xmpp?.maximumTimeoutSeconds;
@@ -122,18 +139,9 @@ export class XmppAgentGatewayService {
     if (active >= this.limits.maxActiveTasksPerEndpoint) {
       throw new GatewayError('capacity', 'endpoint task capacity exhausted');
     }
-    const retainUntil = new Date(this.clock.now().getTime() + this.limits.retentionMs).toISOString();
-    const fingerprint = digestJson({
-      caller: principal.bareJid,
-      target: input.toJid,
-      namespace: AGENT_TASK_NS,
-      requestId: input.requestId,
-      tool: input.tool,
-      apiVersion: input.apiVersion,
-      manifestHash: input.manifestHash,
-      arguments: input.arguments,
-      deadline: input.deadline ?? null,
-    });
+    const retainUntil = new Date(
+      Math.max(this.clock.now().getTime() + this.limits.retentionMs, deadline ?? 0),
+    ).toISOString();
     return this.store.admitTask({
       callerJid: principal.bareJid,
       notificationJid: principal.fullJid,
@@ -865,14 +873,14 @@ export class XmppAgentGatewayService {
 }
 
 function safeToolForModel(tool: AgentTaskRecord extends never ? never : import('@agent-xmpp/protocol').RegisteredTool) {
-  return {
+  return compact({
     name: tool.name,
     title: tool.title,
     description: tool.description,
     inputSchema: tool.inputSchema,
     outputSchema: tool.outputSchema,
     annotations: tool.annotations,
-  };
+  });
 }
 
 function taskForModel(task: AgentTaskRecord, handle: string): Record<string, unknown> {

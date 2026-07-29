@@ -242,6 +242,56 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(unauthorized?.getChildText('text')).toBe(unknown?.getChildText('text'));
   });
 
+  it('makes cross-tenant and unknown task recovery observationally equivalent', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const tenantPolicy: GatewayAuthorization = {
+      ...policy,
+      principal(jid) {
+        const value = local(String(jid));
+        return {
+          ...value,
+          tenantId: value.bareJid.startsWith('cross-tenant@') ? 'tenant-b' : 'tenant-a',
+        };
+      },
+      maySee: () => true,
+    };
+    const service = new XmppAgentGatewayService({ repository: store, runtime, authorization: tenantPolicy });
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-task-recoveryab',
+        tool: manifest.tools[0]!.name,
+        apiVersion: manifest.agent.version,
+        manifestHash: registered.manifestHash,
+        callerJid: 'caller@agents.test',
+        notificationJid: 'caller@agents.test/device',
+        toJid: manifest.agent.jid,
+        arguments: { city: 'Riga' },
+      },
+      tenantPolicy.principal('caller@agents.test/device'),
+    );
+    const handle = createXmppAgentIqHandler({ componentJid, policy: tenantPolicy, store, service });
+    const recover = (taskId: string) =>
+      handle(
+        xml(
+          'iq',
+          {
+            type: 'get',
+            id: `recover-${taskId}`,
+            from: 'cross-tenant@agents.test/device',
+            to: manifest.agent.jid,
+          },
+          xml('task-state-request', { xmlns: 'urn:xmpp:agent-task:0', 'task-id': taskId }),
+        ),
+      );
+
+    const [crossTenant, unknown] = await Promise.all([recover(task.taskId), recover('unknown-task-abcdefghij')]);
+    const error = (response: Awaited<ReturnType<typeof recover>>) => response?.getChild('error');
+    expect(error(crossTenant)?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+    expect(error(crossTenant)?.toString()).toBe(error(unknown)?.toString());
+  });
+
   it('serves XEP-0054 vCards to local callers without ProtoXEP maySee', async () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(

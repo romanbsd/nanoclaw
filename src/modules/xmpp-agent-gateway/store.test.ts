@@ -113,6 +113,45 @@ describe('ProtoXEP task state and replay invariants', () => {
     ).toThrow('replay conflict');
   });
 
+  it('preserves one admitted task and dispatch across a repository restart', () => {
+    const firstStore = new XmppAgentGatewayStore();
+    registerAndActivate(firstStore);
+    const first = admit(firstStore);
+
+    const restartedStore = new XmppAgentGatewayStore();
+    expect(admit(restartedStore)).toMatchObject({ replay: true, task: { taskId: first.task.taskId } });
+    expect(restartedStore.dueDispatches()).toHaveLength(1);
+  });
+
+  it('retains replay identity for a live task and forgets it only after terminal retention', () => {
+    const store = new XmppAgentGatewayStore();
+    registerAndActivate(store);
+    const first = admit(store, '2000-01-01T00:00:00.000Z');
+
+    store.sweep();
+    expect(store.getTask(first.task.taskId)?.state).toBe('accepted');
+    expect(admit(store, '2000-01-01T00:00:00.000Z')).toMatchObject({
+      replay: true,
+      task: { taskId: first.task.taskId },
+    });
+
+    store.commitTransition({
+      taskId: first.task.taskId,
+      expectedRevision: 0,
+      eventId: 'evt-completed-expired',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [], structuredContent: {}, isError: false } },
+      result: { content: [], structuredContent: {}, isError: false },
+    });
+    store.sweep();
+    expect(store.getTask(first.task.taskId)).toBeNull();
+
+    const repeated = admit(store, '2099-01-01T00:00:00.000Z');
+    expect(repeated.replay).toBe(false);
+    expect(repeated.task.taskId).not.toBe(first.task.taskId);
+  });
+
   it('increments exactly once, persists one event, rejects stale/conflicting replays, and freezes terminals', () => {
     const store = new XmppAgentGatewayStore();
     registerAndActivate(store);

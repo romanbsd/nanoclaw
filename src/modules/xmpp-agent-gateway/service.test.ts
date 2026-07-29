@@ -244,6 +244,127 @@ describe('remote ProtoXEP task service', () => {
     expect(runtime.emit).not.toHaveBeenCalled();
   });
 
+  it('replays before capacity checks and conflicts on every changed fingerprint field', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      limits: { maxActiveTasksPerEndpoint: 1 },
+    });
+    const invocation = {
+      requestId: 'request-replayabcdefgh',
+      tool: 'echo',
+      apiVersion: manifest.agent.version,
+      manifestHash: registered.manifestHash,
+      callerJid: principal.bareJid,
+      notificationJid: principal.fullJid,
+      toJid: manifest.agent.jid,
+      arguments: { text: 'hello' },
+    };
+
+    const first = await service.acceptInvocation(invocation, principal);
+    const replay = await service.acceptInvocation(
+      { ...invocation, notificationJid: 'caller@agents.test/other-resource' },
+      { ...principal, fullJid: 'caller@agents.test/other-resource' },
+    );
+    expect(replay.taskId).toBe(first.taskId);
+    expect(store.dueDispatches()).toHaveLength(1);
+
+    for (const changed of [
+      { ...invocation, tool: 'other-tool' },
+      { ...invocation, apiVersion: '2' },
+      { ...invocation, manifestHash: 'different-manifest-hash' },
+      { ...invocation, arguments: { text: 'changed' } },
+      { ...invocation, deadline: '2099-01-01T00:00:00.000Z' },
+    ]) {
+      await expect(service.acceptInvocation(changed, principal)).rejects.toThrow('request replay conflict');
+    }
+    expect(store.dueDispatches()).toHaveLength(1);
+  });
+
+  it('retains admission through a deadline later than the normal replay window', async () => {
+    const now = new Date('2026-07-29T10:00:00.000Z');
+    const deadline = new Date(now.getTime() + 5_000).toISOString();
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      clock: { now: () => now },
+      limits: { retentionMs: 1_000 },
+    });
+
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-deadlineabcdef',
+        tool: 'echo',
+        apiVersion: manifest.agent.version,
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+        deadline,
+      },
+      principal,
+    );
+
+    expect(task.retainUntil).toBe(deadline);
+    expect(
+      (
+        getDb().prepare('SELECT expires_at FROM xmpp_agent_invocation_replays WHERE task_id = ?').get(task.taskId) as {
+          expires_at: string;
+        }
+      ).expires_at,
+    ).toBe(deadline);
+  });
+
+  it('scopes the same request ID independently to caller and target bare JIDs', async () => {
+    const store = new XmppAgentGatewayStore();
+    const firstRegistration = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, firstRegistration.manifestHash);
+    const otherManifest = {
+      ...manifest,
+      agent: { ...manifest.agent, jid: 'other@remote.test', name: 'other' },
+    };
+    const otherRegistration = store.registerManifest(otherManifest, 'tenant-a');
+    store.activateManifest(otherManifest.agent.jid, otherManifest.agent.version, otherRegistration.manifestHash);
+    const service = new XmppAgentGatewayService({ repository: store, runtime, authorization: policy });
+    const invocation = {
+      requestId: 'request-scopedabcdefgh',
+      tool: 'echo',
+      apiVersion: manifest.agent.version,
+      manifestHash: firstRegistration.manifestHash,
+      callerJid: principal.bareJid,
+      notificationJid: principal.fullJid,
+      toJid: manifest.agent.jid,
+      arguments: { text: 'hello' },
+    };
+
+    const first = await service.acceptInvocation(invocation, principal);
+    const otherCaller = await service.acceptInvocation(invocation, {
+      ...principal,
+      bareJid: 'other-caller@agents.test',
+      fullJid: 'other-caller@agents.test/device',
+    });
+    const otherTarget = await service.acceptInvocation(
+      {
+        ...invocation,
+        toJid: otherManifest.agent.jid,
+        manifestHash: otherRegistration.manifestHash,
+      },
+      principal,
+    );
+
+    expect(new Set([first.taskId, otherCaller.taskId, otherTarget.taskId]).size).toBe(3);
+    expect(store.dueDispatches()).toHaveLength(3);
+  });
+
   it('rejects invalid input before admission and fail-closes permission-bearing tools', async () => {
     const store = new XmppAgentGatewayStore();
     const constrained = {

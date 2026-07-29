@@ -12,6 +12,7 @@ import {
   type AgentTaskWaiter,
   type DispatchRow,
   type GatewayRepository,
+  type InvocationReplay,
   type RegistrationVersion,
   type RemoteTaskSnapshot,
   type RuntimeCommandKind,
@@ -309,20 +310,12 @@ export class SqliteGatewayRepository implements GatewayRepository {
   admitTask(admission: TaskAdmission): AdmissionResult {
     const db = this.database();
     return db.transaction(() => {
-      const replay = db
-        .prepare(
-          `SELECT r.request_fingerprint, t.* FROM xmpp_agent_invocation_replays r
-           JOIN xmpp_agent_tasks t ON t.task_id = r.task_id
-           WHERE r.caller_jid = ? AND r.target_jid = ? AND r.request_id = ?`,
-        )
-        .get(admission.callerJid, admission.targetJid, admission.requestId) as
-        | (TaskRow & { request_fingerprint: string })
-        | undefined;
+      const replay = this.getInvocationReplay(admission.callerJid, admission.targetJid, admission.requestId);
       if (replay) {
-        if (replay.request_fingerprint !== admission.fingerprint) {
+        if (replay.fingerprint !== admission.fingerprint) {
           throw new GatewayError('conflict', 'request replay conflict');
         }
-        return { task: fromTaskRow(replay), replay: true };
+        return { task: replay.task, replay: true };
       }
       const now = new Date().toISOString();
       const taskId = randomId('task');
@@ -377,6 +370,19 @@ export class SqliteGatewayRepository implements GatewayRepository {
       );
       return { task: this.getTask(taskId)!, replay: false };
     })();
+  }
+
+  getInvocationReplay(callerJid: string, targetJid: string, requestId: string): InvocationReplay | null {
+    const replay = this.database()
+      .prepare(
+        `SELECT r.request_fingerprint, t.* FROM xmpp_agent_invocation_replays r
+         JOIN xmpp_agent_tasks t ON t.task_id = r.task_id
+         WHERE r.caller_jid = ? AND r.target_jid = ? AND r.request_id = ?`,
+      )
+      .get(callerJid, targetJid, requestId) as (TaskRow & { request_fingerprint: string }) | undefined;
+    return replay
+      ? { fingerprint: replay.request_fingerprint, task: this.withPendingInput(fromTaskRow(replay)) }
+      : null;
   }
 
   getTask(taskId: string): AgentTaskRecord | null {
@@ -786,8 +792,16 @@ export class SqliteGatewayRepository implements GatewayRepository {
       }
       const handles = db.prepare('DELETE FROM xmpp_agent_handles WHERE datetime(expires_at) <= datetime(?)').run(now);
       const replays = db
-        .prepare('DELETE FROM xmpp_agent_invocation_replays WHERE datetime(expires_at) <= datetime(?)')
-        .run(now);
+        .prepare(
+          `DELETE FROM xmpp_agent_invocation_replays
+           WHERE datetime(expires_at) <= datetime(?)
+             AND task_id IN (
+               SELECT task_id FROM xmpp_agent_tasks
+               WHERE state IN ('cancelled','failed','completed')
+                 AND datetime(retain_until) <= datetime(?)
+             )`,
+        )
+        .run(now, now);
       const retained = db
         .prepare(
           `DELETE FROM xmpp_agent_tasks
