@@ -12,7 +12,7 @@ import {
   type McpToolResult,
 } from '@agent-xmpp/protocol';
 import { GatewayError, normalizeGatewayError } from './errors.js';
-import { canonicalJson, digestJson, validateJsonBounded, validateTaskEventPayload } from './schema.js';
+import { canonicalJson, digestJson, preflightSchema, validateJsonBounded, validateTaskEventPayload } from './schema.js';
 import {
   type AgentRuntime,
   type DispatchRow,
@@ -176,10 +176,35 @@ export class XmppAgentGatewayService {
     reason: string | undefined,
     principal: GatewayPrincipal,
     targetJid: string,
-  ): Promise<AgentTaskRecord> {
+  ): Promise<{ taskId: string; revision: number }> {
     const task = this.authorizedTask(taskId, principal, targetJid);
     if (!task) throw new GatewayError('not-found', 'task not found');
-    return this.transitionAndDeliver(task, expectedRevision, 'cancelling', 'task_cancel', compact({ reason }));
+    const payload = compact({ reason });
+    const fingerprint = canonicalJson(payload);
+    const prior = this.store.getCancellation(taskId);
+    if (prior) {
+      if (prior.expectedRevision !== expectedRevision || prior.fingerprint !== fingerprint) {
+        throw new GatewayError('conflict', 'cancellation request conflict');
+      }
+      return { taskId, revision: prior.acceptedRevision };
+    }
+    try {
+      const updated = await this.transitionAndDeliver(task, expectedRevision, 'cancelling', 'task_cancel', payload, {
+        fingerprint,
+      });
+      return { taskId: updated.taskId, revision: updated.revision };
+    } catch (error) {
+      const accepted = this.store.getCancellation(taskId);
+      if (
+        error instanceof GatewayError &&
+        error.code === 'conflict' &&
+        accepted?.expectedRevision === expectedRevision &&
+        accepted.fingerprint === fingerprint
+      ) {
+        return { taskId, revision: accepted.acceptedRevision };
+      }
+      throw error;
+    }
   }
 
   async provideInputFromWire(
@@ -212,11 +237,25 @@ export class XmppAgentGatewayService {
     if (errors.length) {
       throw new GatewayError('invalid-arguments', `input schema validation failed: ${errors.join('; ')}`);
     }
-    const updated = await this.transitionAndDeliver(task, expectedRevision, 'running', 'task_input', {
-      requestId,
-      input,
-    });
-    return { taskId: updated.taskId, revision: updated.revision };
+    try {
+      const updated = await this.transitionAndDeliver(task, expectedRevision, 'running', 'task_input', {
+        requestId,
+        input,
+      });
+      return { taskId: updated.taskId, revision: updated.revision };
+    } catch (error) {
+      const accepted = this.store.getInputRequest(taskId, requestId);
+      if (
+        error instanceof GatewayError &&
+        error.code === 'conflict' &&
+        accepted?.acceptedRevision !== undefined &&
+        accepted.expectedRevision === expectedRevision &&
+        canonicalJson(accepted.input) === canonicalJson(input)
+      ) {
+        return { taskId, revision: accepted.acceptedRevision };
+      }
+      throw error;
+    }
   }
 
   async acceptRemoteEvent(event: RemoteTaskEvent): Promise<void> {
@@ -604,7 +643,7 @@ export class XmppAgentGatewayService {
       createdAt: now,
       ...(expiresAt ? { expiresAt } : {}),
     };
-    await validateJsonBounded(pending.inputSchema, {});
+    preflightSchema(pending.inputSchema, 'input request schema');
     return this.commitRuntimeEvent(task, String(payload.taskId), {
       type: 'input_required',
       state: 'input_required',
@@ -666,6 +705,7 @@ export class XmppAgentGatewayService {
     state: Extract<AgentTaskState, 'cancelling' | 'running'>,
     kind: 'task_cancel' | 'task_input',
     payload: Record<string, unknown>,
+    cancellationAcceptance?: { fingerprint: string },
   ): Promise<AgentTaskRecord> {
     const updatedAt = this.clock.now().toISOString();
     const eventPayload = { state, updatedAt };
@@ -685,6 +725,7 @@ export class XmppAgentGatewayService {
                 answeredAt: updatedAt,
               }
             : undefined,
+        cancellationAcceptance,
       },
       { expectedRevision },
     );

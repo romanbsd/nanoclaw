@@ -593,7 +593,9 @@ should be used for a true interoperability claim.
 - [ ] **CANCEL-002 required** — Validate exact task ID and expected revision
       before accepting cancellation.
 - [ ] **CANCEL-003 required** — Accept cancellation exactly once and move the
-      non-terminal task to `cancelling`.
+      non-terminal task to `cancelling`; an identical retry returns the original
+      accepted revision without applying or dispatching cancellation twice,
+      including after later transitions and through task retention.
 - [ ] **CANCEL-004 required** — Treat cancellation as advisory until the target
       commits `cancelled`, `completed`, or `failed`.
 - [ ] **CANCEL-005 required** — If terminal settlement commits first,
@@ -603,6 +605,10 @@ should be used for a true interoperability claim.
       output cannot overwrite it.
 - [ ] **CANCEL-007 required** — Unauthorized and cross-tenant cancellation does
       not reveal task existence.
+- [ ] **CANCEL-008 required** — Reusing a task ID with a changed
+      accepted-cancellation fingerprint returns `conflict`; the fingerprint
+      covers caller, target, task, expected revision, canonical reason, and
+      security-relevant extensions, but not the outer IQ stanza ID.
 - [ ] **DEADLINE-001 required** — Accept only XEP-0082-conformant deadlines.
 - [ ] **DEADLINE-002 required** — Reject an already expired invocation before
       admission with `not-acceptable`.

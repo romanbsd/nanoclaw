@@ -27,6 +27,7 @@ describe('initializeGatewaySchema', () => {
 
     expect(tables).toEqual([
       'xmpp_agent_access_rules',
+      'xmpp_agent_cancellation_replays',
       'xmpp_agent_dispatch_outbox',
       'xmpp_agent_endpoints',
       'xmpp_agent_handles',

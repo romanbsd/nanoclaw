@@ -230,6 +230,12 @@ export interface InputRequestRecord {
   acceptedRevision?: number;
 }
 
+export interface CancellationRecord {
+  fingerprint: string;
+  expectedRevision: number;
+  acceptedRevision: number;
+}
+
 export interface SweepResult {
   expiredTasks: number;
   expiredInputs: number;
@@ -262,6 +268,9 @@ export interface TaskTransition {
     requestId: string;
     input: unknown;
     answeredAt: string;
+  };
+  cancellationAcceptance?: {
+    fingerprint: string;
   };
 }
 
@@ -308,6 +317,7 @@ export interface GatewayRepository {
   activeTaskCount(targetJid: string): number;
   commitTransition(transition: TaskTransition): AgentTaskRecord;
   getInputRequest(taskId: string, requestId: string): InputRequestRecord | null;
+  getCancellation(taskId: string): CancellationRecord | null;
   listEvents(taskId: string, afterRevision?: number): AgentTaskEvent[];
   dueDispatches(now?: string, limit?: number): DispatchRow[];
   enqueueDispatch(

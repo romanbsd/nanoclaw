@@ -97,6 +97,13 @@ export const GATEWAY_SCHEMA_SQL = `
   CREATE UNIQUE INDEX IF NOT EXISTS idx_xmpp_agent_one_pending_input
     ON xmpp_agent_pending_inputs(task_id) WHERE answered_at IS NULL;
 
+  CREATE TABLE IF NOT EXISTS xmpp_agent_cancellation_replays (
+    task_id TEXT PRIMARY KEY REFERENCES xmpp_agent_tasks(task_id) ON DELETE CASCADE,
+    request_fingerprint TEXT NOT NULL,
+    expected_revision INTEGER NOT NULL,
+    accepted_revision INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS xmpp_agent_task_events (
     task_id TEXT NOT NULL REFERENCES xmpp_agent_tasks(task_id) ON DELETE CASCADE,
     revision INTEGER NOT NULL,

@@ -224,7 +224,7 @@ async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
 
   const cancel = stanza.getChild('cancel', namespaces.task);
   if (cancel) {
-    const task = await service.cancelFromWire(
+    const accepted = await service.cancelFromWire(
       String(cancel.attrs['task-id'] ?? ''),
       Number(cancel.attrs['expected-revision']),
       cancel.getChildText('reason') ?? undefined,
@@ -232,8 +232,8 @@ async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
       to,
     );
     return simpleResult(stanza, to, 'cancel-accepted', namespaces.task, {
-      'task-id': task.taskId,
-      revision: String(task.revision),
+      'task-id': accepted.taskId,
+      revision: String(accepted.revision),
     });
   }
 

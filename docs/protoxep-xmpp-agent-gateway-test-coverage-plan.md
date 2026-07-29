@@ -520,6 +520,41 @@ The next P0.2 slice is the live interactive-input scenario plus deterministic
 input/cancellation, input/terminal, completion/deadline, and repeated
 cancellation races.
 
+## Fourth implementation slice
+
+Completed on 2026-07-29: the live **P0.2** interactive-input and advisory
+cancellation slice is implemented.
+
+Coverage added:
+
+- a real Openfire path from admission through `running`, `input_required`,
+  complete pending-input state recovery, invalid and stale input errors,
+  accepted-input replay, `cancelling`, completion, late terminal rejection,
+  and retained result recovery;
+- accepted-cancellation replay with the original revision and no second
+  runtime dispatch, including when completion advances the task concurrently;
+- changed cancellation fingerprints returning `conflict`;
+- durable cancellation replay storage and its schema migration; and
+- required-property input request schemas at the actual runtime mailbox seam.
+
+The implementation audit found and fixed two important correctness defects.
+First, runtime input requests validated the empty object as an instance of the
+requested schema, which rejected normal required-property and primitive
+schemas even though the schema itself was valid. Second, inbound cancellation
+acceptance was not replayable: loss of `<cancel-accepted/>` turned an identical
+retry into a stale-revision conflict and could dispatch cancellation more than
+once.
+
+The second defect also exposed a gap in the ProtoXEP. Cancellation said
+"accepted exactly once" but did not define retry identity, retention, the
+response to an identical retry, or behavior after later transitions. The
+normative text and `CANCEL-003`/`CANCEL-008` checklist now specify those
+requirements.
+
+The next P0.2 slice is the remaining deterministic completion/deadline and
+input/cancellation ordering matrix, followed by revision-gap recovery and
+negative authorization expansion.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:

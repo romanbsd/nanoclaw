@@ -7,7 +7,7 @@ import {
   type GatewayAuthorization,
   type GatewayPrincipal,
 } from '@agent-xmpp/core';
-import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
+import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest, type AgentTaskRecord } from '@agent-xmpp/protocol';
 import { buildAcceptedResult, parseTaskInvocation, xml } from '@agent-xmpp/gateway';
 
 import { closeDb, getDb, initTestDb, runMigrations } from '../../db/index.js';
@@ -551,22 +551,10 @@ describe('remote ProtoXEP task service', () => {
       },
     });
 
-    const first = await service.provideInputFromWire(
-      task.taskId,
-      'input-request-replay-000',
-      1,
-      true,
-      principal,
-      manifest.agent.jid,
-    );
-    const replay = await service.provideInputFromWire(
-      task.taskId,
-      'input-request-replay-000',
-      1,
-      true,
-      principal,
-      manifest.agent.jid,
-    );
+    const [first, replay] = await Promise.all([
+      service.provideInputFromWire(task.taskId, 'input-request-replay-000', 1, true, principal, manifest.agent.jid),
+      service.provideInputFromWire(task.taskId, 'input-request-replay-000', 1, true, principal, manifest.agent.jid),
+    ]);
     expect(replay).toEqual(first);
     expect(localRuntime.dispatch).toHaveBeenCalledTimes(1);
     await expect(
@@ -585,6 +573,114 @@ describe('remote ProtoXEP task service', () => {
     await expect(
       service.provideInputFromWire(task.taskId, 'input-request-replay-000', 1, true, principal, manifest.agent.jid),
     ).resolves.toEqual(first);
+  });
+
+  it('accepts an input request schema without requiring an empty object to satisfy it', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => ({ ...principal, bareJid: session.ownerId, fullJid: session.ownerId }),
+      resolveLocalEndpoint: () => ({ id: manifest.agent.jid }),
+      resolveTaskSession: async (_endpoint, taskId) => ({ ownerId: manifest.agent.jid, contextId: taskId }),
+    };
+    const service = new XmppAgentGatewayService({ repository: store, runtime: localRuntime, authorization: policy });
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-input-schema-000',
+        tool: 'echo',
+        apiVersion: '1',
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+      },
+      principal,
+    );
+    await service.dispatchOutbox();
+    const modelTask = (vi.mocked(localRuntime.dispatch).mock.calls[0]?.[2].task as AgentTaskRecord).taskId;
+
+    await service.handle(
+      {
+        requestId: 'request-runtime-input-00',
+        action: 'task.request_input',
+        payload: {
+          taskId: modelTask,
+          question: 'What should be echoed?',
+          inputSchema: {
+            type: 'object',
+            required: ['answer'],
+            properties: { answer: { type: 'string' } },
+            additionalProperties: false,
+          },
+        },
+      },
+      { ownerId: manifest.agent.jid, contextId: task.taskId },
+    );
+
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ ok: true }));
+    expect(store.getTask(task.taskId)).toMatchObject({
+      state: 'input_required',
+      pendingInput: {
+        question: 'What should be echoed?',
+        inputSchema: { required: ['answer'] },
+      },
+    });
+  });
+
+  it('replays an accepted cancellation exactly once, including after terminal settlement', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      resolveLocalEndpoint: () => ({ id: 'local-endpoint' }),
+      resolveTaskSession: async () => ({ ownerId: 'group-a', contextId: 'session-a' }),
+      dispatch: vi.fn(),
+    };
+    const service = new XmppAgentGatewayService({ repository: store, runtime: localRuntime, authorization: policy });
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-cancel-replay-00',
+        tool: 'echo',
+        apiVersion: '1',
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+      },
+      principal,
+    );
+
+    const [first, replay] = await Promise.all([
+      service.cancelFromWire(task.taskId, 0, 'stop', principal, manifest.agent.jid),
+      service.cancelFromWire(task.taskId, 0, 'stop', principal, manifest.agent.jid),
+    ]);
+    expect(replay).toEqual(first);
+    expect(localRuntime.dispatch).toHaveBeenCalledTimes(1);
+    expect(store.getCancellation(task.taskId)).toEqual({
+      fingerprint: '{"reason":"stop"}',
+      expectedRevision: 0,
+      acceptedRevision: 1,
+    });
+    await expect(service.cancelFromWire(task.taskId, 0, 'changed', principal, manifest.agent.jid)).rejects.toThrow(
+      'cancellation request conflict',
+    );
+
+    store.commitTransition({
+      taskId: task.taskId,
+      expectedRevision: 1,
+      eventId: 'event-cancel-completed-000',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [], structuredContent: { done: true }, isError: false } },
+      result: { content: [], structuredContent: { done: true }, isError: false },
+    });
+    await expect(service.cancelFromWire(task.taskId, 0, 'stop', principal, manifest.agent.jid)).resolves.toEqual(first);
+    expect(localRuntime.dispatch).toHaveBeenCalledTimes(1);
   });
 
   it('emits and settles deadline and input-expiry transitions committed by the sweep', async () => {

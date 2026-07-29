@@ -10,6 +10,7 @@ import {
   type AdmissionResult,
   type AgentTaskDelivery,
   type AgentTaskWaiter,
+  type CancellationRecord,
   type DispatchRow,
   type GatewayRepository,
   type InputRequestRecord,
@@ -542,6 +543,13 @@ export class SqliteGatewayRepository implements GatewayRepository {
           );
         if (answered.changes !== 1) throw new GatewayError('conflict', 'input request conflict');
       }
+      if (transition.cancellationAcceptance) {
+        db.prepare(
+          `INSERT INTO xmpp_agent_cancellation_replays
+             (task_id, request_fingerprint, expected_revision, accepted_revision)
+           VALUES (?, ?, ?, ?)`,
+        ).run(transition.taskId, transition.cancellationAcceptance.fingerprint, transition.expectedRevision, revision);
+      }
       if (transition.pendingInput) {
         this.insertPendingInput(transition.taskId, transition.pendingInput);
       }
@@ -571,6 +579,29 @@ export class SqliteGatewayRepository implements GatewayRepository {
       ...(row.expected_revision === null ? {} : { expectedRevision: row.expected_revision }),
       ...(row.accepted_revision === null ? {} : { acceptedRevision: row.accepted_revision }),
     };
+  }
+
+  getCancellation(taskId: string): CancellationRecord | null {
+    const row = this.database()
+      .prepare(
+        `SELECT request_fingerprint, expected_revision, accepted_revision
+         FROM xmpp_agent_cancellation_replays
+         WHERE task_id = ?`,
+      )
+      .get(taskId) as
+      | {
+          request_fingerprint: string;
+          expected_revision: number;
+          accepted_revision: number;
+        }
+      | undefined;
+    return row
+      ? {
+          fingerprint: row.request_fingerprint,
+          expectedRevision: row.expected_revision,
+          acceptedRevision: row.accepted_revision,
+        }
+      : null;
   }
 
   listEvents(taskId: string, afterRevision = 0): AgentTaskEvent[] {

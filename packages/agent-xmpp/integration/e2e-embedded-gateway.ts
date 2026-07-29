@@ -19,11 +19,14 @@ import {
   PING_NS,
   SEARCH_NS,
   VCARD_TEMP_NS,
+  buildTaskCancellation,
+  buildTaskInput,
   buildTaskInvocation,
   buildTaskResultRequest,
   buildTaskStateRequest,
   virtualAgentPresenceJid,
   parseTaskResult,
+  parseTaskActionResult,
   parseTaskStateResult,
   toolFromNode,
   parseTaskEvent,
@@ -691,6 +694,202 @@ async function main(): Promise<void> {
       (parseTaskEvent(await deliveredTaskResult)?.payload.result as { structuredContent: unknown }).structuredContent,
       { echo: 'remote task' },
     );
+    reporter.pass();
+
+    reporter.start(
+      'Recover interactive input and preserve one terminal race winner · Covers: INPUT-001–013, CANCEL-002–006, E2E-007',
+    );
+    const interactiveInvocation: AgentTaskRecord = {
+      ...invocationTask,
+      taskId: 'caller-interactive-abcdefgh',
+      requestId: 'request-interactive-abcdef',
+      arguments: { text: 'interactive task' },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const interactiveIq = buildTaskInvocation(interactiveInvocation);
+    const interactiveAcceptance = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === interactiveIq.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(interactiveIq);
+    const interactiveAccepted = child(await interactiveAcceptance, 'accepted', AGENT_TASK_NS);
+    const interactiveTaskId = String(interactiveAccepted?.attrs['task-id']);
+    const dispatchCountBeforeInteractive = runtime.dispatches.length;
+    await service.dispatchOutbox();
+    const interactiveDispatch = runtime.dispatches[dispatchCountBeforeInteractive];
+    assert.equal(interactiveDispatch?.task.taskId, interactiveTaskId);
+    const interactiveModelTask = interactiveDispatch?.payload.task as AgentTaskRecord;
+
+    await service.handle(
+      {
+        requestId: 'runtime-input-abcdefghijkl',
+        action: 'task.request_input',
+        payload: {
+          taskId: interactiveModelTask.taskId,
+          question: 'What should be echoed?',
+          inputSchema: {
+            type: 'object',
+            required: ['answer'],
+            properties: { answer: { type: 'string' } },
+            additionalProperties: false,
+          },
+        },
+      },
+      { ownerId: agents[1].manifest.agent.jid, contextId: interactiveTaskId },
+    );
+    assert.equal(runtime.responses.at(-1)?.response.ok, true);
+
+    // Deliberately do not deliver the input_required event. The full pending
+    // request must still be recoverable from durable task state.
+    const pendingStateRequest = buildTaskStateRequest(interactiveInvocation, interactiveTaskId);
+    pendingStateRequest.attrs.id = `pending-state-${Date.now()}`;
+    const pendingStateResponse = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === pendingStateRequest.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(pendingStateRequest);
+    const pendingState = parseTaskStateResult(await pendingStateResponse);
+    assert.equal(pendingState?.state, 'input_required');
+    assert.equal(pendingState?.revision, 2);
+    assert.equal(pendingState?.pendingInput?.question, 'What should be echoed?');
+    assert.deepEqual(pendingState?.pendingInput?.inputSchema, {
+      type: 'object',
+      required: ['answer'],
+      properties: { answer: { type: 'string' } },
+      additionalProperties: false,
+    });
+    const inputRequestId = String(pendingState?.pendingInput?.requestId);
+
+    const invalidInput = buildTaskInput(interactiveInvocation, interactiveTaskId, inputRequestId, 2, { answer: 42 });
+    invalidInput.attrs.id = `invalid-input-${Date.now()}`;
+    const invalidInputResponses = peer.collectStanzas(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === invalidInput.attrs.id && stanza.attrs.type === 'error',
+      500,
+    );
+    await peer.send(invalidInput);
+    assert.ok(
+      (await invalidInputResponses).some((stanza) =>
+        stanza.getChild('error')?.getChild('not-acceptable', STANZA_ERROR_NS),
+      ),
+      'schema-invalid input must return not-acceptable',
+    );
+
+    const staleInput = buildTaskInput(interactiveInvocation, interactiveTaskId, inputRequestId, 1, {
+      answer: 'continue',
+    });
+    staleInput.attrs.id = `stale-input-${Date.now()}`;
+    const staleInputResponses = peer.collectStanzas(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === staleInput.attrs.id && stanza.attrs.type === 'error',
+      500,
+    );
+    await peer.send(staleInput);
+    assert.ok(
+      (await staleInputResponses).some((stanza) => stanza.getChild('error')?.getChild('conflict', STANZA_ERROR_NS)),
+      'stale input must return conflict',
+    );
+
+    const validInput = buildTaskInput(interactiveInvocation, interactiveTaskId, inputRequestId, 2, {
+      answer: 'continue',
+    });
+    validInput.attrs.id = `valid-input-${Date.now()}`;
+    const validInputResponse = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === validInput.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(validInput);
+    assert.deepEqual(parseTaskActionResult(await validInputResponse, 'input-accepted'), {
+      taskId: interactiveTaskId,
+      revision: 3,
+    });
+    const inputDispatchCount = runtime.dispatches.length;
+
+    const replayedInput = buildTaskInput(interactiveInvocation, interactiveTaskId, inputRequestId, 2, {
+      answer: 'continue',
+    });
+    replayedInput.attrs.id = `replayed-input-${Date.now()}`;
+    const replayedInputResponse = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === replayedInput.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(replayedInput);
+    assert.deepEqual(parseTaskActionResult(await replayedInputResponse, 'input-accepted'), {
+      taskId: interactiveTaskId,
+      revision: 3,
+    });
+    assert.equal(runtime.dispatches.length, inputDispatchCount, 'accepted input replay must not dispatch twice');
+
+    const cancellation = buildTaskCancellation(interactiveInvocation, interactiveTaskId, 3, 'caller stopped waiting');
+    cancellation.attrs.id = `cancel-interactive-${Date.now()}`;
+    const cancellationResponse = peer.waitForStanza(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === cancellation.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(cancellation);
+    assert.deepEqual(parseTaskActionResult(await cancellationResponse, 'cancel-accepted'), {
+      taskId: interactiveTaskId,
+      revision: 4,
+    });
+    const cancellationDispatchCount = runtime.dispatches.length;
+
+    // Race an identical lost-result retry against completion. Cancellation is
+    // advisory: regardless of ordering, completion is the one terminal commit.
+    const replayedCancellation = buildTaskCancellation(
+      interactiveInvocation,
+      interactiveTaskId,
+      3,
+      'caller stopped waiting',
+    );
+    replayedCancellation.attrs.id = `replayed-cancel-${Date.now()}`;
+    const replayedCancellationResponse = peer.waitForStanza(
+      (stanza) =>
+        stanza.is('iq') && stanza.attrs.id === replayedCancellation.attrs.id && stanza.attrs.type === 'result',
+    );
+    const completion = service.handle(
+      {
+        requestId: 'complete-interactive-abcde',
+        action: 'task.complete',
+        payload: {
+          taskId: interactiveModelTask.taskId,
+          result: {
+            content: [{ type: 'text', text: 'interactive task completed' }],
+            structuredContent: { echo: 'interactive task completed' },
+            isError: false,
+          },
+        },
+      },
+      { ownerId: agents[1].manifest.agent.jid, contextId: interactiveTaskId },
+    );
+    await peer.send(replayedCancellation);
+    const [replayedCancellationStanza] = await Promise.all([replayedCancellationResponse, completion]);
+    assert.deepEqual(parseTaskActionResult(replayedCancellationStanza, 'cancel-accepted'), {
+      taskId: interactiveTaskId,
+      revision: 4,
+    });
+    assert.equal(
+      runtime.dispatches.length,
+      cancellationDispatchCount,
+      'accepted cancellation replay must not dispatch twice',
+    );
+    assert.equal(runtime.responses.at(-1)?.response.ok, true);
+
+    await service.handle(
+      {
+        requestId: 'late-cancelled-abcdefgh',
+        action: 'task.cancelled',
+        payload: { taskId: interactiveModelTask.taskId, reason: 'too late' },
+      },
+      { ownerId: agents[1].manifest.agent.jid, contextId: interactiveTaskId },
+    );
+    assert.equal(runtime.responses.at(-1)?.response.ok, false);
+    assert.equal(runtime.responses.at(-1)?.response.error?.code, 'conflict');
+
+    const interactiveResultRequest = buildTaskResultRequest(interactiveInvocation, interactiveTaskId);
+    interactiveResultRequest.attrs.id = `interactive-result-${Date.now()}`;
+    const interactiveResultResponse = peer.waitForStanza(
+      (stanza) =>
+        stanza.is('iq') && stanza.attrs.id === interactiveResultRequest.attrs.id && stanza.attrs.type === 'result',
+    );
+    await peer.send(interactiveResultRequest);
+    const interactiveResult = parseTaskResult(await interactiveResultResponse);
+    assert.equal(interactiveResult?.state, 'completed');
+    assert.equal(interactiveResult?.revision, 5);
+    assert.deepEqual(interactiveResult?.result?.structuredContent, { echo: 'interactive task completed' });
     reporter.pass();
 
     reporter.start('Deliver agent replies to human users');
