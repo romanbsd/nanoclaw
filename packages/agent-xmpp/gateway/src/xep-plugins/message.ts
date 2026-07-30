@@ -197,14 +197,12 @@ export function buildOutboundStanza(req: OutboundDeliverRequest, fromJid: string
     return buildAskQuestionFormStanza(req, fromJid, req.content);
   }
 
-  const id = ulid();
+  const id = req.id ?? ulid();
   const text =
     typeof req.content === 'string'
       ? req.content
       : (req.content as { text?: string })?.text ||
-        (typeof req.content === 'object' && req.content !== null
-          ? JSON.stringify(req.content)
-          : String(req.content));
+        (typeof req.content === 'object' && req.content !== null ? JSON.stringify(req.content) : String(req.content));
 
   const contentType = 'text/plain';
   const payload = {
@@ -251,20 +249,10 @@ export function buildOutboundStanza(req: OutboundDeliverRequest, fromJid: string
 
 export function applyStoreHints(stanza: Element, policy?: MessagePolicy): Element {
   if (policy?.store === false) {
-    return xml(
-      'message',
-      stanza.attrs,
-      ...stanza.children,
-      xml('no-store', { xmlns: STORE_NS }),
-    );
+    return xml('message', stanza.attrs, ...stanza.children, xml('no-store', { xmlns: STORE_NS }));
   }
   if (policy?.store === true) {
-    return xml(
-      'message',
-      stanza.attrs,
-      ...stanza.children,
-      xml('store', { xmlns: STORE_NS }),
-    );
+    return xml('message', stanza.attrs, ...stanza.children, xml('store', { xmlns: STORE_NS }));
   }
   return stanza;
 }

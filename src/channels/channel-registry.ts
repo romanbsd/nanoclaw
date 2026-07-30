@@ -82,8 +82,19 @@ export function getChannelAdapter(key: string): ChannelAdapter | undefined {
 export function createChannelDeliveryAdapter(): ChannelDeliveryAdapter {
   return {
     async deliver(request): Promise<string | undefined> {
-      const { channelType, platformId, threadId, kind, content, files, instance, senderIdentity, agentGroupId } =
-        request;
+      const {
+        channelType,
+        platformId,
+        threadId,
+        kind,
+        content,
+        files,
+        instance,
+        senderIdentity,
+        messageId,
+        inReplyTo,
+        agentGroupId,
+      } = request;
       const adapterKey = instance ?? channelType;
       const adapter = getChannelAdapterExact(adapterKey);
       if (!adapter || !adapter.isConnected()) {
@@ -97,6 +108,8 @@ export function createChannelDeliveryAdapter(): ChannelDeliveryAdapter {
         { kind, content: JSON.parse(content), files },
         {
           senderIdentity: resolvedIdentity,
+          ...(messageId ? { messageId } : {}),
+          ...(inReplyTo ? { inReplyTo } : {}),
         },
       );
     },

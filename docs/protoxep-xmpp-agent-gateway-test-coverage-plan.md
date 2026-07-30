@@ -1,21 +1,21 @@
 # XMPP Agent Gateway Test Coverage Assessment and Improvement Plan
 
-Assessment date: 2026-07-29.
+Assessment date: 2026-07-30.
 
 Sources:
 
-- `docs/protoxep-xmpp-agent-gateway.xml` revision 0.0.3;
+- `docs/protoxep-xmpp-agent-gateway.xml` revision 0.0.5;
 - `docs/protoxep-xmpp-agent-gateway-test-plan.md`;
 - current tests under `packages/agent-xmpp/`,
   `src/modules/xmpp-agent-gateway/`, `src/channels/`, and the relevant
   `container/agent-runner/` files.
 
 This is a group-level assessment. Existing tests do not all carry ProtoXEP test
-IDs, so an exact percentage of the 362 individual checks would still be
+IDs, so an exact percentage of the 365 individual checks would still be
 misleading. Progress is therefore reported against the 12 prioritized work
 packages in this document; a package counts only after its acceptance criteria
-are complete. As of the nineteenth implementation slice, 9 of 12 packages are
-complete (**75.0% plan coverage**) and all 5 P0 packages are complete
+are complete. As of the twenty-first implementation slice, 11 of 12 packages are
+complete (**91.7% plan coverage**) and all 5 P0 packages are complete
 (**100.0% P0 coverage**).
 
 ## Verified baseline
@@ -57,35 +57,35 @@ Status meanings:
 - **Minimal** — only a narrow or indirect assertion exists.
 - **Missing** — no concrete current test was found.
 
-| Protocol area                        | Status                        | Current evidence                                                                                                        | Important gaps                                                                              |
-| ------------------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Fixed namespaces and strict JSON     | Strong                        | `protocol.test.ts`, `schema.test.ts`, config tests                                                                      | Complete XML grammar matrix                                                                 |
-| Component connection supervision     | Strong                        | `xmpp-component.test.ts`, `xmpp-keepalive.test.ts`, live Openfire outage                                                | Transport confidentiality and credential rotation                                           |
-| Gateway discovery                    | Strong                        | discovery codec tests, IQ handler tests, embedded E2E                                                                   | Directory-node `disco#info`, hidden/nonexistent equivalence across every entity             |
-| Directory RSM and visibility         | Partial                       | codec paging test, embedded listing, federated default deny                                                             | Forward/backward boundary matrix, visibility-scoped counts, concurrent page stability       |
-| Jabber Search                        | Partial                       | search plugin tests and embedded search                                                                                 | RSM search paging, visible-only counts, hidden-only queries over live policy                |
-| Endpoint/tool discovery              | Strong happy path             | discovery codec tests and embedded E2E                                                                                  | Malformed/noncanonical nodes, old-version pinning after activation changes                  |
-| Schema retrieval                     | Partial                       | canonical hash/unit tests and live input/output retrieval                                                               | Mismatched-hash wire error, missing/invalid fields, full dialect and resource-budget matrix |
-| Manifest validation/canonicalization | Strong                        | RFC 8785, duplicate-key, Unicode, vocabulary, dynamic-reference tests                                                   | Complete normative manifest-schema boundary table and homepage semantics                    |
-| Registration immutability            | Strong                        | activation/pinning, task-lifetime retention, tombstone restore, restart persistence, and IQ registration tests          | Complete administrative IQ operation and authorization matrix                               |
-| Task admission/replay                | Strong                        | atomic admission, restart durability, field-by-field conflicts, live dropped acceptance plus gateway restart and replay | Advertised replay-window configuration and live reuse after expiry                          |
-| Authorization and federation         | Strong policy core            | policy tests and four live federated checkpoints                                                                        | Per-operation cross-principal matrix and federated lifecycle after admission                |
-| Event revisions/deduplication        | Strong at store/service level | exact increment, replay, conflict, gap recovery                                                                         | Live dropped/reordered/duplicated event scenarios and restart persistence                   |
-| Task state/result recovery           | Strong first slice            | live second-resource state, retained result, unauthorized/unknown equivalence, focused cross-tenant equivalence         | Live expired/cross-tenant equivalence and every lifecycle event type                        |
-| Interactive input                    | Partial                       | durable answer history, exact accepted-input replay, expiry settlement; stanza round trip                               | Live input request/recovery/answer, authorization, replacement input, remaining races       |
-| Cancellation                         | Partial                       | normative store transitions, immutable terminal winners, stanza round trip and durable outbound retry                   | Live authorization, repeated cancellation, and advisory-cancellation settlement races       |
-| Deadlines                            | Partial                       | strict XEP-0082 admission, pre-admission expiry, atomic deadline settlement and notification                            | Live deadline expiry and a deterministic completion/deadline race                           |
-| Terminal result semantics            | Partial                       | terminal freeze, `isError=true`, and live retained-result recovery                                                      | Output-schema rejection and every terminal race                                             |
-| Human/task routing separation        | Strong                        | formatter, poll loop, runtime and embedded message tests                                                                | Direct-delivery crash/deduplication and consent/blocking matrix                             |
-| Error mapping/disclosure             | Partial                       | protocol-error/IQ tests plus live indistinguishable hidden-task errors                                                  | Attacker payload truncation and secret/stack-trace corpus                                   |
-| Resource limits and rate limiting    | Minimal                       | pending-IQ cap, JSON worker bound, search cap                                                                           | Registration, schema, task, event, result, cold-start, and retention exhaustion             |
-| Opaque model handles                 | Strong unit coverage          | store isolation and container MCP-tool tests                                                                            | Expiry and stale-handle coverage through the real container boundary                        |
-| Runtime task contract                | Strong                        | arguments, pinned schemas, opaque ownership, and provider-prose isolation pass                                          | Full container-backed remote task execution                                                 |
-| MCP bridge fidelity                  | Partial                       | ordinary MCP tool projection and structured result tests                                                                | Explicit loss table, cursors, TTL, task-state mapping, metadata round trips                 |
-| Presence/vCard                       | Strong                        | plugin, persistence, restart and embedded tests                                                                         | Public-profile disclosure boundaries and volatile/static capability distinction             |
-| Security hardening                   | Partial                       | default deny, fail-closed permissions, handle isolation                                                                 | XXE, prompt-injection treatment, credential leakage corpus, confused-deputy attempts        |
-| Privacy/accessibility/i18n           | Partial                       | RFC 7622/PRECIS/IDNA endpoint preparation and locale-independent search behavior                                        | Logging/retention checks, side-channel classes, `xml:lang`, accessibility UI checks         |
-| Independent interoperability         | Missing                       | two Openfire domains use the same implementation                                                                        | A second independently developed caller or target                                           |
+| Protocol area                        | Status                        | Current evidence                                                                                                           | Important gaps                                                                              |
+| ------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Fixed namespaces and strict JSON     | Strong                        | `protocol.test.ts`, `schema.test.ts`, config tests                                                                         | Complete XML grammar matrix                                                                 |
+| Component connection supervision     | Strong                        | `xmpp-component.test.ts`, `xmpp-keepalive.test.ts`, live Openfire outage                                                   | Transport confidentiality and credential rotation                                           |
+| Gateway discovery                    | Strong                        | discovery codec tests, IQ handler tests, embedded E2E                                                                      | Directory-node `disco#info`, hidden/nonexistent equivalence across every entity             |
+| Directory RSM and visibility         | Partial                       | codec paging test, embedded listing, federated default deny                                                                | Forward/backward boundary matrix, visibility-scoped counts, concurrent page stability       |
+| Jabber Search                        | Partial                       | search plugin tests and embedded search                                                                                    | RSM search paging, visible-only counts, hidden-only queries over live policy                |
+| Endpoint/tool discovery              | Strong happy path             | discovery codec tests and embedded E2E                                                                                     | Malformed/noncanonical nodes, old-version pinning after activation changes                  |
+| Schema retrieval                     | Partial                       | canonical hash/unit tests and live input/output retrieval                                                                  | Mismatched-hash wire error, missing/invalid fields, full dialect and resource-budget matrix |
+| Manifest validation/canonicalization | Strong                        | RFC 8785, duplicate-key, Unicode, vocabulary, dynamic-reference tests                                                      | Complete normative manifest-schema boundary table and homepage semantics                    |
+| Registration immutability            | Strong                        | activation/pinning, task-lifetime retention, tombstone restore, restart persistence, and IQ registration tests             | Complete administrative IQ operation and authorization matrix                               |
+| Task admission/replay                | Strong                        | atomic admission, restart durability, field-by-field conflicts, live dropped acceptance plus gateway restart and replay    | Advertised replay-window configuration and live reuse after expiry                          |
+| Authorization and federation         | Strong policy core            | policy tests and four live federated checkpoints                                                                           | Per-operation cross-principal matrix and federated lifecycle after admission                |
+| Event revisions/deduplication        | Strong at store/service level | exact increment, replay, conflict, gap recovery                                                                            | Live dropped/reordered/duplicated event scenarios and restart persistence                   |
+| Task state/result recovery           | Strong first slice            | live second-resource state, retained result, unauthorized/unknown equivalence, focused cross-tenant equivalence            | Live expired/cross-tenant equivalence and every lifecycle event type                        |
+| Interactive input                    | Partial                       | durable answer history, exact accepted-input replay, expiry settlement; stanza round trip                                  | Live input request/recovery/answer, authorization, replacement input, remaining races       |
+| Cancellation                         | Partial                       | normative store transitions, immutable terminal winners, stanza round trip and durable outbound retry                      | Live authorization, repeated cancellation, and advisory-cancellation settlement races       |
+| Deadlines                            | Partial                       | strict XEP-0082 admission, pre-admission expiry, atomic deadline settlement and notification                               | Live deadline expiry and a deterministic completion/deadline race                           |
+| Terminal result semantics            | Partial                       | terminal freeze, `isError=true`, and live retained-result recovery                                                         | Output-schema rejection and every terminal race                                             |
+| Human/task routing separation        | Strong                        | formatter, poll loop, immutable route, provenance, stable retry identity, consent/block policy, and embedded message tests | An enabled deployment still requires an authoritative block-aware enforcement point         |
+| Error mapping/disclosure             | Partial                       | protocol-error/IQ tests plus live indistinguishable hidden-task errors                                                     | Attacker payload truncation and secret/stack-trace corpus                                   |
+| Resource limits and rate limiting    | Minimal                       | pending-IQ cap, JSON worker bound, search cap                                                                              | Registration, schema, task, event, result, cold-start, and retention exhaustion             |
+| Opaque model handles                 | Strong unit coverage          | store isolation and container MCP-tool tests                                                                               | Expiry and stale-handle coverage through the real container boundary                        |
+| Runtime task contract                | Strong                        | arguments, pinned schemas, opaque ownership, and provider-prose isolation pass                                             | Full container-backed remote task execution                                                 |
+| MCP bridge fidelity                  | Partial                       | ordinary MCP tool projection and structured result tests                                                                   | Explicit loss table, cursors, TTL, task-state mapping, metadata round trips                 |
+| Presence/vCard                       | Strong                        | plugin, persistence, restart and embedded tests                                                                            | Public-profile disclosure boundaries and volatile/static capability distinction             |
+| Security hardening                   | Partial                       | default deny, fail-closed permissions, handle isolation                                                                    | XXE, prompt-injection treatment, credential leakage corpus, confused-deputy attempts        |
+| Privacy/accessibility/i18n           | Partial                       | RFC 7622/PRECIS/IDNA endpoint preparation and locale-independent search behavior                                           | Logging/retention checks, side-channel classes, `xml:lang`, accessibility UI checks         |
+| Independent interoperability         | Missing                       | two Openfire domains use the same implementation                                                                           | A second independently developed caller or target                                           |
 
 ## Priority principles
 
@@ -401,9 +401,13 @@ Cover `MCP-001` through `MCP-012` with round-trip fixtures for:
 
 ### P2.2 Human delivery safety
 
-Cover `MSG-011` through `MSG-016` and privacy route tests:
+Cover `MSG-011` through `MSG-019` and privacy route tests:
 
 - consent and XEP-0191 blocking;
+- blocking enforcement for ordinary direct chat as well as requester delivery;
+- authoritative external-component block-state handling without presence or
+  routing inference;
+- disabled-by-default XEP-0114 deployment with explicit operator opt-in;
 - provenance;
 - crash after network send but before local delivery commit;
 - duplicate delivery recognition;
@@ -1341,6 +1345,102 @@ Progress after this slice:
 - all four P1 packages: **complete**;
 - P2.1 MCP bridge fidelity: **complete**;
 - the next slice is **P2.2 Human delivery safety**.
+
+## Twenty-first implementation slice
+
+Completed on 2026-07-30: **P2.2 Human delivery safety** is implemented.
+`MSG-011` through `MSG-016`, `PRIV-006`, and `PRIV-007` now have automated
+coverage. `MSG-019` now has automated coverage. `MSG-014`, `MSG-017`, and
+`MSG-018` are not claimed for the current XEP-0114 deployment; enabling it does
+not turn the implementation into a conforming Human Messaging deployment.
+
+Authoritative-spec reconciliation:
+
+- live Openfire investigation showed that a human's XEP-0191 block did not
+  filter a stanza originated by the XEP-0114 virtual endpoint and did not
+  expose an authoritative block-state change to the component. The former
+  wording said direct delivery MUST honor blocking but did not define what an
+  external component must do when the server does not enforce or expose it;
+- authoritative ProtoXEP revision 0.0.5 requires a verified block-aware
+  enforcement point for the virtual sender identity, explicitly says presence
+  subscription or availability is not proof of an unblocked state, and
+  requires fail-closed behavior when current block state is unknown; and
+- the implementation-status section now accurately records stable delivery
+  IDs, XEP-0461 provenance, at-least-once semantics, and the disabled-by-default
+  NanoClaw XEP-0114 deployment.
+
+Coverage added:
+
+- requester routes are accepted only from the authenticated active XMPP
+  session, capture the triggering message ID, and remain immutable after task
+  admission;
+- delivery uses the target endpoint JID as author, exposes only pending/sent
+  outcome to the caller, and cannot be redirected by model output;
+- explicit consent, blocked, and unknown-block-state cases prove that delivery
+  fails closed unless an injected policy returns both consent and a known
+  unblocked decision;
+- delivery stanzas reuse one deterministic ID across retries, carry the same
+  XEP-0359 origin ID, and attach XEP-0461 provenance to the triggering human
+  message;
+- a simulated crash after network send but before delivery-marker commit
+  leaves the result pending, and the next sweep retries with the identical
+  delivery identity before committing sent state;
+- route persistence contains only channel, requester, thread, instance,
+  delivery identity, source-message identity, and delivery time; task retention
+  deletes the route through the task-owned cascade; and
+- the Bun runner's task-session test is now explicitly traced to `MSG-011`,
+  proving provider prose and model-selected message markup cannot escape the
+  task-owned return path.
+
+Implementation fixes:
+
+- requester delivery is no longer wired into either NanoClaw production
+  gateway construction path merely because a presence subscription exists.
+  Until a deployment supplies an authoritative block-aware policy, the
+  optional `delivery="requester"` mode is unavailable rather than unsafe;
+- the XEP-0114 channel deployment now requires
+  `XMPP_COMPONENT_ENABLED=1` in addition to component credentials, so merely
+  retaining credentials cannot activate the non-conforming Human Messaging
+  configuration;
+- the local agents demo opts into XEP-0114 explicitly and no longer waits for
+  requester delivery when no authoritative block-aware policy is configured;
+- the reusable requester-delivery adapter now requires separate consent and
+  authoritative blocking decisions and treats unknown block state as denial;
+- the authenticated requester route is resolved before admission and is
+  inserted in the same SQLite transaction as the task, replay record, and
+  dispatch outbox row; an unavailable policy therefore creates no task, and a
+  replay with a different route is rejected as a conflict;
+- completed requester deliveries are durable, sweep-retryable records with a
+  stable identity, instead of a one-shot best-effort side effect;
+- a delivery failure no longer rolls back or hides the already committed task
+  result; the caller receives a pending outcome and recovery continues;
+- channel delivery now carries caller-supplied message and reply identifiers
+  through the registry, XMPP bridge, stanza ID, XEP-0359 origin ID, and
+  XEP-0461 reply element;
+- session routing now binds delivery provenance to the latest matching
+  authenticated human chat row and refuses a route without a source message;
+  and
+- legacy delivery rows receive deterministic IDs during migration but do not
+  invent missing provenance, so they remain safely undeliverable.
+
+Validation:
+
+- host suite: **1,264 passed**;
+- package suites: **289 passed**;
+- complete Bun agent-runner suite: **189 passed, 1 skipped**;
+- TypeScript builds and the separate Bun typecheck pass;
+- all **7** generated ProtoXEP artifacts match the authoritative XML; and
+- embedded Openfire end-to-end suite: **22 checks passed**.
+
+Progress after this slice:
+
+- overall prioritized plan: **11/12 complete = 91.7%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- all four P1 packages: **complete**;
+- P2.1 MCP bridge fidelity: **complete**;
+- P2.2 Human delivery safety: **complete**;
+- the next and final slice is **P2.3 Privacy, i18n, accessibility, and
+  operational security**.
 
 ## Definition of done
 

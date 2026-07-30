@@ -17,6 +17,7 @@ import {
   type InvocationReplay,
   type RegistrationVersion,
   type RemoteTaskSnapshot,
+  type RequesterDeliveryRoute,
   type RuntimeCommandKind,
   type SweepResult,
   type TaskAdmission,
@@ -316,6 +317,10 @@ export class SqliteGatewayRepository implements GatewayRepository {
         if (replay.fingerprint !== admission.fingerprint) {
           throw new GatewayError('conflict', 'request replay conflict');
         }
+        const existingDelivery = this.getTaskDelivery(replay.task.taskId);
+        if (!sameRequesterDeliveryRoute(existingDelivery, admission.requesterDelivery)) {
+          throw new GatewayError('conflict', 'request replay conflict');
+        }
         return { task: replay.task, replay: true };
       }
       if (admission.capacity) {
@@ -377,6 +382,22 @@ export class SqliteGatewayRepository implements GatewayRepository {
         taskId,
         admission.retainUntil,
       );
+      if (admission.requesterDelivery) {
+        db.prepare(
+          `INSERT INTO xmpp_agent_task_deliveries
+            (task_id, channel_type, platform_id, thread_id, instance,
+             delivery_id, source_message_id, delivered_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+        ).run(
+          taskId,
+          admission.requesterDelivery.channelType,
+          admission.requesterDelivery.platformId,
+          admission.requesterDelivery.threadId,
+          admission.requesterDelivery.instance,
+          `xmpp-requester-${taskId}`,
+          admission.requesterDelivery.sourceMessageId,
+        );
+      }
       db.prepare(
         `INSERT INTO xmpp_agent_dispatch_outbox
           (dispatch_id, task_id, stable_message_id, kind, payload_json, next_attempt_at, created_at)
@@ -785,18 +806,25 @@ export class SqliteGatewayRepository implements GatewayRepository {
     this.database()
       .prepare(
         `INSERT INTO xmpp_agent_task_deliveries
-           (task_id, channel_type, platform_id, thread_id, instance, delivered_at)
-         VALUES (?, ?, ?, ?, ?, NULL)
-         ON CONFLICT(task_id) DO UPDATE SET channel_type=excluded.channel_type,
-           platform_id=excluded.platform_id, thread_id=excluded.thread_id, instance=excluded.instance`,
+           (task_id, channel_type, platform_id, thread_id, instance, delivery_id, source_message_id, delivered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(task_id) DO NOTHING`,
       )
-      .run(taskId, delivery.channelType, delivery.platformId, delivery.threadId, delivery.instance);
+      .run(
+        taskId,
+        delivery.channelType,
+        delivery.platformId,
+        delivery.threadId,
+        delivery.instance,
+        delivery.deliveryId,
+        delivery.sourceMessageId,
+      );
   }
 
   getTaskDelivery(taskId: string): AgentTaskDelivery | undefined {
     const row = this.database()
       .prepare(
-        `SELECT channel_type, platform_id, thread_id, instance, delivered_at
+        `SELECT channel_type, platform_id, thread_id, instance, delivery_id, source_message_id, delivered_at
          FROM xmpp_agent_task_deliveries WHERE task_id = ?`,
       )
       .get(taskId) as
@@ -805,6 +833,8 @@ export class SqliteGatewayRepository implements GatewayRepository {
           platform_id: string;
           thread_id: string | null;
           instance: string;
+          delivery_id: string;
+          source_message_id: string;
           delivered_at: string | null;
         }
       | undefined;
@@ -814,9 +844,26 @@ export class SqliteGatewayRepository implements GatewayRepository {
           platformId: row.platform_id,
           threadId: row.thread_id,
           instance: row.instance,
+          deliveryId: row.delivery_id,
+          sourceMessageId: row.source_message_id,
           deliveredAt: row.delivered_at ?? undefined,
         }
       : undefined;
+  }
+
+  listPendingTaskDeliveries(limit = 100): AgentTaskRecord[] {
+    const rows = this.database()
+      .prepare(
+        `SELECT t.task_id FROM xmpp_agent_tasks t
+         JOIN xmpp_agent_task_deliveries d ON d.task_id = t.task_id
+         WHERE d.delivered_at IS NULL AND t.state = 'completed' AND t.result_json IS NOT NULL
+         ORDER BY t.updated_at, t.task_id LIMIT ?`,
+      )
+      .all(limit) as Array<{ task_id: string }>;
+    return rows.flatMap((row) => {
+      const task = this.getTask(row.task_id);
+      return task ? [task] : [];
+    });
   }
 
   markTaskDelivered(taskId: string): void {
@@ -1045,4 +1092,18 @@ function endpointDescriptor(agent: RegisteredAgent): VirtualMcpEndpoint {
 
 export function randomId(prefix: 'task' | 'evt' | 'input' | 'dispatch' | 'agent'): string {
   return `${prefix}-${randomBytes(16).toString('base64url')}`;
+}
+
+function sameRequesterDeliveryRoute(
+  existing: AgentTaskDelivery | undefined,
+  requested: RequesterDeliveryRoute | undefined,
+): boolean {
+  if (!existing || !requested) return existing === undefined && requested === undefined;
+  return (
+    existing.channelType === requested.channelType &&
+    existing.platformId === requested.platformId &&
+    existing.threadId === requested.threadId &&
+    existing.instance === requested.instance &&
+    existing.sourceMessageId === requested.sourceMessageId
+  );
 }

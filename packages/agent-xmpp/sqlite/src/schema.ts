@@ -170,6 +170,8 @@ export const GATEWAY_SCHEMA_SQL = `
     platform_id TEXT NOT NULL,
     thread_id TEXT,
     instance TEXT NOT NULL,
+    delivery_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
     delivered_at TEXT
   );
 `;

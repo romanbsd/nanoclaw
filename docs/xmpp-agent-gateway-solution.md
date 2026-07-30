@@ -198,7 +198,7 @@ Optional scenario-specific values may also be supplied. Non-orchestrated agent g
 
 ### 6.1 Shared external component
 
-The plugin is registered through NanoClaw's normal channel registry, like the WhatsApp or Telegram adapters. It starts only when `XMPP_COMPONENT_JID` and `XMPP_COMPONENT_SECRET` are configured. On host startup it opens one external-component connection; on shutdown it closes it.
+The plugin is registered through NanoClaw's normal channel registry, like the WhatsApp or Telegram adapters. The XEP-0114 deployment is disabled by default and starts only when `XMPP_COMPONENT_ENABLED=1`, `XMPP_COMPONENT_JID`, and `XMPP_COMPONENT_SECRET` are configured. On host startup it opens one external-component connection; on shutdown it closes it. The current Openfire-backed adapter has no authoritative XEP-0191 block-state feed and does not claim Human Messaging blocking conformance; presence or successful routing must not be interpreted as an unblocked decision.
 
 The connection uses [XEP-0114: Jabber Component Protocol](https://xmpp.org/extensions/xep-0114.html). Openfire delegates the configured component domain to the gateway. The gateway then treats the local part of a recipient JID as a virtual logical agent and resolves the complete bare JID against provisioned agents.
 
@@ -675,6 +675,7 @@ The principal switch points are `GatewayRuntimeMailbox` for embedding the XMPP p
 Configure the embedded component:
 
 ```bash
+XMPP_COMPONENT_ENABLED=1
 XMPP_COMPONENT_JID=gateway.agents.example
 XMPP_AGENT_DOMAIN=agents.example
 XMPP_COMPONENT_SERVICE=xmpp://127.0.0.1:5275

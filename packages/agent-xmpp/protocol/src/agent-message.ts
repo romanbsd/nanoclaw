@@ -1,13 +1,6 @@
 /** Normative types from Agent XMPP Adapter API Surface v0.1 */
 
-export type MessageKind =
-  | 'text'
-  | 'task'
-  | 'result'
-  | 'error'
-  | 'file'
-  | 'command'
-  | 'event';
+export type MessageKind = 'text' | 'task' | 'result' | 'error' | 'file' | 'command' | 'event';
 
 export type Sensitivity = 'public' | 'internal' | 'confidential' | 'secret';
 
@@ -103,11 +96,7 @@ export interface InboundLifecycleEvent {
   delivery: DeliveryMeta;
 }
 
-export type InboundEnvelope =
-  | InboundMessage
-  | InboundEvent
-  | InboundCommand
-  | InboundLifecycleEvent;
+export type InboundEnvelope = InboundMessage | InboundEvent | InboundCommand | InboundLifecycleEvent;
 
 /** ask_user_question payload — shared between host delivery and XMPP form rendering. */
 export interface AskQuestionOption {
@@ -158,6 +147,7 @@ export function isBridgeFormResponsePayload(payload: BridgeWebhookPayload): payl
 
 /** Gateway outbound deliver request from NanoClaw bridge. */
 export interface OutboundDeliverRequest {
+  id?: string;
   from: string;
   to: string;
   threadId?: string | null;

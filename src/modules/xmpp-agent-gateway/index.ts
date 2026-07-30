@@ -4,13 +4,12 @@ import { registerContainerContributor } from '../../container-contribution.js';
 import { registerDeliveryAction } from '../../delivery.js';
 import { unguarded } from '../../guard/index.js';
 import { getXmppContainerContribution } from './container-contribution.js';
-import { NanoclawAgentRuntime, NanoclawRequesterDelivery } from './nanoclaw-runtime.js';
+import { NanoclawAgentRuntime } from './nanoclaw-runtime.js';
 import { XmppAgentGatewayStore } from './store.js';
 
 const service = new XmppAgentGatewayService({
   repository: new XmppAgentGatewayStore(),
   runtime: new NanoclawAgentRuntime(),
-  requesterDelivery: new NanoclawRequesterDelivery(),
 });
 
 registerContainerContributor('xmpp-agent-gateway', ({ agentGroupId }) => getXmppContainerContribution(agentGroupId));

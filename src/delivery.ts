@@ -72,6 +72,10 @@ export interface ChannelDeliveryRequest {
   instance?: string;
   /** Optional channel-native identity for the sending agent. */
   senderIdentity?: string;
+  /** Stable channel message ID used to recognize a retry after an uncertain send. */
+  messageId?: string;
+  /** Source message ID for channel-native reply provenance. */
+  inReplyTo?: string;
   agentGroupId?: string;
 }
 

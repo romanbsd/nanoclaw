@@ -206,7 +206,7 @@ export interface ChannelAdapter {
     platformId: string,
     threadId: string | null,
     message: OutboundMessage,
-    options?: { senderIdentity?: string },
+    options?: { senderIdentity?: string; messageId?: string; inReplyTo?: string },
   ): Promise<string | undefined>;
 
   // Optional

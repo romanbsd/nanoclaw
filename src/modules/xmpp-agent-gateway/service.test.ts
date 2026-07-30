@@ -6,6 +6,7 @@ import {
   type AgentRuntime,
   type GatewayAuthorization,
   type GatewayPrincipal,
+  type RequesterDeliveryExtension,
 } from '@agent-xmpp/core';
 import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest, type AgentTaskRecord } from '@agent-xmpp/protocol';
 import { buildAcceptedResult, parseTaskInvocation, xml } from '@agent-xmpp/gateway';
@@ -1487,5 +1488,148 @@ describe('remote ProtoXEP task service', () => {
     for (const operation of operations) {
       expect(() => service.enforceRateLimit(operation, 'principal@agents.test')).not.toThrow();
     }
+  });
+
+  // Covers: MSG-013, MSG-014.
+  it('rejects requester delivery before task admission without a block-aware extension', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => ({
+        ...principal,
+        bareJid: session.ownerId,
+        fullJid: session.ownerId,
+      }),
+      resolveLocalEndpoint: () => ({ id: manifest.agent.jid }),
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: policy,
+    });
+    const callerSession = { ownerId: 'caller-group', contextId: 'caller-session' };
+    const endpointId = store.issueHandle(
+      'agent',
+      manifest.agent.jid,
+      callerSession.ownerId,
+      callerSession.contextId,
+      '2099-01-01T00:00:00.000Z',
+    );
+
+    await service.handle(
+      {
+        requestId: 'request-requester-unavailable',
+        action: 'agents.start_tool',
+        payload: {
+          endpointId,
+          tool: 'echo',
+          arguments: { text: 'hello' },
+          delivery: 'requester',
+        },
+      },
+      callerSession,
+    );
+
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      callerSession,
+      expect.objectContaining({
+        ok: false,
+        error: { code: 'gateway-error', message: 'requester delivery route is unavailable' },
+      }),
+    );
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_tasks').get()).toEqual({ count: 0 });
+  });
+
+  // Covers: MSG-013, MSG-016.
+  it('retries the crash-after-send window with one stable requester delivery identity', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const dispatch = vi.fn();
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => ({
+        ...principal,
+        bareJid: session.ownerId,
+        fullJid: session.ownerId,
+      }),
+      resolveLocalEndpoint: () => ({ id: manifest.agent.jid }),
+      resolveTaskSession: async (_endpoint, taskId) => ({ ownerId: manifest.agent.jid, contextId: taskId }),
+      dispatch,
+    };
+    const sentIds: string[] = [];
+    const requesterDelivery: RequesterDeliveryExtension = {
+      resolveRoute: () => ({
+        channelType: 'xmpp',
+        platformId: 'human@example.test/device',
+        threadId: null,
+        instance: 'xmpp',
+        sourceMessageId: 'human-message-1',
+      }),
+      deliver: vi.fn(async (_task, route) => {
+        sentIds.push(route.deliveryId);
+        if (sentIds.length === 1) throw new Error('crash after network send');
+      }),
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: policy,
+      requesterDelivery,
+    });
+    const callerSession = { ownerId: 'caller-group', contextId: 'caller-session' };
+    const endpointId = store.issueHandle(
+      'agent',
+      manifest.agent.jid,
+      callerSession.ownerId,
+      callerSession.contextId,
+      '2099-01-01T00:00:00.000Z',
+    );
+
+    await service.handle(
+      {
+        requestId: 'request-requester-delivery',
+        action: 'agents.start_tool',
+        payload: {
+          endpointId,
+          tool: 'echo',
+          arguments: { text: 'hello' },
+          delivery: 'requester',
+        },
+      },
+      callerSession,
+    );
+    await service.dispatchOutbox();
+    const modelTaskId = (dispatch.mock.calls[0]![2].task as AgentTaskRecord).taskId;
+    const internalTaskId = (
+      getDb().prepare("SELECT task_id FROM xmpp_agent_tasks WHERE request_id = 'request-requester-delivery'").get() as {
+        task_id: string;
+      }
+    ).task_id;
+
+    await service.handle(
+      {
+        requestId: 'request-complete-requester-delivery',
+        action: 'task.complete',
+        payload: {
+          taskId: modelTaskId,
+          result: { content: [{ type: 'text', text: 'done' }], isError: false },
+        },
+      },
+      { ownerId: manifest.agent.jid, contextId: internalTaskId },
+    );
+    expect(store.getTaskDelivery(internalTaskId)).toMatchObject({ deliveredAt: undefined });
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        result: expect.objectContaining({ requesterDelivery: { status: 'pending' } }),
+      }),
+    );
+
+    await service.sweep();
+    expect(sentIds).toEqual([`xmpp-requester-${internalTaskId}`, `xmpp-requester-${internalTaskId}`]);
+    expect(store.getTaskDelivery(internalTaskId)?.deliveredAt).toBeTruthy();
   });
 });

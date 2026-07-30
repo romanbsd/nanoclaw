@@ -20,6 +20,7 @@ import {
   initSessionFolder,
   inboundDbPath,
   outboundDbPath,
+  readSessionRouting,
   sessionDir,
   writeOutboundDirect,
   writeSessionMessage,
@@ -161,6 +162,12 @@ describe('writeSessionMessage re-provisions a deleted session folder', () => {
         content: JSON.stringify({ text: 'still here?' }),
       }),
     ).not.toThrow();
+    expect(readSessionRouting(AG, SESS)).toEqual({
+      channelType: 'slack',
+      platformId: 'slack:C1',
+      threadId: null,
+      sourceMessageId: 'after-reset-1',
+    });
 
     // The folder + inbound.db are back and the message landed.
     expect(fs.existsSync(inboundDbPath(AG, SESS))).toBe(true);

@@ -1,6 +1,6 @@
 # XMPP Agent Gateway Implementation Validation Plan
 
-Source of truth: `docs/protoxep-xmpp-agent-gateway.xml`, revision 0.0.3.
+Source of truth: `docs/protoxep-xmpp-agent-gateway.xml`, revision 0.0.5.
 
 This document enumerates the tests needed to validate an implementation of the
 proposed XMPP Agent Gateway protocol. It is a coverage plan, not a record of
@@ -731,14 +731,26 @@ should be used for a true interoperability claim.
       endpoint JID without caller repetition, and report only delivery outcome to
       the caller.
 - [ ] **MSG-013 required direct delivery** — Preserve the base task result route
-      and enforce consent, blocking, provenance, and deduplication policy.
-- [ ] **MSG-014 required direct delivery** — Honor XEP-0191 and applicable
-      presence/messaging policy.
+      and enforce consent, provenance, and deduplication policy.
+- [ ] **MSG-014 required when Human Messaging is claimed** — Honor XEP-0191
+      blocking and applicable presence/messaging policy for every message
+      originated from a hosted virtual endpoint to a human, including ordinary
+      direct chat and application-specific direct delivery.
 - [ ] **MSG-015 recommended direct delivery** — Attach XEP-0461 provenance when
       the triggering message is known.
 - [ ] **MSG-016 required direct delivery** — Treat delivery as at-least-once
       without an end-to-end acknowledgement/deduplication profile; test the crash
       window after send and before delivery-marker commit.
+- [ ] **MSG-017 required when Human Messaging is claimed over XEP-0114** —
+      Verify that the recipient server enforces blocking for the exact virtual
+      sender or use another trusted enforcement point with authoritative current
+      block state; unknown state must prevent delivery.
+- [ ] **MSG-018 required when Human Messaging is claimed** — Never infer an
+      unblocked decision from presence subscription, presence availability,
+      successful stanza routing, or the absence of a stanza error.
+- [ ] **MSG-019 required for the NanoClaw implementation profile** — Keep the
+      XEP-0114 deployment disabled by default and require an explicit operator
+      opt-in for a configuration that cannot claim blocking conformance.
 
 ## 10. Errors and information disclosure
 

@@ -43,6 +43,7 @@ import {
   type RemoteTaskEvent,
   type RemoteTaskState,
   type RequesterDeliveryExtension,
+  type RequesterDeliveryRoute,
   type RuntimeCommandKind,
   type RuntimeEndpoint,
   type StartAgentToolInput,
@@ -144,7 +145,11 @@ export class XmppAgentGatewayService {
     }
   }
 
-  async acceptInvocation(input: TaskInvocation, principal: GatewayPrincipal): Promise<AgentTaskRecord> {
+  async acceptInvocation(
+    input: TaskInvocation,
+    principal: GatewayPrincipal,
+    requesterDelivery?: RequesterDeliveryRoute,
+  ): Promise<AgentTaskRecord> {
     this.enforceRateLimit('invocation', principal.bareJid);
     if (!isOpaqueId(input.requestId)) throw new GatewayError('invalid-arguments', 'invalid request ID');
     this.assertJsonWithinLimits(
@@ -222,6 +227,7 @@ export class XmppAgentGatewayService {
         maxRetainedTasksPerEndpoint: this.limits.maxRetainedTasksPerEndpoint,
         now: this.clock.now().toISOString(),
       },
+      requesterDelivery,
       dispatch: {
         kind: 'task_invoke',
         payload: {
@@ -473,6 +479,9 @@ export class XmppAgentGatewayService {
       await this.deliverRequesterResult(task);
       await this.settleTaskWaiters(task);
     }
+    for (const task of this.store.listPendingTaskDeliveries()) {
+      await this.deliverRequesterResult(task);
+    }
   }
 
   private async executeMailbox(
@@ -601,7 +610,7 @@ export class XmppAgentGatewayService {
   private readTaskFromMailbox(payload: Record<string, unknown>, session: GatewaySession): Record<string, unknown> {
     const taskHandle = String(payload.taskId ?? '');
     const task = this.resolveTaskHandle(taskHandle, session);
-    return taskForModel(task, taskHandle);
+    return this.taskForModel(task, taskHandle);
   }
 
   private async cancelFromMailbox(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
@@ -650,10 +659,10 @@ export class XmppAgentGatewayService {
         { expectedRevision: task.revision, ...payload },
         kind === 'task_cancel' ? `cancel-${task.revision}` : `input-${task.revision}-${String(payload.requestId)}`,
       );
-      return taskForModel(task, taskHandle);
+      return this.taskForModel(task, taskHandle);
     }
     const updated = await this.transitionAndDeliver(task, task.revision, state, kind, payload);
-    return taskForModel(updated, taskHandle);
+    return this.taskForModel(updated, taskHandle);
   }
 
   private async startLocalTask(
@@ -666,6 +675,10 @@ export class XmppAgentGatewayService {
     const targetJid = this.resolveAgentHandle(input.endpointId, session);
     const agent = this.store.getAgent(targetJid, input.apiVersion);
     if (!agent || agent.tenantId !== principal.tenantId) throw new GatewayError('not-found', 'endpoint not found');
+    const requesterRoute = input.delivery === 'requester' ? this.requesterDelivery?.resolveRoute(session) : undefined;
+    if (input.delivery === 'requester' && !requesterRoute) {
+      throw new GatewayError('gateway-error', 'requester delivery route is unavailable');
+    }
     const task = await this.acceptInvocation(
       {
         requestId: toWireId(requestId),
@@ -681,16 +694,12 @@ export class XmppAgentGatewayService {
           : undefined,
       },
       principal,
+      requesterRoute,
     );
-    if (input.delivery === 'requester') {
-      const route = this.requesterDelivery?.resolveRoute(session);
-      if (!route) throw new Error('requester delivery route is unavailable');
-      this.store.setTaskDelivery(task.taskId, route);
-    }
     const handle = this.store.issueHandle('task', task.taskId, session.ownerId, session.contextId, task.retainUntil);
     if (wait) {
       if (task.state === 'completed' || task.state === 'input_required' || task.state === 'cancelled') {
-        return taskForModel(task, handle);
+        return this.taskForModel(task, handle);
       }
       if (task.state === 'failed') {
         throw new GatewayError('gateway-error', task.error?.message ?? 'Task failed');
@@ -846,7 +855,7 @@ export class XmppAgentGatewayService {
     await this.emitCommitted(updated);
     if (deliverRequester) await this.deliverRequesterResult(updated);
     await this.settleTaskWaiters(updated);
-    return taskForModel(updated, modelTaskId);
+    return this.taskForModel(updated, modelTaskId);
   }
 
   private async commitWireEvent(task: AgentTaskRecord, event: RemoteTaskEvent): Promise<void> {
@@ -1042,7 +1051,7 @@ export class XmppAgentGatewayService {
           : {
               requestId: waiter.requestId,
               ok: true,
-              result: taskForModel(task, handle),
+              result: this.taskForModel(task, handle),
             };
       await this.respond(session, response);
       this.store.removeTaskWaiter(task.taskId, waiter.requestId);
@@ -1054,9 +1063,18 @@ export class XmppAgentGatewayService {
     if (!delivery || delivery.deliveredAt || !task.result) return;
     const text = resultText(task.result);
     if (!text) return;
-    if (!this.requesterDelivery) throw new Error('requester delivery extension is unavailable');
-    await this.requesterDelivery.deliver(task, delivery, text);
-    this.store.markTaskDelivered(task.taskId);
+    if (!this.requesterDelivery) return;
+    try {
+      await this.requesterDelivery.deliver(task, delivery, text);
+      this.store.markTaskDelivered(task.taskId);
+    } catch {
+      // The task result is already committed. Leave delivery pending so sweep()
+      // retries with the same stable message ID after a crash or transient error.
+    }
+  }
+
+  private taskForModel(task: AgentTaskRecord, handle: string): Record<string, unknown> {
+    return taskForModel(task, handle, this.store.getTaskDelivery(task.taskId));
   }
 }
 
@@ -1074,7 +1092,11 @@ function safeToolForModel(tool: AgentTaskRecord extends never ? never : import('
   });
 }
 
-function taskForModel(task: AgentTaskRecord, handle: string): Record<string, unknown> {
+function taskForModel(
+  task: AgentTaskRecord,
+  handle: string,
+  delivery?: import('./ports.js').AgentTaskDelivery,
+): Record<string, unknown> {
   return compact({
     taskId: handle,
     status: task.state,
@@ -1088,6 +1110,7 @@ function taskForModel(task: AgentTaskRecord, handle: string): Record<string, unk
     structuredContent: task.result?.structuredContent,
     error: task.error,
     summary: task.summary,
+    requesterDelivery: delivery ? { status: delivery.deliveredAt ? 'sent' : 'pending' } : undefined,
   });
 }
 

@@ -15,7 +15,7 @@ import { getAskQuestionRender } from '../db/sessions.js';
 import { log } from '../log.js';
 import '../modules/xmpp-agent-gateway/index.js';
 import { getAgentGroupByXmppJid, getXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
-import { NanoclawAgentRuntime, NanoclawRequesterDelivery } from '../modules/xmpp-agent-gateway/nanoclaw-runtime.js';
+import { NanoclawAgentRuntime } from '../modules/xmpp-agent-gateway/nanoclaw-runtime.js';
 import { ensureXmppPeerDestination } from '../modules/xmpp-agent-gateway/peer-destination.js';
 import { DefaultGatewayAuthorizationPolicy } from '../modules/xmpp-agent-gateway/policy.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
@@ -25,8 +25,12 @@ import type { ChannelAdapter, ChannelSetup, OutboundMessage } from './adapter.js
 import { registerChannelAdapter } from './channel-registry.js';
 import { createXmppAgentIqHandler } from './xmpp-agent-iq.js';
 
+export function isXmppComponentDeploymentEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.XMPP_COMPONENT_ENABLED === '1' && Boolean(env.XMPP_COMPONENT_JID) && Boolean(env.XMPP_COMPONENT_SECRET);
+}
+
 function createAdapter(): ChannelAdapter | null {
-  if (!process.env.XMPP_COMPONENT_JID || !process.env.XMPP_COMPONENT_SECRET) return null;
+  if (!isXmppComponentDeploymentEnabled()) return null;
 
   let gateway: EmbeddedXmppGateway | null = null;
   let setup: ChannelSetup | null = null;
@@ -41,7 +45,6 @@ function createAdapter(): ChannelAdapter | null {
     repository: store,
     runtime,
     authorization: policy,
-    requesterDelivery: new NanoclawRequesterDelivery(),
     peerTransport: new XmppPeerTaskTransport((stanza) => {
       if (!gateway) throw new Error('XMPP gateway is not connected');
       return gateway.requestIq(stanza);
@@ -193,9 +196,11 @@ function createAdapter(): ChannelAdapter | null {
         );
       }
       return gateway.deliver({
+        id: options?.messageId,
         from,
         to: platformId,
         threadId: threadId ?? undefined,
+        inReplyTo: options?.inReplyTo,
         content,
         files: message.files?.map((file) => ({
           filename: file.filename,

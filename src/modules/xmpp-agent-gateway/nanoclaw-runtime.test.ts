@@ -141,15 +141,22 @@ describe('ProtoXEP task mailbox transport', () => {
     });
   });
 
+  // Covers: MSG-012, MSG-013, MSG-015, PRIV-006.
   it('keeps requester delivery as an explicit human-message extension', async () => {
     const record = task({ tool: 'conversation.respond' });
-    await new NanoclawRequesterDelivery().deliver(
+    const requesterDelivery = new NanoclawRequesterDelivery({
+      hasConsent: () => true,
+      isBlocked: () => false,
+    });
+    await requesterDelivery.deliver(
       record,
       {
         channelType: 'xmpp',
         platformId: 'john@agents.test/client',
         threadId: null,
         instance: 'xmpp',
+        deliveryId: 'requester-delivery-1',
+        sourceMessageId: 'human-message-1',
       },
       'A note written by Mike.',
     );
@@ -161,6 +168,57 @@ describe('ProtoXEP task mailbox transport', () => {
       content: JSON.stringify({ text: 'A note written by Mike.' }),
       instance: 'xmpp',
       senderIdentity: record.targetJid,
+      messageId: 'requester-delivery-1',
+      inReplyTo: 'human-message-1',
     });
+  });
+
+  // Covers: MSG-013.
+  it('fails closed when requester consent is absent', async () => {
+    const requesterDelivery = new NanoclawRequesterDelivery({
+      hasConsent: () => false,
+      isBlocked: () => false,
+    });
+    await expect(
+      requesterDelivery.deliver(
+        task(),
+        {
+          channelType: 'xmpp',
+          platformId: 'john@agents.test/client',
+          threadId: null,
+          instance: 'xmpp',
+          deliveryId: 'requester-delivery-2',
+          sourceMessageId: 'human-message-2',
+        },
+        'private result',
+      ),
+    ).rejects.toThrow('not authorized');
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  // Covers: MSG-014. Unknown authoritative block state must fail closed.
+  it.each([
+    ['blocked', true],
+    ['blocking state is unavailable', undefined],
+  ])('fails closed when the requester is %s', async (_case, blocked) => {
+    const requesterDelivery = new NanoclawRequesterDelivery({
+      hasConsent: () => true,
+      isBlocked: () => blocked,
+    });
+    await expect(
+      requesterDelivery.deliver(
+        task(),
+        {
+          channelType: 'xmpp',
+          platformId: 'john@agents.test/client',
+          threadId: null,
+          instance: 'xmpp',
+          deliveryId: 'requester-delivery-3',
+          sourceMessageId: 'human-message-3',
+        },
+        'private result',
+      ),
+    ).rejects.toThrow('not authorized');
+    expect(deliver).not.toHaveBeenCalled();
   });
 });

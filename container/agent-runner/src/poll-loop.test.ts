@@ -571,6 +571,7 @@ describe('direct result routing', () => {
     expect(pushes[0]).toContain('was not delivered');
   });
 
+  // Covers: MSG-011.
   it('does not deliver or re-wrap provider prose after a remote task action', async () => {
     const { query, pushes } = makeResultQuery({
       type: 'result',

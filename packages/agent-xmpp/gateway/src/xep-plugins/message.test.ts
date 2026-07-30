@@ -78,4 +78,24 @@ describe('message plugin', () => {
     );
     expect(stanza.attrs.to).toBe('human@example.com/client-1');
   });
+
+  // Covers: MSG-013, MSG-015, MSG-016.
+  it('reuses a stable delivery ID and attaches XEP-0461 provenance', () => {
+    const stanza = buildOutboundStanza(
+      {
+        id: 'requester-delivery-1',
+        from: 'agent@agents.test',
+        to: 'human@example.com/client-1',
+        content: 'Done',
+        inReplyTo: 'human-message-1',
+      },
+      'agent@agents.test',
+    );
+    expect(stanza.attrs.id).toBe('requester-delivery-1');
+    expect(stanza.getChild('origin-id', 'urn:xmpp:sid:0')?.attrs.id).toBe('requester-delivery-1');
+    expect(stanza.getChild('reply', 'urn:xmpp:reply:0')?.attrs).toMatchObject({
+      id: 'human-message-1',
+      to: 'human@example.com',
+    });
+  });
 });

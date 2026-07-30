@@ -537,47 +537,6 @@ async function verifyJaneMikeJane(client: XmppSession, jane: ProvisionedAgent, m
   log(`verified Jane → Mike → Jane remote tool round-trip: ${finalReply}`);
 }
 
-async function verifyMikeDirectToRequester(
-  client: XmppSession,
-  jane: ProvisionedAgent,
-  mike: ProvisionedAgent,
-): Promise<void> {
-  const marker = 'MIKE_DIRECT_OK';
-  const threadId = 'demo-mike-direct-to-requester';
-  const directReply = client.waitForStanza((stanza) => {
-    if (!stanza.is('message')) return false;
-    const from = String(stanza.attrs.from || '').split('/')[0];
-    return from === mike.jid && stanza.getChildText('body')?.trim() === marker;
-  }, 10 * 60_000);
-
-  await client.sendChat(
-    jane.jid,
-    `Ask Mike to send me exactly ${marker} directly. Use agents.call_tool with conversation.respond and delivery=requester. ` +
-      'After Mike delivers it, confirm briefly without repeating his text.',
-    undefined,
-    threadId,
-  );
-  await directReply;
-
-  const db = new Database(path.join(DATA_DIR, 'v2.db'), { readonly: true });
-  try {
-    const delivery = db
-      .prepare(
-        `SELECT t.state, d.delivered_at
-         FROM xmpp_agent_tasks t
-         JOIN xmpp_agent_task_deliveries d ON d.task_id = t.task_id
-         WHERE t.caller_jid = ? AND t.target_jid = ?
-         ORDER BY t.created_at DESC LIMIT 1`,
-      )
-      .get(jane.jid, mike.jid) as { state: string; delivered_at: string | null } | undefined;
-    assert.equal(delivery?.state, 'completed', 'Mike did not complete the requester-delivery task');
-    assert.ok(delivery?.delivered_at, 'Mike’s direct requester delivery was not durably acknowledged');
-  } finally {
-    db.close();
-  }
-  log(`verified human → Jane → Mike → human direct delivery: ${marker}`);
-}
-
 async function verifyMikeLocaltime(client: XmppSession, jane: ProvisionedAgent, mike: ProvisionedAgent): Promise<void> {
   const threadId = 'demo-mike-localtime';
   const pending = client.waitForStanza((stanza) => {
@@ -851,6 +810,7 @@ async function main(): Promise<void> {
     ORCHESTRATOR_SKIP_OPENFIRE: '1',
     OPENFIRE_URL: config.openfireUrl,
     OPENFIRE_REST_SECRET: process.env.OPENFIRE_REST_SECRET || 'e2e-rest-secret',
+    XMPP_COMPONENT_ENABLED: '1',
     XMPP_COMPONENT_JID: COMPONENT_JID,
     XMPP_AGENT_DOMAIN: COMPONENT_JID,
     XMPP_COMPONENT_SERVICE: `xmpp://127.0.0.1:${config.componentPort}`,
@@ -902,7 +862,7 @@ async function main(): Promise<void> {
         log('skipping legacy marker round-trips after the requested E2E checks');
       } else {
         await verifyJaneMikeJane(human, provisioned[0], provisioned[1]);
-        await verifyMikeDirectToRequester(human, provisioned[0], provisioned[1]);
+        log('skipping requester delivery: no authoritative block-aware policy is configured');
       }
     }
   } finally {

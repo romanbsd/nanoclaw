@@ -14,6 +14,7 @@ There is no gateway HTTP service, webhook bridge, separate gateway daemon, or pe
 Register the component with Openfire, then configure:
 
 ```bash
+XMPP_COMPONENT_ENABLED=1
 XMPP_COMPONENT_JID=gateway.agents.example
 XMPP_AGENT_DOMAIN=agents.example
 XMPP_COMPONENT_SERVICE=xmpp://127.0.0.1:5275
@@ -29,7 +30,17 @@ XMPP_PING_TIMEOUT_MS=10000
 XMPP_PING_FAILURE_THRESHOLD=2
 ```
 
-Restart NanoClaw after changing these values. The channel adapter opens the component connection during normal host startup and closes it during normal host shutdown.
+The XEP-0114 deployment is disabled by default. `XMPP_COMPONENT_ENABLED=1`
+explicitly enables it after the operator has reviewed the deployment's security
+policy. The current adapter has no authoritative way to obtain a human
+recipient's XEP-0191 block state from Openfire, so this configuration does not
+claim Human Messaging blocking conformance. Presence subscription, presence
+availability, successful routing, and the absence of a stanza error are not
+evidence that communication is unblocked.
+
+Restart NanoClaw after changing these values. When explicitly enabled, the
+channel adapter opens the component connection during normal host startup and
+closes it during normal host shutdown.
 Unexpected disconnects are recovered with capped exponential backoff and jitter. Idle connections are probed with XEP-0199; repeated ping failures force a fresh component connection. Outbound channel rows remain pending while their adapter is offline and do not consume the send-failure retry budget.
 
 ## Multi-agent model

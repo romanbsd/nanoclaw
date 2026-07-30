@@ -223,6 +223,7 @@ export interface SessionRouting {
   channelType: string;
   platformId: string;
   threadId: string | null;
+  sourceMessageId: string;
 }
 
 export function readSessionRouting(agentGroupId: string, sessionId: string): SessionRouting | undefined {
@@ -235,10 +236,20 @@ export function readSessionRouting(agentGroupId: string, sessionId: string): Ses
       | { channel_type: string | null; platform_id: string | null; thread_id: string | null }
       | undefined;
     if (!row?.channel_type || !row.platform_id) return undefined;
+    const source = db
+      .prepare(
+        `SELECT id FROM messages_in
+         WHERE kind = 'chat' AND channel_type = ? AND platform_id = ?
+           AND (thread_id = ? OR (thread_id IS NULL AND ? IS NULL))
+         ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(row.channel_type, row.platform_id, row.thread_id, row.thread_id) as { id: string } | undefined;
+    if (!source) return undefined;
     return {
       channelType: row.channel_type,
       platformId: row.platform_id,
       threadId: row.thread_id,
+      sourceMessageId: source.id,
     };
   } finally {
     db.close();

@@ -1,5 +1,6 @@
 import type {
   AgentRuntime,
+  AgentTaskDelivery,
   GatewayMailboxResponse,
   GatewayPrincipal,
   GatewaySession,
@@ -151,13 +152,33 @@ export class NanoclawAgentRuntime implements AgentRuntime {
 }
 
 /** Optional NanoClaw human-channel extension; not part of ProtoXEP conformance. */
+export interface RequesterDeliveryPolicy {
+  hasConsent(task: AgentTaskRecord, route: RequesterDeliveryRoute): boolean;
+  /**
+   * Returns undefined when the authoritative blocking state is unavailable.
+   * Unknown state fails closed: presence subscription state is not a block list.
+   */
+  isBlocked(task: AgentTaskRecord, route: RequesterDeliveryRoute): boolean | undefined;
+}
+
 export class NanoclawRequesterDelivery implements RequesterDeliveryExtension {
+  constructor(private readonly policy: RequesterDeliveryPolicy) {}
+
   resolveRoute(session: GatewaySession): RequesterDeliveryRoute | undefined {
     const route = readSessionRouting(session.ownerId, session.contextId);
-    return route ? { ...route, instance: route.channelType } : undefined;
+    return route?.channelType === 'xmpp' ? { ...route, instance: 'xmpp' } : undefined;
   }
 
-  async deliver(task: AgentTaskRecord, route: RequesterDeliveryRoute, text: string): Promise<void> {
+  async deliver(task: AgentTaskRecord, route: AgentTaskDelivery, text: string): Promise<void> {
+    if (
+      route.channelType !== 'xmpp' ||
+      route.instance !== 'xmpp' ||
+      !route.sourceMessageId ||
+      !this.policy.hasConsent(task, route) ||
+      this.policy.isBlocked(task, route) !== false
+    ) {
+      throw new Error('requester delivery is not authorized');
+    }
     const adapter = getDeliveryAdapter();
     if (!adapter) throw new Error('delivery adapter is unavailable');
     await adapter.deliver({
@@ -168,6 +189,8 @@ export class NanoclawRequesterDelivery implements RequesterDeliveryExtension {
       content: JSON.stringify({ text }),
       instance: route.instance,
       senderIdentity: task.targetJid,
+      messageId: route.deliveryId,
+      inReplyTo: route.sourceMessageId,
     });
   }
 }

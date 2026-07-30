@@ -5,6 +5,7 @@ import { closeDb, createAgentGroup, getDb, initTestDb, runMigrations } from '../
 import { createXmppAgentIdentity } from '../modules/xmpp-agent-gateway/identity.js';
 import { createOrchestratorAgent } from '../modules/xmpp-agent-gateway/orchestrator-store.js';
 import { getRegisteredChannelNames } from './channel-registry.js';
+import { isXmppComponentDeploymentEnabled } from './xmpp-bridge.js';
 
 // Import real barrel so registration side effects run.
 import './index.js';
@@ -14,6 +15,28 @@ describe('xmpp bridge registration', () => {
 
   it('registers xmpp in channel registry', () => {
     expect(getRegisteredChannelNames()).toContain('xmpp');
+  });
+
+  it('keeps XEP-0114 deployment disabled by default', () => {
+    const credentials = {
+      XMPP_COMPONENT_JID: 'gateway.agents.example',
+      XMPP_COMPONENT_SECRET: 'component-secret',
+    };
+
+    expect(isXmppComponentDeploymentEnabled(credentials)).toBe(false);
+    expect(isXmppComponentDeploymentEnabled({ ...credentials, XMPP_COMPONENT_ENABLED: '0' })).toBe(false);
+    expect(isXmppComponentDeploymentEnabled({ ...credentials, XMPP_COMPONENT_ENABLED: 'true' })).toBe(false);
+    expect(isXmppComponentDeploymentEnabled({ ...credentials, XMPP_COMPONENT_ENABLED: '1' })).toBe(true);
+  });
+
+  it('requires credentials even when XEP-0114 deployment is explicitly enabled', () => {
+    expect(isXmppComponentDeploymentEnabled({ XMPP_COMPONENT_ENABLED: '1' })).toBe(false);
+    expect(
+      isXmppComponentDeploymentEnabled({
+        XMPP_COMPONENT_ENABLED: '1',
+        XMPP_COMPONENT_JID: 'gateway.agents.example',
+      }),
+    ).toBe(false);
   });
 
   it('contributes remote-agent guidance without coupling the runner to XMPP', () => {

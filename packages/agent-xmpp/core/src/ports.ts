@@ -104,11 +104,12 @@ export interface RequesterDeliveryRoute {
   platformId: string;
   threadId: string | null;
   instance: string;
+  sourceMessageId: string;
 }
 
 export interface RequesterDeliveryExtension {
   resolveRoute(session: GatewaySession): RequesterDeliveryRoute | undefined;
-  deliver(task: AgentTaskRecord, route: RequesterDeliveryRoute, text: string): Promise<void>;
+  deliver(task: AgentTaskRecord, route: AgentTaskDelivery, text: string): Promise<void>;
 }
 
 export interface TaskInvocation {
@@ -184,6 +185,8 @@ export interface AgentTaskDelivery {
   platformId: string;
   threadId: string | null;
   instance: string;
+  deliveryId: string;
+  sourceMessageId: string;
   deliveredAt?: string;
 }
 
@@ -212,6 +215,7 @@ export interface TaskAdmission {
     maxRetainedTasksPerEndpoint: number;
     now: string;
   };
+  requesterDelivery?: RequesterDeliveryRoute;
   dispatch: {
     kind: string;
     payload: Record<string, unknown>;
@@ -343,6 +347,7 @@ export interface GatewayRepository {
   removeTaskWaiter(taskId: string, requestId: string): void;
   setTaskDelivery(taskId: string, delivery: Omit<AgentTaskDelivery, 'deliveredAt'>): void;
   getTaskDelivery(taskId: string): AgentTaskDelivery | undefined;
+  listPendingTaskDeliveries(limit?: number): AgentTaskRecord[];
   markTaskDelivered(taskId: string): void;
   settleExpiredTask(taskId: string, now: string): AgentTaskRecord | null;
   sweep(now?: string): SweepResult;
