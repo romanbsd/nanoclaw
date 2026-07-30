@@ -336,7 +336,8 @@ Extend `e2e-federated-gateway.ts` beyond admission:
 4. recover state and terminal result;
 5. repeat from another resource of the same remote bare JID;
 6. exercise input and cancellation;
-7. prove a visibility-only grant cannot read hidden schemas or control tasks;
+7. prove an invocation-only grant cannot read hidden schemas, and a
+   visibility-only principal cannot invoke or control another caller's task;
 8. revoke invocation after admission and document which retained operations
    remain authorized by policy.
 
@@ -1112,6 +1113,63 @@ Progress after this slice:
 - P0 correctness/security packages: **5/5 complete = 100.0%**;
 - P1.1 immutable manifest lifecycle: **complete**;
 - the next slice is **P1.2 Full federated lifecycle**.
+
+## Seventeenth implementation slice
+
+Completed on 2026-07-30: **P1.2 Full federated lifecycle** is implemented.
+The authoritative ProtoXEP is unchanged.
+
+Coverage added:
+
+- two independently configured Openfire servers now carry the complete
+  discovery-to-result flow over a live S2S route;
+- a visibility-authorized remote caller retrieves endpoint information, the
+  immutable manifest and hash, tool information, and both pinned schemas;
+- the visibility-only, invocation-only, and deny-by-default policy surfaces
+  are tested independently, including hidden schema retrieval and safe
+  `item-not-found` invocation errors;
+- an admitted task is dispatched locally and emits revisioned running and
+  completed notifications across federation;
+- the `input_required` notification is deliberately dropped, the invoking
+  resource disconnects, and another resource of the same remote bare JID
+  recovers the complete pending request;
+- a second remote bare JID with visibility permission cannot recover or
+  control the first caller's retained task;
+- invocation permission is revoked after admission: new invocation is denied,
+  while the admitted caller retains task-scoped state recovery, input,
+  cancellation, terminal-state recovery, and result retrieval;
+- completion after advisory cancellation validates the pinned output schema,
+  and the retained terminal state/result preserve the expected revision,
+  version, hash, and structured content; and
+- the suite explicitly labels these two-server checks as integration evidence,
+  not independent implementation interoperability.
+
+Implementation fixes:
+
+- the federated integration runtime is now bound to the endpoint's `tenant-a`
+  tenant. Previously it could test wire admission but target-side model actions
+  derived a mismatched tenant and therefore could not exercise input or
+  completion;
+- the remote Openfire fixture now provisions a second principal so task-owner
+  isolation is verified over the real federated route; and
+- the echo fixture advertises and exercises progress, input, cancellation, and
+  a pinned output schema rather than stopping at admission.
+
+Plan correction:
+
+- the earlier P1.2 wording incorrectly said that a visibility-only grant could
+  not read hidden schemas. The ProtoXEP requires the same visibility decision
+  to govern endpoint, manifest, tool, and schema retrieval. The plan now tests
+  the correct independent cases: invocation-only cannot read hidden schemas,
+  while visibility-only cannot invoke or control another caller's task.
+
+Progress after this slice:
+
+- overall prioritized plan: **7/12 complete = 58.3%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- P1.1 immutable manifest lifecycle: **complete**;
+- P1.2 full federated lifecycle: **complete**;
+- the next slice is **P1.3 Resource exhaustion and retention**.
 
 ## Definition of done
 

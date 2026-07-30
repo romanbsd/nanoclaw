@@ -31,6 +31,12 @@
         <name>Federated Jane</name>
         <email>jane@remote.test</email>
       </user1>
+      <user2>
+        <username>mallory</username>
+        <password>secret</password>
+        <name>Federated Mallory</name>
+        <email>mallory@remote.test</email>
+      </user2>
     </users>
   </autosetup>
   <xmpp>
