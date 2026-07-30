@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   XmppAgentGatewayService,
@@ -1226,5 +1226,44 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
       ),
     );
     expect(hidden?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+  });
+
+  // Covers: PRIV-009, SEC-009.
+  it('applies the same discovery rate-limit class to hidden and nonexistent endpoints', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const hiddenPolicy: GatewayAuthorization = { ...policy, maySee: () => false };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: hiddenPolicy,
+    });
+    const enforceRateLimit = vi.spyOn(service, 'enforceRateLimit');
+    const handle = createXmppAgentIqHandler({
+      componentJid,
+      policy: hiddenPolicy,
+      store,
+      service,
+    });
+    const query = (to: string) =>
+      handle(
+        xml(
+          'iq',
+          { type: 'get', id: 'privacy-probe', from: 'caller@agents.test/device', to },
+          xml('query', { xmlns: 'http://jabber.org/protocol/disco#info' }),
+        ),
+      );
+
+    const [hidden, nonexistent] = await Promise.all([query(manifest.agent.jid), query('missing@agents.test')]);
+    const error = (response: Awaited<ReturnType<typeof query>>) => response?.getChild('error');
+
+    expect(error(hidden)?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+    expect(error(nonexistent)?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+    expect(error(hidden)?.toString()).toBe(error(nonexistent)?.toString());
+    expect(enforceRateLimit.mock.calls).toEqual([
+      ['discovery', 'caller@agents.test'],
+      ['discovery', 'caller@agents.test'],
+    ]);
   });
 });

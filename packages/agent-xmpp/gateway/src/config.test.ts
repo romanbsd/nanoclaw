@@ -11,6 +11,7 @@ const CONNECTION_KEYS = [
   'XMPP_PING_TIMEOUT_MS',
   'XMPP_PING_FAILURE_THRESHOLD',
   'XMPP_MAX_PENDING_IQ_REQUESTS',
+  'XMPP_XML_LANG',
 ];
 describe('loadConfig receipt knobs', () => {
   let saved: Record<string, string | undefined>;
@@ -103,5 +104,15 @@ describe('loadConfig receipt knobs', () => {
   it('rejects a zero pending IQ cap and falls back', () => {
     process.env.XMPP_MAX_PENDING_IQ_REQUESTS = '0';
     expect(loadConfig().maxPendingIqRequests).toBe(256);
+  });
+
+  // Covers: I18N-002.
+  it('loads a bounded BCP 47 xml:lang default and rejects malformed values', () => {
+    process.env.XMPP_XML_LANG = 'lv-Latn-LV';
+    expect(loadConfig().xmlLang).toBe('lv-Latn-LV');
+    process.env.XMPP_XML_LANG = 'not a language tag';
+    expect(loadConfig().xmlLang).toBeUndefined();
+    process.env.XMPP_XML_LANG = `en-${'x'.repeat(64)}`;
+    expect(loadConfig().xmlLang).toBeUndefined();
   });
 });

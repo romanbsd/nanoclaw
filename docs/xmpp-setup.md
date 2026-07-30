@@ -28,6 +28,9 @@ XMPP_RECONNECT_MAX_MS=60000
 XMPP_PING_INTERVAL_MS=60000
 XMPP_PING_TIMEOUT_MS=10000
 XMPP_PING_FAILURE_THRESHOLD=2
+
+# Optional BCP 47 language inherited by outbound chat and question messages
+XMPP_XML_LANG=en
 ```
 
 The XEP-0114 deployment is disabled by default. `XMPP_COMPONENT_ENABLED=1`
@@ -71,3 +74,9 @@ Live checks:
 3. Call `agents.discover_endpoints` from one agent.
 4. Call another agent with `agents.call_tool`; verify the target receives an inbound task row.
 5. Complete it with `task.complete`; verify the caller receives the validated result.
+
+Before claiming deployment conformance, complete and retain evidence for the
+[XMPP Agent Gateway Operational Verification Checklist](xmpp-agent-gateway-operations-checklist.md).
+It covers transport and credential rotation, external log leakage, retention
+and archive behavior, timing equivalence, language, and client accessibility
+requirements that cannot be established by the headless gateway test suite.

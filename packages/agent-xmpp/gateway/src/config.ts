@@ -12,6 +12,8 @@ export interface GatewayConfig {
   componentService: string;
   componentSecret: string;
   defaultAgentJid: string;
+  /** Default inherited language for human-readable XML text. */
+  xmlLang?: string;
   /** XEP-0184: how long to wait for a <received/> before a resend is due (ms). */
   receiptTimeoutMs: number;
   /**
@@ -62,6 +64,12 @@ function env(name: string, fallback?: string): string {
   throw new Error(`Missing required env: ${name}`);
 }
 
+function envLanguageTag(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  if (!value) return undefined;
+  return value.length <= 64 && /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(value) ? value : undefined;
+}
+
 export function loadConfig(): GatewayConfig {
   const componentJid = env('XMPP_COMPONENT_JID');
   const agentDomain = process.env.XMPP_AGENT_DOMAIN || componentJid.split('.').slice(1).join('.') || componentJid;
@@ -76,6 +84,7 @@ export function loadConfig(): GatewayConfig {
     componentService: env('XMPP_COMPONENT_SERVICE', 'xmpp://127.0.0.1:5275'),
     componentSecret: env('XMPP_COMPONENT_SECRET'),
     defaultAgentJid: process.env.XMPP_DEFAULT_AGENT_JID || `assistant@${agentDomain}`,
+    xmlLang: envLanguageTag('XMPP_XML_LANG'),
     receiptTimeoutMs: envPosInt('XMPP_RECEIPT_TIMEOUT_MS', 30_000),
     receiptMaxResends: envNonNegInt('XMPP_RECEIPT_MAX_RESENDS', 0),
     receiptSweepMs: envPosInt('XMPP_RECEIPT_SWEEP_MS', 10_000),

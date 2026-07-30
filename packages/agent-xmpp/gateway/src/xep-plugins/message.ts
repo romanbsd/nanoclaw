@@ -244,7 +244,7 @@ export function buildOutboundStanza(req: OutboundDeliverRequest, fromJid: string
   const to = req.threadId && isMuc ? req.to : isMuc ? bareJid(req.to) : req.to;
   const type = isMuc ? 'groupchat' : 'chat';
 
-  return xml('message', { type, id, to, from: fromJid }, ...children);
+  return xml('message', { type, id, to, from: fromJid, ...(req.lang ? { 'xml:lang': req.lang } : {}) }, ...children);
 }
 
 export function applyStoreHints(stanza: Element, policy?: MessagePolicy): Element {

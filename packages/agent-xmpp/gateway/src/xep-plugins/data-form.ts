@@ -45,11 +45,7 @@ function listSingleField(payload: AskQuestionPayload): Element {
   const options = payload.options.map((raw, idx) =>
     xml('option', { label: optionLabel(raw) }, xml('value', {}, String(idx))),
   );
-  return xml(
-    'field',
-    { var: 'response', type: 'list-single', label: 'Choose one' },
-    ...options,
-  );
+  return xml('field', { var: 'response', type: 'list-single', label: 'Choose one' }, ...options);
 }
 
 export function isAskQuestionContent(content: unknown): content is AskQuestionPayload {
@@ -65,7 +61,11 @@ export function isAskQuestionContent(content: unknown): content is AskQuestionPa
   );
 }
 
-export function buildAskQuestionFormStanza(req: OutboundDeliverRequest, fromJid: string, payload: AskQuestionPayload): Element {
+export function buildAskQuestionFormStanza(
+  req: OutboundDeliverRequest,
+  fromJid: string,
+  payload: AskQuestionPayload,
+): Element {
   const id = ulid();
   const children: Element[] = [
     xml('body', {}, buildBodyFallback(payload)),
@@ -102,7 +102,7 @@ export function buildAskQuestionFormStanza(req: OutboundDeliverRequest, fromJid:
   const to = req.threadId && isMuc ? req.to : isMuc ? bareJid(req.to) : req.to;
   const type = isMuc ? 'groupchat' : 'chat';
 
-  return xml('message', { type, id, to, from: fromJid }, ...children);
+  return xml('message', { type, id, to, from: fromJid, ...(req.lang ? { 'xml:lang': req.lang } : {}) }, ...children);
 }
 
 function dataFormFieldValue(form: Element, varName: string): string | null {

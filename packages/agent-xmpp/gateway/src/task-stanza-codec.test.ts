@@ -77,6 +77,14 @@ const task: AgentTaskRecord = {
 };
 
 describe('agent task stanza codec', () => {
+  // Covers: SEC-007.
+  it('does not resolve or expand XML entities in protocol payloads', () => {
+    expect(() => parseStreamElements('<message><body>&xxe;</body></message>')).toThrow('Illegal XML entity');
+    const withExternalEntity =
+      '<!DOCTYPE message [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><message><body>&xxe;</body></message>';
+    expect(parseStreamElements(withExternalEntity)).toEqual([]);
+  });
+
   it('round-trips the durable invocation contract', () => {
     const stanza = buildTaskInvocation(task);
     expect(parseTaskInvocation(stanza)).toEqual({

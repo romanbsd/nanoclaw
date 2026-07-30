@@ -284,7 +284,7 @@ export class EmbeddedXmppGateway {
   }
 
   async deliver(input: OutboundDeliverRequest & { from: string }): Promise<string> {
-    const built = buildOutboundStanza(input, input.from);
+    const built = buildOutboundStanza({ ...input, lang: input.lang ?? this.config.xmlLang }, input.from);
     // XEP-0334 <store/> so an offline 1:1 peer still gets it; MUC messages aren't stored.
     const stanza = applyStoreHints(built, built.attrs.type === 'chat' ? { store: true } : undefined);
     return this.sendTracked(stanza);

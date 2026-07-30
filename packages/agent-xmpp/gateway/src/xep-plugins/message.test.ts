@@ -71,6 +71,33 @@ describe('message plugin', () => {
     expect(stanza.getChild('payload', 'urn:xmpp:json-msg:0')).toBeUndefined();
   });
 
+  // Covers: I18N-002.
+  it('places xml:lang on chat and form stanzas so human-readable children inherit it', () => {
+    const chat = buildOutboundStanza(
+      { from: 'agent@agents.test', to: 'human@example.com', content: 'Sveiki', lang: 'lv' },
+      'agent@agents.test',
+    );
+    const form = buildOutboundStanza(
+      {
+        from: 'agent@agents.test',
+        to: 'human@example.com',
+        lang: 'lv',
+        content: {
+          type: 'ask_question',
+          questionId: 'msg-lang',
+          title: 'Apstiprināt',
+          question: 'Turpināt?',
+          options: ['Jā', 'Nē'],
+        } satisfies AskQuestionPayload,
+      },
+      'agent@agents.test',
+    );
+
+    expect(chat.attrs['xml:lang']).toBe('lv');
+    expect(form.attrs['xml:lang']).toBe('lv');
+    expect(form.getChild('x', DATA_FORM_NS)?.getChildText('title')).toBe('Apstiprināt');
+  });
+
   it('replies to the full JID that originated a DM', () => {
     const stanza = buildOutboundStanza(
       { from: 'agent@agents.test', to: 'human@example.com/client-1', content: 'Hello' },

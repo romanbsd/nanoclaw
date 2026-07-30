@@ -150,6 +150,8 @@ export interface OutboundDeliverRequest {
   id?: string;
   from: string;
   to: string;
+  /** BCP 47 language tag used as the stanza's inherited xml:lang. */
+  lang?: string;
   threadId?: string | null;
   content: unknown;
   inReplyTo?: string;

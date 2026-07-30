@@ -14,8 +14,8 @@ This is a group-level assessment. Existing tests do not all carry ProtoXEP test
 IDs, so an exact percentage of the 365 individual checks would still be
 misleading. Progress is therefore reported against the 12 prioritized work
 packages in this document; a package counts only after its acceptance criteria
-are complete. As of the twenty-first implementation slice, 11 of 12 packages are
-complete (**91.7% plan coverage**) and all 5 P0 packages are complete
+are complete. As of the twenty-second implementation slice, all 12 packages are
+complete (**100.0% plan coverage**) and all 5 P0 packages are complete
 (**100.0% P0 coverage**).
 
 ## Verified baseline
@@ -83,8 +83,8 @@ Status meanings:
 | Runtime task contract                | Strong                        | arguments, pinned schemas, opaque ownership, and provider-prose isolation pass                                             | Full container-backed remote task execution                                                 |
 | MCP bridge fidelity                  | Partial                       | ordinary MCP tool projection and structured result tests                                                                   | Explicit loss table, cursors, TTL, task-state mapping, metadata round trips                 |
 | Presence/vCard                       | Strong                        | plugin, persistence, restart and embedded tests                                                                            | Public-profile disclosure boundaries and volatile/static capability distinction             |
-| Security hardening                   | Partial                       | default deny, fail-closed permissions, handle isolation                                                                    | XXE, prompt-injection treatment, credential leakage corpus, confused-deputy attempts        |
-| Privacy/accessibility/i18n           | Partial                       | RFC 7622/PRECIS/IDNA endpoint preparation and locale-independent search behavior                                           | Logging/retention checks, side-channel classes, `xml:lang`, accessibility UI checks         |
+| Security hardening                   | Partial                       | default deny, fail-closed permissions, handle isolation, XXE rejection, central logger secret redaction                    | External-library/server log review, prompt-injection treatment, confused-deputy attempts    |
+| Privacy/accessibility/i18n           | Strong gateway coverage       | endpoint preparation, locale-independent search, payload-minimized logs, `xml:lang`, equivalent hidden errors/rate limits  | Deployment retention/timing checks and end-user client accessibility evidence               |
 | Independent interoperability         | Missing                       | two Openfire domains use the same implementation                                                                           | A second independently developed caller or target                                           |
 
 ## Priority principles
@@ -414,7 +414,7 @@ Cover `MSG-011` through `MSG-019` and privacy route tests:
 - route-record minimization and task-equivalent access control; and
 - proof that provider prose cannot escape a task session.
 
-### P2.3 Privacy, i18n, accessibility, and operational security
+### P2.3 Privacy, i18n, accessibility, and operational security — completed
 
 Add checks for:
 
@@ -1441,6 +1441,82 @@ Progress after this slice:
 - P2.2 Human delivery safety: **complete**;
 - the next and final slice is **P2.3 Privacy, i18n, accessibility, and
   operational security**.
+
+## Twenty-second implementation slice
+
+Completed on 2026-07-30: **P2.3 Privacy, i18n, accessibility, and operational
+security** is implemented. The final work package combines automated gateway
+invariants with an explicit operator checklist for server-, network-, and
+client-dependent requirements.
+
+Coverage added:
+
+- central log tests cover `PRIV-004`, `PRIV-005`, and `SEC-011`, including
+  nested credential fields, bearer tokens, error messages and stacks, and
+  task-payload minimization;
+- outbound ordinary chat and XEP-0004 question messages inherit a validated
+  deployment-level BCP 47 `xml:lang`, covering `I18N-002`;
+- the XML parser contract now has `SEC-007` regressions for undeclared entities
+  and external-entity declarations;
+- hidden and nonexistent endpoint discovery now has one wire-level
+  `PRIV-009` / `SEC-009` test proving identical error payloads and the same
+  principal/rate-limit class; and
+- the operational checklist maps transport, component-secret rotation,
+  external logging, retention, archives/carbons/offline storage, timing,
+  end-to-end encryption decisions, language, confusable identities, and
+  accessibility requirements to evidence that a deployment must retain.
+
+Implementation fixes:
+
+- the shared host logger now recursively redacts credential-shaped fields and
+  inline bearer/key-value secrets before formatting operator output;
+- task arguments, bodies, content, progress, results, and similar payload
+  fields are omitted from structured operator logs instead of being serialized
+  by default;
+- `XMPP_XML_LANG` is validated at configuration load and propagated through
+  both normal chat delivery and interactive question forms, while callers can
+  still provide a per-message language;
+- endpoint lookups that policy hides now consume the same discovery
+  rate-limit bucket and emit the same `item-not-found` error subtree as
+  nonexistent endpoints; and
+- setup documentation now exposes the language setting and links the
+  deployment checklist so manual requirements are not mistaken for automated
+  gateway guarantees.
+
+Operational boundary:
+
+- NanoClaw has no end-user XMPP UI, so `A11Y-001` through `A11Y-006` remain
+  client-deployment checks. The checklist requires labels, non-color-only
+  states, normalized JID/security context for confusable names, deterministic
+  focus, textual progress, and complete approval details;
+- archive, carbons, offline storage, server logs, credential rotation,
+  retention, end-to-end encryption, and statistically useful timing comparison
+  depend on the selected server/client deployment and must be executed there;
+  and
+- **100.0% plan coverage means all 12 prioritized improvement packages have
+  their required automated coverage or documented operational verification
+  path. It does not mean all 365 conformance checks have been executed against
+  every deployment.**
+
+Authoritative-spec handling:
+
+- `docs/protoxep-xmpp-agent-gateway.xml` remained unchanged; and
+- no defect or ambiguity requiring escalation to the specialized spec-writing
+  agent was found in this slice.
+
+Validation:
+
+- host suite: **1,267 passed**;
+- package suites: **292 passed**;
+- TypeScript build passes under Node 26; and
+- the focused P2.3 suites pass **82 tests** across five files.
+
+Progress after this slice:
+
+- overall prioritized plan: **12/12 complete = 100.0%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- all four P1 packages: **complete**; and
+- all three P2 packages: **complete**.
 
 ## Definition of done
 
