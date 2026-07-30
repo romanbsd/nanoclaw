@@ -14,8 +14,8 @@ This is a group-level assessment. Existing tests do not all carry ProtoXEP test
 IDs, so an exact percentage of the 362 individual checks would still be
 misleading. Progress is therefore reported against the 12 prioritized work
 packages in this document; a package counts only after its acceptance criteria
-are complete. As of the eighteenth implementation slice, 8 of 12 packages are
-complete (**66.7% plan coverage**) and all 5 P0 packages are complete
+are complete. As of the nineteenth implementation slice, 9 of 12 packages are
+complete (**75.0% plan coverage**) and all 5 P0 packages are complete
 (**100.0% P0 coverage**).
 
 ## Verified baseline
@@ -1225,6 +1225,55 @@ Progress after this slice:
 - P1.2 full federated lifecycle: **complete**;
 - P1.3 resource exhaustion and retention: **complete**;
 - the next slice is **P1.4 Discovery and RSM completeness**.
+
+## Nineteenth implementation slice
+
+Completed on 2026-07-30: **P1.4 Discovery and RSM completeness** is
+implemented. The authoritative ProtoXEP is unchanged; its distinct tool-order
+key and stable RSM item-ID requirements, and its immutable version-pinning
+requirements, were already explicit.
+
+Coverage added:
+
+- reusable XEP-0059 codec coverage now exercises `max=0`, one-item,
+  exact-page, final-page, empty-page, forward `after`, backward `before`,
+  last-page `<before/>`, server-capped maxima, and correct `first`, `last`, and
+  `count`;
+- node-less and directory-node listings now share contract tests for stable
+  normalized bare-JID ordering, endpoint-only items, human-readable names, and
+  forward/backward/count-only pages;
+- visibility is verified before directory/search ordering and counting, with
+  independently authorized principals receiving counts that reveal no hidden
+  endpoints;
+- legacy and XEP-0004 search tests cover the advertised form, Unicode-aware
+  case matching, localpart/name/title matching, octetwise ordering, all RSM
+  page directions, server caps, and placement of the RSM set outside the
+  result Data Form;
+- tool discovery tests cover collection and tool identities/features, exact
+  metadata and hash fields, preservation of absent/false annotations, encoded
+  stable item IDs, and exact UTF-8 ordering across ASCII and Unicode names; and
+- an integrated IQ test activates a newer manifest between queries and proves
+  that both the old and new version-pinned tool collections remain independently
+  retrievable and immutable.
+
+Implementation fixes:
+
+- tool listing no longer sorts by the Base64url-encoded tool node. Encoding is
+  not order-preserving for arbitrary UTF-8, so the previous implementation
+  could return Unicode tool names in the wrong normative order. RSM now accepts
+  a distinct octetwise order key while preserving the complete encoded node as
+  the cursor ID; and
+- endpoint discovery now extracts the version from a tool-collection node
+  before repository lookup. Previously an old pinned collection was resolved
+  through the active manifest and stopped working as soon as a newer version
+  became active.
+
+Progress after this slice:
+
+- overall prioritized plan: **9/12 complete = 75.0%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- all four P1 packages: **complete**;
+- the next slice is **P2.1 MCP bridge fidelity**.
 
 ## Definition of done
 

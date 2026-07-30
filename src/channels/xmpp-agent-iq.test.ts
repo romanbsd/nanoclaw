@@ -7,8 +7,8 @@ import {
   type GatewayAuthorization,
   type GatewayPrincipal,
 } from '@agent-xmpp/core';
-import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
-import { buildHash, xml, type Element } from '@agent-xmpp/gateway';
+import { AGENT_API_NS, JSON_MEDIA_TYPE, RSM_NS, type AgentApiManifest } from '@agent-xmpp/protocol';
+import { buildHash, toolFromNode, toolsNode, xml, type Element } from '@agent-xmpp/gateway';
 
 import { closeDb, getDb, initTestDb, runMigrations } from '../db/index.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
@@ -518,6 +518,49 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(store.dueDispatches()).toHaveLength(1);
   });
 
+  it('keeps version-pinned tool collections immutable after the active manifest changes', async () => {
+    const store = new XmppAgentGatewayStore();
+    const v1 = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, v1.manifestHash);
+    const manifestV2: AgentApiManifest = {
+      ...manifest,
+      agent: { ...manifest.agent, version: '2.0.0' },
+      tools: [{ ...manifest.tools[0]!, name: 'forecast/future' }],
+    };
+    const v2 = store.registerManifest(manifestV2, 'tenant-a');
+    const handle = iqHandler(store);
+    const listTools = async (version: string, id: string) => {
+      const response = await handle(
+        xml(
+          'iq',
+          { type: 'get', id, from: 'caller@agents.test/device', to: manifest.agent.jid },
+          xml('query', { xmlns: 'http://jabber.org/protocol/disco#items', node: toolsNode(version) }),
+        ),
+      );
+      const query = response?.getChild('query', 'http://jabber.org/protocol/disco#items');
+      return {
+        node: query?.attrs.node,
+        names: query?.getChildren('item').map((item: Element) => toolFromNode(String(item.attrs.node))?.name),
+      };
+    };
+
+    expect(await listTools('1.0.0', 'tools-v1-before')).toEqual({
+      node: toolsNode('1.0.0'),
+      names: ['forecast/current'],
+    });
+
+    store.activateManifest(manifest.agent.jid, manifestV2.agent.version, v2.manifestHash);
+
+    expect(await listTools('1.0.0', 'tools-v1-after')).toEqual({
+      node: toolsNode('1.0.0'),
+      names: ['forecast/current'],
+    });
+    expect(await listTools('2.0.0', 'tools-v2-after')).toEqual({
+      node: toolsNode('2.0.0'),
+      names: ['forecast/future'],
+    });
+  });
+
   it('rejects malformed invocation structure before admission without reflecting its payload', async () => {
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');
@@ -671,6 +714,24 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     ).toHaveLength(0);
     expect(visibleSearch?.getChild('query', 'jabber:iq:search')?.getChildren('item')).toHaveLength(1);
     expect(invokeOnlySearch?.getChild('query', 'jabber:iq:search')?.getChildren('item')).toHaveLength(0);
+    expect(
+      visibleDirectory
+        ?.getChild('query', 'http://jabber.org/protocol/disco#items')
+        ?.getChild('set', RSM_NS)
+        ?.getChildText('count'),
+    ).toBe('1');
+    expect(
+      invokeOnlyDirectory
+        ?.getChild('query', 'http://jabber.org/protocol/disco#items')
+        ?.getChild('set', RSM_NS)
+        ?.getChildText('count'),
+    ).toBe('0');
+    expect(visibleSearch?.getChild('query', 'jabber:iq:search')?.getChild('set', RSM_NS)?.getChildText('count')).toBe(
+      '1',
+    );
+    expect(
+      invokeOnlySearch?.getChild('query', 'jabber:iq:search')?.getChild('set', RSM_NS)?.getChildText('count'),
+    ).toBe('0');
     expect(visibleInfo?.attrs.type).toBe('result');
     expect(
       invokeOnlyInfo?.getChild('error')?.getChild('item-not-found', 'urn:ietf:params:xml:ns:xmpp-stanzas'),

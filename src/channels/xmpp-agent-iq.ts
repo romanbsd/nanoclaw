@@ -37,6 +37,7 @@ import {
   parseTaskInvocation,
   protocolErrorIq,
   toolsNode,
+  toolsVersionFromNode,
   type Element,
   xml,
 } from '@agent-xmpp/gateway';
@@ -184,9 +185,14 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
   const taskResponse = await routeTaskIq(context);
   if (taskResponse) return taskResponse;
 
+  const info = stanza.getChild('query', DISCO_INFO_NS);
+  const items = stanza.getChild('query', DISCO_ITEMS_NS);
+  const collectionVersion =
+    toolsVersionFromNode(String(info?.attrs.node ?? items?.attrs.node ?? ''), namespaces) ?? undefined;
   const requestedVersion =
     stanza.getChild('manifest-request', namespaces.api)?.attrs.version ??
-    stanza.getChild('schema-request', namespaces.api)?.attrs.version;
+    stanza.getChild('schema-request', namespaces.api)?.attrs.version ??
+    collectionVersion;
   const agent = store.getAgent(
     to,
     requestedVersion ? String(requestedVersion) : undefined,
@@ -194,8 +200,6 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
   );
   if (!agent || !options.policy.maySee(principal, agent.tenantId)) throw hiddenObjectError();
 
-  const info = stanza.getChild('query', DISCO_INFO_NS);
-  const items = stanza.getChild('query', DISCO_ITEMS_NS);
   if (info && !info.attrs.node) return buildAgentInfo(stanza, agent, namespaces);
   if (info?.attrs.node === namespaces.endpoint) throw hiddenObjectError();
   if (info?.attrs.node === toolsNode(agent.manifest.agent.version, namespaces)) {

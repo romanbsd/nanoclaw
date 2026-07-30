@@ -94,7 +94,7 @@ export function buildAgentDirectory(
   request: Element,
   componentJid: string,
   agents: RegisteredAgent[],
-  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+  _namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
 ): Element {
   const query = request.getChild('query', DISCO_ITEMS_NS)!;
   const page = pageRsm(agents, (agent) => agent.manifest.agent.jid, parseRsm(query));
@@ -168,6 +168,7 @@ export function buildToolItems(
     agent.tools,
     (tool) => toolNode(agent.manifest.agent.version, tool.name, namespaces),
     parseRsm(query),
+    (tool) => tool.name,
   );
   return resultIq(
     request,
@@ -296,6 +297,16 @@ export function buildManifestResult(
 export function toolsNode(version: string, namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES): string {
   if (!isApiVersion(version)) throw new Error('invalid API version');
   return `${namespaces.tools}#${version}`;
+}
+
+export function toolsVersionFromNode(
+  node: string,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): string | null {
+  const prefix = `${namespaces.tools}#`;
+  if (!node.startsWith(prefix)) return null;
+  const version = node.slice(prefix.length);
+  return isApiVersion(version) ? version : null;
 }
 
 export function toolNode(

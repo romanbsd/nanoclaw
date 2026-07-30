@@ -14,6 +14,8 @@ export interface RsmPage<T> {
   count: number;
 }
 
+type RsmOrderKey = string | Uint8Array;
+
 export function parseRsm(parent: Element, defaultMax = 100, maximum = 100): RsmRequest {
   const set = parent.getChild('set', RSM_NS);
   const requested = Number(set?.getChildText('max') ?? defaultMax);
@@ -25,8 +27,15 @@ export function parseRsm(parent: Element, defaultMax = 100, maximum = 100): RsmR
   };
 }
 
-export function pageRsm<T>(items: T[], id: (item: T) => string, request: RsmRequest): RsmPage<T> {
-  const ordered = [...items].sort((left, right) => Buffer.compare(Buffer.from(id(left)), Buffer.from(id(right))));
+export function pageRsm<T>(
+  items: T[],
+  id: (item: T) => string,
+  request: RsmRequest,
+  orderKey: (item: T) => RsmOrderKey = id,
+): RsmPage<T> {
+  const ordered = [...items].sort((left, right) =>
+    Buffer.compare(Buffer.from(orderKey(left)), Buffer.from(orderKey(right))),
+  );
   let start = request.after ? ordered.findIndex((item) => id(item) === request.after) + 1 : 0;
   if (request.after && start === 0) start = ordered.length;
   let end = ordered.length;

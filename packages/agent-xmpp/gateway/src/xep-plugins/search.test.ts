@@ -1,4 +1,4 @@
-import type { RegisteredAgent } from '@agent-xmpp/protocol';
+import { RSM_NS, type RegisteredAgent } from '@agent-xmpp/protocol';
 import { xml } from '@xmpp/xml';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -123,6 +123,50 @@ describe('Jabber Search (XEP-0055)', () => {
     }
   });
 
+  it('matches non-ASCII case pairs without normalizing endpoint identity', () => {
+    const result = buildSearchResults(
+      request('set', xml('query', { xmlns: SEARCH_NS }, xml('nick', {}, 'är'))),
+      'agents.test',
+      [agent('unicode@agents.test', 'Ärger', 'Ärger Assistant')],
+    );
+    expect(
+      result
+        .getChild('query', SEARCH_NS)
+        ?.getChildren('item')
+        .map((item) => item.attrs.jid),
+    ).toEqual(['unicode@agents.test']);
+  });
+
+  it('applies forward, backward, count-only, and stable octetwise RSM paging', () => {
+    const shuffled = [
+      agent('zoe@agents.test', 'zoe'),
+      agent('anna@agents.test', 'anna'),
+      agent('mike@agents.test', 'mike'),
+    ];
+    const search = (...rsm: ReturnType<typeof xml>[]) =>
+      buildSearchResults(
+        request('set', xml('query', { xmlns: SEARCH_NS }, xml('nick'), xml('set', { xmlns: RSM_NS }, ...rsm))),
+        'agents.test',
+        shuffled,
+      ).getChild('query', SEARCH_NS)!;
+
+    const first = search(xml('max', {}, '2'));
+    expect(first.getChildren('item').map((item) => item.attrs.jid)).toEqual(['anna@agents.test', 'mike@agents.test']);
+    expect(first.getChild('set', RSM_NS)?.getChildText('first')).toBe('anna@agents.test');
+    expect(first.getChild('set', RSM_NS)?.getChildText('last')).toBe('mike@agents.test');
+    expect(first.getChild('set', RSM_NS)?.getChildText('count')).toBe('3');
+
+    const forward = search(xml('max', {}, '2'), xml('after', {}, 'mike@agents.test'));
+    expect(forward.getChildren('item').map((item) => item.attrs.jid)).toEqual(['zoe@agents.test']);
+
+    const backward = search(xml('max', {}, '2'), xml('before'));
+    expect(backward.getChildren('item').map((item) => item.attrs.jid)).toEqual(['mike@agents.test', 'zoe@agents.test']);
+
+    const countOnly = search(xml('max', {}, '0'));
+    expect(countOnly.getChildren('item')).toEqual([]);
+    expect(countOnly.getChild('set', RSM_NS)?.getChildText('count')).toBe('3');
+  });
+
   it('caps unfiltered results at 100 agents', () => {
     const manyAgents = Array.from({ length: 120 }, (_, index) =>
       agent(`agent-${String(index).padStart(2, '0')}@agents.test`, `Agent ${index}`),
@@ -160,5 +204,7 @@ describe('Jabber Search (XEP-0055)', () => {
       ?.getChildren('field')
       .map((field) => field.getChildText('value'));
     expect(values).toEqual(['mike@agents.test', 'Mike']);
+    expect(form?.getChild('set', RSM_NS)).toBeUndefined();
+    expect(result.getChild('query', SEARCH_NS)?.getChild('set', RSM_NS)).toBeDefined();
   });
 });
