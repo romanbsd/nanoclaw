@@ -1275,6 +1275,73 @@ Progress after this slice:
 - all four P1 packages: **complete**;
 - the next slice is **P2.1 MCP bridge fidelity**.
 
+## Twentieth implementation slice
+
+Completed on 2026-07-30: **P2.1 MCP bridge fidelity** is implemented.
+`MCP-001` through `MCP-012` now have automated coverage. The authoritative
+ProtoXEP is unchanged: its MCP mapping already states the required field
+preservation, cursor separation, explicit loss reporting, and non-transparent
+MCP Tasks semantics accurately.
+
+Coverage added:
+
+- ordinary projected MCP Tool objects preserve input/output schemas,
+  annotations (including absent versus explicit `false`), `execution`
+  `taskSupport`, `_meta`, and the separate XMPP task-feature extension;
+- completed tool calls round-trip content-only and structured
+  `CallToolResult` objects, including multiple content block types,
+  `structuredContent`, explicit `isError` values, and result `_meta`;
+- opaque unknown metadata is preserved but cannot alter the endpoint or tool
+  selected by the trusted invocation closure;
+- MCP tool-list cursor state is bridge-private and tested independently from
+  XMPP RSM tokens;
+- task fixtures explicitly map XMPP request ID, receiver-generated task ID,
+  revision, creation/update timestamps, absolute retention, and the earlier
+  enforceable MCP TTL;
+- state tests collapse `accepted`, `running`, and `cancelling` to MCP
+  `working`, and reverse mapping requires bridge-owned detail rather than
+  inventing it; and
+- the namespaced bridge metadata publishes the full creation, state,
+  retention, polling/result, cancellation, and interactive-input loss table
+  and always declares `transparentMcpTasks: false`.
+
+Implementation fixes:
+
+- remote-tool projection no longer drops annotations, `execution`, `_meta`, or
+  XMPP task-feature metadata;
+- the model-boundary sanitizer no longer recursively deletes fields named
+  `jid`, `tenantId`, or similar from opaque schemas, MCP metadata, content, or
+  structured results. It still removes those fields from trusted transport
+  envelopes;
+- completed remote calls no longer replace the complete MCP result with only
+  `structuredContent`. The host now returns the retained `CallToolResult`, and
+  the container bridge forwards its content blocks, `structuredContent`,
+  `isError`, and `_meta` unchanged;
+- endpoint discovery/description now keeps manifest model version, endpoint
+  API version, implementation name/version, and MCP protocol revision as four
+  distinct values; and
+- model-facing tool listing now includes `execution`, `_meta`, and the
+  separately declared XMPP feature object instead of silently narrowing the
+  registered manifest.
+
+Validation:
+
+- focused Bun bridge tests: **11 passed**;
+- complete Bun agent-runner suite: **189 passed, 1 skipped**;
+- host suite: **1,256 passed**;
+- package suites: **287 passed**;
+- TypeScript builds and the separate Bun typecheck pass;
+- all **7** generated ProtoXEP artifacts match the authoritative XML; and
+- embedded Openfire end-to-end suite: **22 checks passed**.
+
+Progress after this slice:
+
+- overall prioritized plan: **10/12 complete = 83.3%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- all four P1 packages: **complete**;
+- P2.1 MCP bridge fidelity: **complete**;
+- the next slice is **P2.2 Human delivery safety**.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:

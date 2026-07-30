@@ -1024,6 +1024,9 @@ function endpointDescriptor(agent: RegisteredAgent): VirtualMcpEndpoint {
   const identity = agent.manifest.agent;
   return {
     endpointId: identity.jid,
+    manifestSpecVersion: agent.manifest.manifestSpecVersion,
+    implementation: agent.manifest.implementation,
+    mcpProtocolVersion: agent.manifest.mcpProtocolVersion,
     server: {
       name: identity.name,
       title: identity.title,

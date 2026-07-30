@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'crypto';
 import { findSystemResponse, markCompleted } from '../db/messages-in.js';
 import { writeMessageOut } from '../db/messages-out.js';
 import { requestThroughMailbox } from '../mailbox-request.js';
+import { XMPP_MCP_BRIDGE_META_KEY, XMPP_MCP_TASK_SEMANTIC_LOSSES } from './mcp-bridge.js';
 import { registerTools } from './server.js';
 import type { McpToolDefinition } from './types.js';
 
@@ -10,21 +11,31 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const REMOTE_TOOL_TIMEOUT_MS = 10 * 60_000;
 const endpointIds = new Map<string, string>();
 const TRANSPORT_FIELDS = new Set(['xmpp', 'transport', 'jid', 'callerJid', 'targetJid', 'tenantId']);
+const OPAQUE_MCP_FIELDS = new Set([
+  'inputSchema',
+  'outputSchema',
+  'annotations',
+  'execution',
+  '_meta',
+  'content',
+  'structuredContent',
+  'result',
+]);
 
-interface RemoteTool {
-  name: string;
-  title?: string;
-  description?: string;
-  inputSchema: McpToolDefinition['tool']['inputSchema'];
-  outputSchema?: McpToolDefinition['tool']['outputSchema'];
-}
+type RemoteTool = McpToolDefinition['tool'] & {
+  xmpp?: Record<string, unknown>;
+};
 
 interface RemoteEndpoint {
   endpointId: string;
+  manifestSpecVersion?: string;
+  implementation?: { name: string; version: string };
+  mcpProtocolVersion?: string;
   server: {
     name: string;
     title?: string;
     description?: string;
+    version?: string;
   };
   tools: RemoteTool[];
 }
@@ -45,7 +56,11 @@ export function sanitizeGatewayResult(value: unknown): unknown {
       .filter(([key]) => !TRANSPORT_FIELDS.has(key))
       .map(([key, item]) => [
         key,
-        key === 'endpointId' && typeof item === 'string' ? publicEndpointId(item) : sanitizeGatewayResult(item),
+        key === 'endpointId' && typeof item === 'string'
+          ? publicEndpointId(item)
+          : OPAQUE_MCP_FIELDS.has(key)
+            ? item
+            : sanitizeGatewayResult(item),
       ]),
   );
 }
@@ -108,6 +123,47 @@ function errorResult(error: unknown) {
   };
 }
 
+function isCallToolResult(value: unknown): value is Awaited<ReturnType<McpToolDefinition['handler']>> {
+  return Boolean(value && typeof value === 'object' && Array.isArray((value as { content?: unknown }).content));
+}
+
+export function projectCallToolResult(value: unknown): Awaited<ReturnType<McpToolDefinition['handler']>> {
+  const taskResult =
+    value && typeof value === 'object' && 'result' in value ? (value as { result?: unknown }).result : undefined;
+  if (isCallToolResult(taskResult)) return taskResult;
+  if (isCallToolResult(value)) return value;
+
+  if (
+    value &&
+    typeof value === 'object' &&
+    'structuredContent' in value &&
+    (value as { structuredContent?: unknown }).structuredContent !== undefined
+  ) {
+    return result((value as { structuredContent: unknown }).structuredContent);
+  }
+  return result(value);
+}
+
+function bridgeMeta(endpoint: RemoteEndpoint, remoteTool: RemoteTool): Record<string, unknown> {
+  const existing =
+    remoteTool._meta?.[XMPP_MCP_BRIDGE_META_KEY] && typeof remoteTool._meta[XMPP_MCP_BRIDGE_META_KEY] === 'object'
+      ? (remoteTool._meta[XMPP_MCP_BRIDGE_META_KEY] as Record<string, unknown>)
+      : {};
+  return {
+    ...remoteTool._meta,
+    [XMPP_MCP_BRIDGE_META_KEY]: {
+      ...existing,
+      xmppTool: remoteTool.xmpp,
+      endpointApiVersion: endpoint.server.version,
+      manifestSpecVersion: endpoint.manifestSpecVersion,
+      implementation: endpoint.implementation,
+      mcpProtocolVersion: endpoint.mcpProtocolVersion,
+      transparentMcpTasks: false,
+      semanticLosses: [...XMPP_MCP_TASK_SEMANTIC_LOSSES],
+    },
+  };
+}
+
 function tool(
   name: string,
   description: string,
@@ -152,18 +208,14 @@ export function createRemoteAgentTools(endpoints: RemoteEndpoint[], invoke: Remo
           description: `[${endpoint.server.title ?? endpoint.server.name}] ${remoteTool.description ?? remoteTool.name}`,
           inputSchema: remoteTool.inputSchema,
           outputSchema: remoteTool.outputSchema,
+          annotations: remoteTool.annotations,
+          execution: remoteTool.execution,
+          _meta: bridgeMeta(endpoint, remoteTool),
         },
         async handler(args) {
           try {
             const invoked = await invoke(endpoint.endpointId, remoteTool.name, args);
-            const output =
-              invoked &&
-              typeof invoked === 'object' &&
-              'structuredContent' in invoked &&
-              (invoked as { structuredContent?: unknown }).structuredContent !== undefined
-                ? (invoked as { structuredContent: unknown }).structuredContent
-                : invoked;
-            return result(output);
+            return projectCallToolResult(invoked);
           } catch (error) {
             return errorResult(error);
           }

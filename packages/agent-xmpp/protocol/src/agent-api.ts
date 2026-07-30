@@ -70,6 +70,9 @@ export interface RegisteredAgent {
 
 export interface VirtualMcpEndpoint {
   endpointId: string;
+  manifestSpecVersion: AgentApiManifest['manifestSpecVersion'];
+  implementation?: AgentApiManifest['implementation'];
+  mcpProtocolVersion?: AgentApiManifest['mcpProtocolVersion'];
   server: {
     name: string;
     title?: string;

@@ -568,6 +568,9 @@ export class XmppAgentGatewayService {
     const agent = this.endpointFromMailbox(payload, principal, session);
     return {
       endpointId: String(payload.endpointId),
+      manifestSpecVersion: agent.manifest.manifestSpecVersion,
+      implementation: agent.manifest.implementation,
+      mcpProtocolVersion: agent.manifest.mcpProtocolVersion,
       server: {
         name: agent.manifest.agent.name,
         title: agent.manifest.agent.title,
@@ -1065,6 +1068,9 @@ function safeToolForModel(tool: AgentTaskRecord extends never ? never : import('
     inputSchema: tool.inputSchema,
     outputSchema: tool.outputSchema,
     annotations: tool.annotations,
+    execution: tool.execution,
+    _meta: tool._meta,
+    xmpp: tool.xmpp,
   });
 }
 
@@ -1078,6 +1084,7 @@ function taskForModel(task: AgentTaskRecord, handle: string): Record<string, unk
     deadline: task.deadline,
     retainUntil: task.retainUntil,
     pendingInput: task.pendingInput,
+    result: task.result,
     structuredContent: task.result?.structuredContent,
     error: task.error,
     summary: task.summary,

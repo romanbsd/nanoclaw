@@ -145,4 +145,53 @@ describe('SqliteGatewayRepository input transitions', () => {
     reopened.setPresenceSubscription('jane@example.test', 'john@example.test', false);
     expect(reopened.listPresenceSubscriptions()).toEqual([]);
   });
+
+  it('keeps manifest, endpoint, implementation, and MCP protocol versions distinct in bridge discovery', () => {
+    database = new Database(':memory:');
+    database.pragma('foreign_keys = ON');
+    initializeGatewaySchema(database);
+    const repository = new SqliteGatewayRepository(() => database!);
+    const registered = repository.registerManifest(
+      {
+        manifestSpecVersion: '0',
+        agent: {
+          jid: 'weather@example.test',
+          name: 'weather',
+          title: 'Weather',
+          version: 'weather.v3',
+        },
+        implementation: { name: 'weather-mcp', version: '4.2.0' },
+        mcpProtocolVersion: '2025-11-25',
+        tools: [
+          {
+            name: 'forecast',
+            inputSchema: { type: 'object' },
+            annotations: { readOnlyHint: false },
+            execution: { taskSupport: 'required' },
+            _meta: { 'example:opaque': true },
+          },
+        ],
+      },
+      'default',
+    );
+    repository.activateManifest('weather@example.test', 'weather.v3', registered.manifestHash);
+
+    expect(repository.discover('default', 'weather')).toMatchObject([
+      {
+        endpointId: 'weather@example.test',
+        manifestSpecVersion: '0',
+        implementation: { name: 'weather-mcp', version: '4.2.0' },
+        mcpProtocolVersion: '2025-11-25',
+        server: { name: 'weather', version: 'weather.v3' },
+        tools: [
+          {
+            name: 'forecast',
+            annotations: { readOnlyHint: false },
+            execution: { taskSupport: 'required' },
+            _meta: { 'example:opaque': true },
+          },
+        ],
+      },
+    ]);
+  });
 });
