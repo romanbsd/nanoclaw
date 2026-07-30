@@ -10,7 +10,7 @@ import {
 import { AGENT_API_NS, JSON_MEDIA_TYPE, type AgentApiManifest } from '@agent-xmpp/protocol';
 import { buildHash, xml, type Element } from '@agent-xmpp/gateway';
 
-import { closeDb, initTestDb, runMigrations } from '../db/index.js';
+import { closeDb, getDb, initTestDb, runMigrations } from '../db/index.js';
 import { XmppAgentGatewayStore } from '../modules/xmpp-agent-gateway/store.js';
 import { createXmppAgentIqHandler } from './xmpp-agent-iq.js';
 
@@ -349,6 +349,96 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     ).toBeDefined();
     expect(response?.getChild('register', 'urn:xmpp:agent-api:0')).toBeUndefined();
     expect(response?.toString().length).toBeLessThan(1_024);
+  });
+
+  it('enforces integrated registration, discovery, search, schema, and invocation rate limits safely', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      limits: {
+        rateLimits: {
+          registration: 1,
+          discovery: 1,
+          search: 1,
+          schema: 1,
+          invocation: 1,
+        },
+      },
+    });
+    const handle = createXmppAgentIqHandler({ componentJid, policy, store, service });
+    const requests = [
+      () =>
+        xml(
+          'iq',
+          { type: 'set', from: `${manifest.agent.jid}/worker`, to: componentJid },
+          xml(
+            'register',
+            { xmlns: AGENT_API_NS },
+            xml('manifest', { 'media-type': JSON_MEDIA_TYPE }, JSON.stringify(manifest)),
+          ),
+        ),
+      () =>
+        xml(
+          'iq',
+          { type: 'get', from: 'caller@agents.test/device', to: componentJid },
+          xml('query', { xmlns: 'http://jabber.org/protocol/disco#items' }),
+        ),
+      () =>
+        xml(
+          'iq',
+          { type: 'get', from: 'caller@agents.test/device', to: componentJid },
+          xml('query', { xmlns: 'jabber:iq:search' }),
+        ),
+      () =>
+        xml(
+          'iq',
+          { type: 'get', from: 'caller@agents.test/device', to: manifest.agent.jid },
+          xml(
+            'schema-request',
+            {
+              xmlns: AGENT_API_NS,
+              tool: manifest.tools[0]!.name,
+              version: manifest.agent.version,
+              direction: 'input',
+            },
+            xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+          ),
+        ),
+      (sequence = 0) =>
+        xml(
+          'iq',
+          { type: 'set', from: 'caller@agents.test/device', to: manifest.agent.jid },
+          xml(
+            'invoke',
+            {
+              xmlns: 'urn:xmpp:agent-task:0',
+              'request-id': `request-rate-limit-${sequence.toString().padStart(4, '0')}`,
+              tool: manifest.tools[0]!.name,
+              'api-version': manifest.agent.version,
+            },
+            xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+            xml('arguments', { 'media-type': JSON_MEDIA_TYPE }, '{"city":"Riga"}'),
+          ),
+        ),
+    ];
+
+    for (const [index, request] of requests.entries()) {
+      const first = request(0);
+      first.attrs.id = `rate-first-${index}`;
+      expect((await handle(first))?.attrs.type).toBe('result');
+      const second = request(1);
+      second.attrs.id = `rate-second-${index}`;
+      const constrained = await handle(second);
+      expect(
+        constrained?.getChild('error')?.getChild('resource-constraint', 'urn:ietf:params:xml:ns:xmpp-stanzas'),
+      ).toBeDefined();
+      expect(constrained?.toString().length).toBeLessThan(1_024);
+    }
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_tasks').get()).toEqual({ count: 1 });
   });
 
   it.each([

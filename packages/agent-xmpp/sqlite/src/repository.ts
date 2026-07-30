@@ -318,6 +318,27 @@ export class SqliteGatewayRepository implements GatewayRepository {
         }
         return { task: replay.task, replay: true };
       }
+      if (admission.capacity) {
+        const active = db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM xmpp_agent_tasks
+             WHERE target_jid = ? AND state NOT IN ('cancelled','failed','completed')`,
+          )
+          .get(admission.targetJid) as { count: number };
+        if (active.count >= admission.capacity.maxActiveTasksPerEndpoint) {
+          throw new GatewayError('capacity', 'endpoint active task capacity exhausted');
+        }
+        const retained = db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM xmpp_agent_tasks
+             WHERE target_jid = ? AND state IN ('cancelled','failed','completed')
+               AND datetime(retain_until) > datetime(?)`,
+          )
+          .get(admission.targetJid, admission.capacity.now) as { count: number };
+        if (retained.count >= admission.capacity.maxRetainedTasksPerEndpoint) {
+          throw new GatewayError('capacity', 'endpoint retained task capacity exhausted');
+        }
+      }
       const now = new Date().toISOString();
       const taskId = randomId('task');
       db.prepare(
@@ -501,6 +522,19 @@ export class SqliteGatewayRepository implements GatewayRepository {
       }
       if (terminalTaskStates.has(current.state)) {
         throw new GatewayError('conflict', 'terminal task is immutable');
+      }
+      if (transition.pendingInput && transition.pendingInputCapacity) {
+        const pending = db
+          .prepare(
+            `SELECT COUNT(*) AS count
+             FROM xmpp_agent_pending_inputs p
+             JOIN xmpp_agent_tasks t ON t.task_id = p.task_id
+             WHERE t.target_jid = ? AND p.answered_at IS NULL AND p.task_id <> ?`,
+          )
+          .get(current.targetJid, current.taskId) as { count: number };
+        if (pending.count >= transition.pendingInputCapacity.maxPendingInputsPerEndpoint) {
+          throw new GatewayError('capacity', 'endpoint pending input capacity exhausted');
+        }
       }
       const revision = current.revision + 1;
       const now = new Date().toISOString();

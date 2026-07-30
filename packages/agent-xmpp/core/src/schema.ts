@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 
 import { Ajv2020, type ErrorObject, type ValidateFunction } from 'ajv/dist/2020.js';
 import {
+  DEFAULT_JSON_LIMITS,
   type AgentApiManifest,
   type JsonSchema,
   type RegisteredTool,
@@ -108,6 +109,46 @@ export function canonicalJson(value: unknown): string {
 /** XEP-0300 SHA-256 value: standard padded Base64, without an algorithm prefix. */
 export function digestJson(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value), 'utf8').digest('base64');
+}
+
+export function assertJsonValueBounded(value: unknown, maxBytes: number, label = 'JSON value'): void {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('JSON byte limit must be a positive integer');
+  const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
+  const visited = new WeakSet<object>();
+  let members = 0;
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    if (current.depth > DEFAULT_JSON_LIMITS.maxDepth) {
+      throw new SchemaResourceLimitError(`${label} exceeds JSON depth ${DEFAULT_JSON_LIMITS.maxDepth}`);
+    }
+    if (typeof current.value === 'string') {
+      if (Buffer.byteLength(current.value, 'utf8') > DEFAULT_JSON_LIMITS.maxStringBytes) {
+        throw new SchemaResourceLimitError(`${label} contains an oversized JSON string`);
+      }
+      continue;
+    }
+    if (current.value === null || typeof current.value !== 'object') continue;
+    if (visited.has(current.value)) throw new Error(`${label} contains a cyclic value`);
+    visited.add(current.value);
+    const entries = Array.isArray(current.value)
+      ? current.value.map((item) => [undefined, item] as const)
+      : Object.entries(current.value as Record<string, unknown>);
+    members += entries.length;
+    if (members > DEFAULT_JSON_LIMITS.maxMembers) {
+      throw new SchemaResourceLimitError(`${label} exceeds JSON member limit`);
+    }
+    for (const [key, child] of entries) {
+      if (key !== undefined && Buffer.byteLength(key, 'utf8') > DEFAULT_JSON_LIMITS.maxStringBytes) {
+        throw new SchemaResourceLimitError(`${label} contains an oversized JSON member name`);
+      }
+      pending.push({ value: child, depth: current.depth + 1 });
+    }
+  }
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) throw new Error(`${label} is not a JSON value`);
+  if (Buffer.byteLength(encoded, 'utf8') > maxBytes) {
+    throw new SchemaResourceLimitError(`${label} exceeds ${maxBytes} bytes`);
+  }
 }
 
 export function parseManifestJson(text: string): AgentApiManifest {

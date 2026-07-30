@@ -10,6 +10,7 @@ const CONNECTION_KEYS = [
   'XMPP_PING_INTERVAL_MS',
   'XMPP_PING_TIMEOUT_MS',
   'XMPP_PING_FAILURE_THRESHOLD',
+  'XMPP_MAX_PENDING_IQ_REQUESTS',
 ];
 describe('loadConfig receipt knobs', () => {
   let saved: Record<string, string | undefined>;
@@ -42,6 +43,7 @@ describe('loadConfig receipt knobs', () => {
     expect(c.pingIntervalMs).toBe(60_000);
     expect(c.pingTimeoutMs).toBe(10_000);
     expect(c.pingFailureThreshold).toBe(2);
+    expect(c.maxPendingIqRequests).toBe(256);
     expect(c.protocolNamespaces?.api).toBe('urn:xmpp:agent-api:0');
   });
 
@@ -87,6 +89,7 @@ describe('loadConfig receipt knobs', () => {
     process.env.XMPP_PING_INTERVAL_MS = '30000';
     process.env.XMPP_PING_TIMEOUT_MS = '4000';
     process.env.XMPP_PING_FAILURE_THRESHOLD = '3';
+    process.env.XMPP_MAX_PENDING_IQ_REQUESTS = '8';
     const c = loadConfig();
     expect(c.serverDomain).toBe('example.test');
     expect(c.reconnectInitialMs).toBe(5000);
@@ -94,5 +97,11 @@ describe('loadConfig receipt knobs', () => {
     expect(c.pingIntervalMs).toBe(30000);
     expect(c.pingTimeoutMs).toBe(4000);
     expect(c.pingFailureThreshold).toBe(3);
+    expect(c.maxPendingIqRequests).toBe(8);
+  });
+
+  it('rejects a zero pending IQ cap and falls back', () => {
+    process.env.XMPP_MAX_PENDING_IQ_REQUESTS = '0';
+    expect(loadConfig().maxPendingIqRequests).toBe(256);
   });
 });

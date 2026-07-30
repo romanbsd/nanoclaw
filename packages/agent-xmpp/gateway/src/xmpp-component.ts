@@ -44,7 +44,7 @@ export type IqGetHandler = (stanza: Element) => Element | null | Promise<Element
 
 const STANZA_ERROR_NS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
 const DEFAULT_IQ_TIMEOUT_MS = 30_000;
-const MAX_PENDING_IQ_REQUESTS = 256;
+const DEFAULT_MAX_PENDING_IQ_REQUESTS = 256;
 
 interface PendingIqRequest {
   resolve: (stanza: Element) => void;
@@ -102,6 +102,10 @@ export function reconnectDelayMs(attempt: number, initialMs: number, maxMs: numb
 }
 
 export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHandler): XmppComponentSession {
+  const maxPendingIqRequests = config.maxPendingIqRequests ?? DEFAULT_MAX_PENDING_IQ_REQUESTS;
+  if (!Number.isSafeInteger(maxPendingIqRequests) || maxPendingIqRequests <= 0) {
+    throw new Error('maxPendingIqRequests must be a positive integer');
+  }
   const stanzaHandlers: Array<(stanza: Element) => void> = [];
   const stateHandlers: Array<(state: XmppConnectionState) => void> = [];
   const pendingIqRequests = new Map<string, PendingIqRequest>();
@@ -209,7 +213,7 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
       }
 
       if (stanza.name === 'iq' && (type === 'get' || type === 'set')) {
-        if (activeInboundIq >= 256) {
+        if (activeInboundIq >= maxPendingIqRequests) {
           const constrained = xml(
             'iq',
             { type: 'error', id, from: stanza.attrs.to, to: stanza.attrs.from },
@@ -324,8 +328,8 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
     if (!Number.isFinite(timeoutMs) || !Number.isInteger(timeoutMs) || timeoutMs <= 0) {
       return Promise.reject(new Error('IQ request timeoutMs must be a positive integer'));
     }
-    if (pendingIqRequests.size >= MAX_PENDING_IQ_REQUESTS) {
-      return Promise.reject(new Error(`Too many pending IQ requests (limit ${MAX_PENDING_IQ_REQUESTS})`));
+    if (pendingIqRequests.size >= maxPendingIqRequests) {
+      return Promise.reject(new Error(`Too many pending IQ requests (limit ${maxPendingIqRequests})`));
     }
 
     const id = String(stanza.attrs.id ?? '') || ulid();

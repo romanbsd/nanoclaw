@@ -15,7 +15,15 @@ import {
   type McpToolResult,
 } from '@agent-xmpp/protocol';
 import { GatewayError, normalizeGatewayError } from './errors.js';
-import { canonicalJson, digestJson, preflightSchema, validateJsonBounded, validateTaskEventPayload } from './schema.js';
+import {
+  SchemaResourceLimitError,
+  assertJsonValueBounded,
+  canonicalJson,
+  digestJson,
+  preflightSchema,
+  validateJsonBounded,
+  validateTaskEventPayload,
+} from './schema.js';
 import {
   type AgentRuntime,
   type DispatchRow,
@@ -27,6 +35,7 @@ import {
   type GatewayMailboxRequest,
   type GatewayMailboxResponse,
   type GatewayPrincipal,
+  type GatewayRateLimitOperation,
   type GatewayRepository,
   type GatewaySession,
   type PeerTaskTransport,
@@ -44,6 +53,22 @@ import {
 const DEFAULT_LIMITS: GatewayLimits = {
   retentionMs: 24 * 60 * 60 * 1_000,
   maxActiveTasksPerEndpoint: 100,
+  maxRetainedTasksPerEndpoint: 1_000,
+  maxPendingInputsPerEndpoint: 100,
+  maxJsonBytes: 1_048_576,
+  maxResultBytes: 1_048_576,
+  rateLimitWindowMs: 60_000,
+  maxRateLimitSubjects: 10_000,
+  rateLimits: {
+    registration: 10,
+    discovery: 120,
+    search: 60,
+    schema: 120,
+    invocation: 60,
+    progress: 600,
+    input: 60,
+    'cold-start': 20,
+  },
 };
 const DEFERRED = Symbol('deferred gateway response');
 const EVENT_STATES: Partial<Record<AgentTaskEventType, AgentTaskState>> = {
@@ -53,6 +78,10 @@ const EVENT_STATES: Partial<Record<AgentTaskEventType, AgentTaskState>> = {
   cancelled: 'cancelled',
 };
 type TaskTransitionContent = Omit<TaskTransition, 'taskId' | 'expectedRevision' | 'eventId'>;
+interface RateBucket {
+  count: number;
+  windowStartedAt: number;
+}
 
 export class XmppAgentGatewayService {
   readonly store: GatewayRepository;
@@ -63,6 +92,7 @@ export class XmppAgentGatewayService {
   private readonly clock: GatewayClock;
   private readonly ids: GatewayIdGenerator;
   private readonly limits: GatewayLimits;
+  private readonly rateBuckets = new Map<string, RateBucket>();
 
   constructor(options: GatewayEngineOptions) {
     this.store = options.repository;
@@ -74,7 +104,29 @@ export class XmppAgentGatewayService {
     this.ids = options.ids ?? {
       create: (prefix) => `${prefix}-${randomBytes(16).toString('base64url')}`,
     };
-    this.limits = { ...DEFAULT_LIMITS, ...options.limits };
+    this.limits = resolveLimits(options.limits);
+  }
+
+  enforceRateLimit(operation: GatewayRateLimitOperation, subject: string): void {
+    const now = this.clock.now().getTime();
+    const key = `${operation}\0${subject}`;
+    let bucket = this.rateBuckets.get(key);
+    if (!bucket || now - bucket.windowStartedAt >= this.limits.rateLimitWindowMs) {
+      if (!bucket && this.rateBuckets.size >= this.limits.maxRateLimitSubjects) {
+        for (const [candidate, current] of this.rateBuckets) {
+          if (now - current.windowStartedAt >= this.limits.rateLimitWindowMs) this.rateBuckets.delete(candidate);
+        }
+        if (this.rateBuckets.size >= this.limits.maxRateLimitSubjects) {
+          this.rateBuckets.delete(this.rateBuckets.keys().next().value as string);
+        }
+      }
+      bucket = { count: 0, windowStartedAt: now };
+      this.rateBuckets.set(key, bucket);
+    }
+    if (bucket.count >= this.limits.rateLimits[operation]) {
+      throw new GatewayError('capacity', `${operation} rate limit exceeded`);
+    }
+    bucket.count++;
   }
 
   async handle(request: GatewayMailboxRequest, session: GatewaySession): Promise<void> {
@@ -93,7 +145,14 @@ export class XmppAgentGatewayService {
   }
 
   async acceptInvocation(input: TaskInvocation, principal: GatewayPrincipal): Promise<AgentTaskRecord> {
+    this.enforceRateLimit('invocation', principal.bareJid);
     if (!isOpaqueId(input.requestId)) throw new GatewayError('invalid-arguments', 'invalid request ID');
+    this.assertJsonWithinLimits(
+      input.arguments,
+      this.limits.maxJsonBytes,
+      'task arguments',
+      'task arguments exceed a configured resource limit',
+    );
     const fingerprint = digestJson({
       caller: principal.bareJid,
       target: input.toJid,
@@ -141,10 +200,7 @@ export class XmppAgentGatewayService {
     if (errors.length) {
       throw new GatewayError('invalid-arguments', `argument schema validation failed: ${errors.join('; ')}`);
     }
-    const active = this.activeTaskCount(input.toJid);
-    if (active >= this.limits.maxActiveTasksPerEndpoint) {
-      throw new GatewayError('capacity', 'endpoint task capacity exhausted');
-    }
+    this.enforceRateLimit('cold-start', input.toJid);
     const retainUntil = new Date(
       Math.max(this.clock.now().getTime() + this.limits.retentionMs, deadlineRetainMilliseconds ?? 0),
     ).toISOString();
@@ -161,6 +217,11 @@ export class XmppAgentGatewayService {
       arguments: input.arguments,
       deadline: input.deadline,
       retainUntil,
+      capacity: {
+        maxActiveTasksPerEndpoint: this.limits.maxActiveTasksPerEndpoint,
+        maxRetainedTasksPerEndpoint: this.limits.maxRetainedTasksPerEndpoint,
+        now: this.clock.now().toISOString(),
+      },
       dispatch: {
         kind: 'task_invoke',
         payload: {
@@ -225,6 +286,7 @@ export class XmppAgentGatewayService {
     if (!task) {
       throw new GatewayError('not-found', 'input request not found');
     }
+    this.assertJsonWithinLimits(input, this.limits.maxJsonBytes, 'task input');
     const prior = this.store.getInputRequest(taskId, requestId);
     if (prior?.acceptedRevision !== undefined) {
       if (prior.expectedRevision !== expectedRevision || canonicalJson(prior.input) !== canonicalJson(input)) {
@@ -302,13 +364,14 @@ export class XmppAgentGatewayService {
   }
 
   private async validateRemoteEventPayload(task: AgentTaskRecord, event: RemoteTaskEvent): Promise<void> {
+    this.assertJsonWithinLimits(event.payload, this.limits.maxJsonBytes, 'task event');
+    const completedResult = event.type === 'completed' ? normalizeResult(event.payload.result) : undefined;
+    if (completedResult) this.assertResultWithinLimits(completedResult);
     const errors = await validateTaskEventPayload(event.type, event.payload);
     if (errors.length) {
       throw new GatewayError('invalid-arguments', `task event schema validation failed: ${errors.join('; ')}`);
     }
-    if (event.type === 'completed') {
-      await this.validateRemoteResult(task, normalizeResult(event.payload.result));
-    }
+    if (completedResult) await this.validateRemoteResult(task, completedResult);
   }
 
   async dispatchOutbox(): Promise<void> {
@@ -637,6 +700,7 @@ export class XmppAgentGatewayService {
 
   private async runtimeProgress(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
+    this.enforceRateLimit('progress', task.targetJid);
     const eventPayload = compact({
       percent: optionalNumber(payload.percent),
       stage: optionalString(payload.stage),
@@ -650,6 +714,7 @@ export class XmppAgentGatewayService {
 
   private async runtimeInput(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
+    this.enforceRateLimit('input', task.targetJid);
     const now = this.clock.now().toISOString();
     const expiresAt = optionalString(payload.expiresAt);
     const pending = {
@@ -665,12 +730,16 @@ export class XmppAgentGatewayService {
       state: 'input_required',
       payload: pending,
       pendingInput: pending,
+      pendingInputCapacity: {
+        maxPendingInputsPerEndpoint: this.limits.maxPendingInputsPerEndpoint,
+      },
     });
   }
 
   private async runtimeComplete(payload: Record<string, unknown>, session: GatewaySession): Promise<unknown> {
     const task = this.targetRuntimeTask(payload, session);
     const result = normalizeResult(payload.result);
+    this.assertResultWithinLimits(result);
     const agent = this.store.getAgent(task.targetJid, task.apiVersion, true);
     const tool = agent?.tools.find((item) => item.name === task.tool);
     if (tool?.outputSchema && result.structuredContent !== undefined) {
@@ -760,6 +829,7 @@ export class XmppAgentGatewayService {
     transition: Omit<TaskTransition, 'taskId' | 'expectedRevision' | 'eventId'>,
     deliverRequester = false,
   ): Promise<unknown> {
+    this.assertJsonWithinLimits(transition.payload, this.limits.maxJsonBytes, 'task event');
     await assertEventPayload(transition.type, transition.payload);
     if (await this.settleTaskExpiry(task.taskId)) {
       throw new GatewayError('conflict', 'task expired');
@@ -855,6 +925,7 @@ export class XmppAgentGatewayService {
       throw new GatewayError('conflict', 'conflicting remote task result');
     }
     const type = recovered.state === 'completed' ? 'completed' : recovered.state === 'failed' ? 'failed' : 'cancelled';
+    if (recovered.result) this.assertResultWithinLimits(recovered.result);
     const payload =
       type === 'completed'
         ? compact({ result: recovered.result, summary: recovered.summary })
@@ -870,6 +941,7 @@ export class XmppAgentGatewayService {
   }
 
   private async validateRemoteResult(task: AgentTaskRecord, result: McpToolResult): Promise<void> {
+    this.assertResultWithinLimits(result);
     const agent = this.store.getAgent(task.targetJid, task.apiVersion, true);
     const tool = agent?.tools.find((item) => item.name === task.tool);
     if (tool?.outputSchema && result.structuredContent !== undefined) {
@@ -882,6 +954,26 @@ export class XmppAgentGatewayService {
 
   private targetRuntimeTask(payload: Record<string, unknown>, session: GatewaySession): AgentTaskRecord {
     return this.resolveTaskHandle(String(payload.taskId ?? ''), session, 'target');
+  }
+
+  private assertResultWithinLimits(result: McpToolResult): void {
+    this.assertJsonWithinLimits(
+      result,
+      this.limits.maxResultBytes,
+      'task result',
+      'task result exceeds a configured resource limit',
+    );
+  }
+
+  private assertJsonWithinLimits(value: unknown, maxBytes: number, label: string, safeMessage?: string): void {
+    try {
+      assertJsonValueBounded(value, maxBytes, label);
+    } catch (error) {
+      if (error instanceof SchemaResourceLimitError) {
+        throw new GatewayError('capacity', safeMessage ?? `${label} exceeds a configured resource limit`);
+      }
+      throw error;
+    }
   }
 
   private async emitCommitted(task: AgentTaskRecord): Promise<void> {
@@ -923,10 +1015,6 @@ export class XmppAgentGatewayService {
 
   private sessionPrincipal(session: GatewaySession): GatewayPrincipal {
     return this.runtime.principal(session);
-  }
-
-  private activeTaskCount(targetJid: string): number {
-    return this.store.activeTaskCount(targetJid);
   }
 
   private async respond(session: GatewaySession, response: GatewayMailboxResponse): Promise<void> {
@@ -1078,4 +1166,23 @@ async function assertEventPayload(
   if (errors.length) {
     throw new GatewayError('invalid-arguments', `task event schema validation failed: ${errors.join('; ')}`);
   }
+}
+
+function resolveLimits(supplied: GatewayEngineOptions['limits']): GatewayLimits {
+  const limits: GatewayLimits = {
+    ...DEFAULT_LIMITS,
+    ...supplied,
+    rateLimits: { ...DEFAULT_LIMITS.rateLimits, ...supplied?.rateLimits },
+  };
+  for (const [name, value] of Object.entries(limits).filter(([name]) => name !== 'rateLimits')) {
+    if (!Number.isSafeInteger(value) || Number(value) <= 0) {
+      throw new Error(`gateway limit ${name} must be a positive integer`);
+    }
+  }
+  for (const [operation, value] of Object.entries(limits.rateLimits)) {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new Error(`gateway ${operation} rate limit must be a positive integer`);
+    }
+  }
+  return limits;
 }

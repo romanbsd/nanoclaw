@@ -14,8 +14,8 @@ This is a group-level assessment. Existing tests do not all carry ProtoXEP test
 IDs, so an exact percentage of the 362 individual checks would still be
 misleading. Progress is therefore reported against the 12 prioritized work
 packages in this document; a package counts only after its acceptance criteria
-are complete. As of the thirteenth implementation slice, 5 of 12 packages are
-complete (**41.7% plan coverage**) and all 5 P0 packages are complete
+are complete. As of the eighteenth implementation slice, 8 of 12 packages are
+complete (**66.7% plan coverage**) and all 5 P0 packages are complete
 (**100.0% P0 coverage**).
 
 ## Verified baseline
@@ -1170,6 +1170,61 @@ Progress after this slice:
 - P1.1 immutable manifest lifecycle: **complete**;
 - P1.2 full federated lifecycle: **complete**;
 - the next slice is **P1.3 Resource exhaustion and retention**.
+
+## Eighteenth implementation slice
+
+Completed on 2026-07-30: **P1.3 Resource exhaustion and retention** is
+implemented. The authoritative ProtoXEP is unchanged; no contradictory or
+missing normative requirement was found in this slice.
+
+Coverage added:
+
+- configurable byte limits now cover invocation JSON, runtime progress and
+  input objects, local/remote/recovered results, manifests, and schemas;
+- iterative JSON tests cover cycles, nesting, member count, string length, and
+  encoded UTF-8 size without unbounded recursive traversal;
+- schema limits cover nesting, node count, regex size, unsupported
+  vocabularies, the zero external-reference budget, worker queue capacity, and
+  validation timeout;
+- concurrent task admission proves active-task and retained-terminal-task caps,
+  retention expiry, correct `resource-constraint`, and zero partial task,
+  replay, or outbox persistence;
+- pending input-request capacity is exercised transactionally and proves that a
+  rejected transition writes neither task state, event, nor input request;
+- fixed-window limits cover registration, discovery, search, schema retrieval,
+  invocation, progress, input, and cold-start admission, using caller or
+  endpoint subjects as appropriate, with deterministic clock-driven reset
+  tests and a bounded subject map; and
+- inbound and outbound pending IQ capacity is configurable and tested,
+  including safe `resource-constraint` responses under concurrent inbound
+  pressure.
+
+Implementation fixes:
+
+- active-task enforcement moved into the SQLite admission transaction. The
+  previous service-side count/check sequence had a time-of-check/time-of-use
+  race that could admit concurrent tasks beyond the configured limit;
+- retained-terminal-task and pending-input limits are now enforced in the same
+  transactions that would create their rows, preventing partial persistence;
+- in-memory runtime values can no longer bypass JSON structural and byte
+  limits merely because they did not arrive through the XML JSON parser;
+- local, remote, and recovered results are bounded before output validation or
+  persistence, so oversized results cannot consume schema-worker capacity or
+  become terminal task state;
+- all specified public request surfaces now use integrated operation-scoped
+  rate limits and return the protocol-safe `resource-constraint` condition; and
+- the component's formerly hard-coded pending-IQ limit is now controlled by
+  `XMPP_MAX_PENDING_IQ_REQUESTS` and applies consistently to inbound and
+  outbound requests.
+
+Progress after this slice:
+
+- overall prioritized plan: **8/12 complete = 66.7%**;
+- P0 correctness/security packages: **5/5 complete = 100.0%**;
+- P1.1 immutable manifest lifecycle: **complete**;
+- P1.2 full federated lifecycle: **complete**;
+- P1.3 resource exhaustion and retention: **complete**;
+- the next slice is **P1.4 Discovery and RSM completeness**.
 
 ## Definition of done
 

@@ -207,6 +207,11 @@ export interface TaskAdmission {
   callerSessionId?: string;
   deadline?: string;
   retainUntil: string;
+  capacity?: {
+    maxActiveTasksPerEndpoint: number;
+    maxRetainedTasksPerEndpoint: number;
+    now: string;
+  };
   dispatch: {
     kind: string;
     payload: Record<string, unknown>;
@@ -264,6 +269,9 @@ export interface TaskTransition {
   error?: AgentTaskError;
   summary?: string;
   pendingInput?: PendingTaskInput | null;
+  pendingInputCapacity?: {
+    maxPendingInputsPerEndpoint: number;
+  };
   inputAnswer?: {
     requestId: string;
     input: unknown;
@@ -351,7 +359,26 @@ export interface GatewayIdGenerator {
 export interface GatewayLimits {
   retentionMs: number;
   maxActiveTasksPerEndpoint: number;
+  maxRetainedTasksPerEndpoint: number;
+  maxPendingInputsPerEndpoint: number;
+  maxJsonBytes: number;
+  maxResultBytes: number;
+  rateLimitWindowMs: number;
+  maxRateLimitSubjects: number;
+  rateLimits: GatewayRateLimits;
 }
+
+export type GatewayRateLimitOperation =
+  | 'registration'
+  | 'discovery'
+  | 'search'
+  | 'schema'
+  | 'invocation'
+  | 'progress'
+  | 'input'
+  | 'cold-start';
+
+export type GatewayRateLimits = Record<GatewayRateLimitOperation, number>;
 
 export interface GatewayEngineOptions {
   repository: GatewayRepository;
@@ -361,7 +388,9 @@ export interface GatewayEngineOptions {
   requesterDelivery?: RequesterDeliveryExtension;
   clock?: GatewayClock;
   ids?: GatewayIdGenerator;
-  limits?: Partial<GatewayLimits>;
+  limits?: Partial<Omit<GatewayLimits, 'rateLimits'>> & {
+    rateLimits?: Partial<GatewayRateLimits>;
+  };
 }
 
 export type ManifestRegistration = AgentApiManifest;

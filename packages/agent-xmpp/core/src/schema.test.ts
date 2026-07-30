@@ -4,6 +4,7 @@ import {
   SCHEMA_MAX_DEPTH,
   SCHEMA_MAX_NODES,
   SCHEMA_MAX_PATTERN_BYTES,
+  assertJsonValueBounded,
   canonicalJson,
   closeSchemaWorkers,
   digestJson,
@@ -487,6 +488,14 @@ describe('ProtoXEP JSON contract', () => {
       preflightSchema({ type: 'string', pattern: 'x'.repeat(SCHEMA_MAX_PATTERN_BYTES + 1) }, 'schema'),
     ).toThrow('pattern exceeding');
     expect(() => preflightSchema({ type: 'string', pattern: '[' }, 'schema')).toThrow('invalid ECMA-262 pattern');
+  });
+
+  it('bounds in-memory JSON values before schema workers or persistence', () => {
+    expect(() => assertJsonValueBounded({ result: 'ok' }, 15, 'result')).not.toThrow();
+    expect(() => assertJsonValueBounded({ result: 'too large' }, 15, 'result')).toThrow('exceeds 15 bytes');
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(() => assertJsonValueBounded(cyclic, 1_024, 'result')).toThrow('cyclic');
   });
 
   it('terminates pathological regex evaluation and replaces the worker', async () => {

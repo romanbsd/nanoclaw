@@ -67,8 +67,11 @@ function createMockClient(): MockComponentClient {
   return client;
 }
 
-async function createStartedSession() {
-  const session = createComponentSession(config);
+async function createStartedSession(
+  onIqGet?: Parameters<typeof createComponentSession>[1],
+  sessionConfig: GatewayConfig = config,
+) {
+  const session = createComponentSession(sessionConfig, onIqGet);
   await session.start();
   return session;
 }
@@ -235,7 +238,7 @@ describe('XmppComponentSession outbound IQ requests', () => {
   });
 
   it('rejects invalid requests, duplicate ids, and requests beyond the pending cap', async () => {
-    const session = await createStartedSession();
+    const session = await createStartedSession(undefined, { ...config, maxPendingIqRequests: 2 });
     await expect(session.requestIq(xml('message', { id: 'not-iq' }))).rejects.toThrow('must be an <iq');
     await expect(session.requestIq(xml('iq', { type: 'result', id: 'not-request' }))).rejects.toThrow('must be an <iq');
     await expect(session.requestIq(xml('iq', { type: 'get' }), { timeoutMs: 0 })).rejects.toThrow('positive integer');
@@ -243,7 +246,7 @@ describe('XmppComponentSession outbound IQ requests', () => {
     const pending = session.requestIq(xml('iq', { type: 'get', id: 'duplicate' }));
     await expect(session.requestIq(xml('iq', { type: 'get', id: 'duplicate' }))).rejects.toThrow('already pending');
 
-    const capped = Array.from({ length: 255 }, (_, index) =>
+    const capped = Array.from({ length: 1 }, (_, index) =>
       session.requestIq(xml('iq', { type: 'get', id: `capped-${index}` })),
     );
     await expect(session.requestIq(xml('iq', { type: 'get', id: 'over-cap' }))).rejects.toThrow(
@@ -252,6 +255,42 @@ describe('XmppComponentSession outbound IQ requests', () => {
 
     client.handlers.offline?.();
     await Promise.allSettled([pending, ...capped]);
+    await session.stop();
+  });
+
+  it('bounds concurrent inbound IQ work with a safe resource-constraint response', async () => {
+    const releases: Array<(value: Element | null) => void> = [];
+    const onIqGet = vi.fn(
+      () =>
+        new Promise<Element | null>((resolve) => {
+          releases.push(resolve);
+        }),
+    );
+    const session = await createStartedSession(onIqGet, { ...config, maxPendingIqRequests: 2 });
+    for (let index = 0; index <= 2; index++) {
+      client.handlers.stanza?.(
+        xml('iq', {
+          type: 'get',
+          id: `inbound-${index}`,
+          from: 'caller@agents.test/device',
+          to: config.componentJid,
+        }),
+      );
+    }
+
+    expect(onIqGet).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      const constrained = client.send.mock.calls
+        .map(([stanza]) => stanza as Element)
+        .find((stanza) => stanza.attrs.id === 'inbound-2');
+      expect(
+        constrained?.getChild('error')?.getChild('resource-constraint', 'urn:ietf:params:xml:ns:xmpp-stanzas'),
+      ).toBeDefined();
+      expect(constrained?.toString().length).toBeLessThan(1_024);
+    });
+
+    for (const release of releases) release(null);
+    await vi.waitFor(() => expect(client.send).toHaveBeenCalledTimes(3));
     await session.stop();
   });
 

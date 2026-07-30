@@ -1120,4 +1120,372 @@ describe('remote ProtoXEP task service', () => {
       }),
     );
   });
+
+  it('atomically bounds active and retained tasks, then releases retained capacity after sweep', async () => {
+    let now = new Date('2026-07-30T10:00:00.000Z');
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      clock: { now: () => now },
+      limits: {
+        retentionMs: 1_000,
+        maxActiveTasksPerEndpoint: 1,
+        maxRetainedTasksPerEndpoint: 1,
+      },
+    });
+    const invoke = (requestId: string) =>
+      service.acceptInvocation(
+        {
+          requestId,
+          tool: 'echo',
+          apiVersion: manifest.agent.version,
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: manifest.agent.jid,
+          arguments: { text: requestId },
+        },
+        principal,
+      );
+
+    const concurrent = await Promise.allSettled([invoke('request-capacity-first'), invoke('request-capacity-second')]);
+    const accepted = concurrent.find((result) => result.status === 'fulfilled');
+    const rejected = concurrent.find((result) => result.status === 'rejected');
+    expect(accepted?.status).toBe('fulfilled');
+    expect(rejected).toMatchObject({
+      status: 'rejected',
+      reason: expect.objectContaining({ code: 'capacity', message: 'endpoint active task capacity exhausted' }),
+    });
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_tasks').get()).toEqual({ count: 1 });
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_invocation_replays').get()).toEqual({ count: 1 });
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_dispatch_outbox').get()).toEqual({ count: 1 });
+
+    const first = (accepted as PromiseFulfilledResult<AgentTaskRecord>).value;
+    store.commitTransition({
+      taskId: first.taskId,
+      expectedRevision: 0,
+      eventId: 'event-capacity-completed',
+      type: 'completed',
+      state: 'completed',
+      payload: { result: { content: [], structuredContent: { ok: true }, isError: false } },
+      result: { content: [], structuredContent: { ok: true }, isError: false },
+    });
+    await expect(invoke('request-retained-limit')).rejects.toMatchObject({
+      code: 'capacity',
+      message: 'endpoint retained task capacity exhausted',
+    });
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_tasks').get()).toEqual({ count: 1 });
+
+    now = new Date('2026-07-30T10:00:02.000Z');
+    expect(store.sweep(now.toISOString()).retainedTasks).toBe(1);
+    await expect(invoke('request-after-retention')).resolves.toMatchObject({ state: 'accepted' });
+  });
+
+  it('rejects oversized in-memory invocation JSON before replay, task, or outbox persistence', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime,
+      authorization: policy,
+      limits: { maxJsonBytes: 32 },
+    });
+
+    await expect(
+      service.acceptInvocation(
+        {
+          requestId: 'request-oversized-arguments',
+          tool: 'echo',
+          apiVersion: manifest.agent.version,
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: manifest.agent.jid,
+          arguments: { text: 'x'.repeat(64) },
+        },
+        principal,
+      ),
+    ).rejects.toMatchObject({
+      code: 'capacity',
+      message: 'task arguments exceed a configured resource limit',
+    });
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_tasks').get()).toEqual({ count: 0 });
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_invocation_replays').get()).toEqual({ count: 0 });
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM xmpp_agent_dispatch_outbox').get()).toEqual({ count: 0 });
+  });
+
+  it('rejects oversized results before terminal persistence and keeps the task recoverable', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const dispatch = vi.fn();
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => ({
+        ...principal,
+        bareJid: session.ownerId,
+        fullJid: session.ownerId,
+      }),
+      resolveLocalEndpoint: () => ({ id: manifest.agent.jid }),
+      resolveTaskSession: async (_endpoint, taskId) => ({ ownerId: manifest.agent.jid, contextId: taskId }),
+      dispatch,
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: policy,
+      limits: { maxResultBytes: 128 },
+    });
+    const task = await service.acceptInvocation(
+      {
+        requestId: 'request-oversized-result',
+        tool: 'echo',
+        apiVersion: manifest.agent.version,
+        manifestHash: registered.manifestHash,
+        callerJid: principal.bareJid,
+        notificationJid: principal.fullJid,
+        toJid: manifest.agent.jid,
+        arguments: { text: 'hello' },
+      },
+      principal,
+    );
+    await service.dispatchOutbox();
+    const modelTaskId = (dispatch.mock.calls[0]![2].task as AgentTaskRecord).taskId;
+
+    await service.handle(
+      {
+        requestId: 'request-complete-oversized',
+        action: 'task.complete',
+        payload: {
+          taskId: modelTaskId,
+          result: { content: [{ type: 'text', text: 'x'.repeat(256) }], isError: false },
+        },
+      },
+      { ownerId: manifest.agent.jid, contextId: task.taskId },
+    );
+
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ok: false,
+        error: { code: 'capacity', message: 'task result exceeds a configured resource limit' },
+      }),
+    );
+    expect(store.getTask(task.taskId)).toMatchObject({ state: 'running', revision: 1, result: undefined });
+    expect(store.listEvents(task.taskId)).toHaveLength(1);
+  });
+
+  it('bounds pending input requests per endpoint without partially transitioning the rejected task', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const dispatch = vi.fn();
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => ({
+        ...principal,
+        bareJid: session.ownerId,
+        fullJid: session.ownerId,
+      }),
+      resolveLocalEndpoint: () => ({ id: manifest.agent.jid }),
+      resolveTaskSession: async (_endpoint, taskId) => ({ ownerId: manifest.agent.jid, contextId: taskId }),
+      dispatch,
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: policy,
+      limits: {
+        maxActiveTasksPerEndpoint: 2,
+        maxPendingInputsPerEndpoint: 1,
+      },
+    });
+    const invoke = (requestId: string) =>
+      service.acceptInvocation(
+        {
+          requestId,
+          tool: 'echo',
+          apiVersion: manifest.agent.version,
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: manifest.agent.jid,
+          arguments: { text: requestId },
+        },
+        principal,
+      );
+    const first = await invoke('request-input-capacity-1');
+    const second = await invoke('request-input-capacity-2');
+    await service.dispatchOutbox();
+    const firstHandle = (dispatch.mock.calls[0]![2].task as AgentTaskRecord).taskId;
+    const secondHandle = (dispatch.mock.calls[1]![2].task as AgentTaskRecord).taskId;
+    const requestInput = (requestId: string, taskId: string, contextId: string) =>
+      service.handle(
+        {
+          requestId,
+          action: 'task.request_input',
+          payload: {
+            taskId,
+            question: 'Continue?',
+            inputSchema: { type: 'object', additionalProperties: false },
+          },
+        },
+        { ownerId: manifest.agent.jid, contextId },
+      );
+
+    await requestInput('request-input-capacity-first', firstHandle, first.taskId);
+    await requestInput('request-input-capacity-second', secondHandle, second.taskId);
+
+    expect(store.getTask(first.taskId)).toMatchObject({ state: 'input_required', revision: 2 });
+    expect(store.getTask(second.taskId)).toMatchObject({ state: 'running', revision: 1 });
+    expect(store.getTask(second.taskId)?.pendingInput).toBeUndefined();
+    expect(store.listEvents(second.taskId)).toHaveLength(1);
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ok: false,
+        error: { code: 'capacity', message: 'endpoint pending input capacity exhausted' },
+      }),
+    );
+  });
+
+  it('enforces progress and input-request rates before additional lifecycle persistence', async () => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const dispatch = vi.fn();
+    const localRuntime: AgentRuntime = {
+      ...runtime,
+      principal: (session) => ({
+        ...principal,
+        bareJid: session.ownerId,
+        fullJid: session.ownerId,
+      }),
+      resolveLocalEndpoint: () => ({ id: manifest.agent.jid }),
+      resolveTaskSession: async (_endpoint, taskId) => ({ ownerId: manifest.agent.jid, contextId: taskId }),
+      dispatch,
+    };
+    const service = new XmppAgentGatewayService({
+      repository: store,
+      runtime: localRuntime,
+      authorization: policy,
+      limits: {
+        rateLimits: { progress: 1, input: 1 },
+      },
+    });
+    const invoke = (requestId: string) =>
+      service.acceptInvocation(
+        {
+          requestId,
+          tool: 'echo',
+          apiVersion: manifest.agent.version,
+          manifestHash: registered.manifestHash,
+          callerJid: principal.bareJid,
+          notificationJid: principal.fullJid,
+          toJid: manifest.agent.jid,
+          arguments: { text: requestId },
+        },
+        principal,
+      );
+    const progressTask = await invoke('request-progress-rate-0001');
+    const inputTask = await invoke('request-input-rate-0000001');
+    await service.dispatchOutbox();
+    const progressHandle = (dispatch.mock.calls[0]![2].task as AgentTaskRecord).taskId;
+    const inputHandle = (dispatch.mock.calls[1]![2].task as AgentTaskRecord).taskId;
+    const targetSession = (contextId: string) => ({ ownerId: manifest.agent.jid, contextId });
+
+    await service.handle(
+      {
+        requestId: 'request-progress-rate-first',
+        action: 'task.report_progress',
+        payload: { taskId: progressHandle, percent: 10 },
+      },
+      targetSession(progressTask.taskId),
+    );
+    await service.handle(
+      {
+        requestId: 'request-progress-rate-second',
+        action: 'task.report_progress',
+        payload: { taskId: progressHandle, percent: 20 },
+      },
+      targetSession(progressTask.taskId),
+    );
+    expect(store.getTask(progressTask.taskId)).toMatchObject({ state: 'running', revision: 2 });
+    expect(store.listEvents(progressTask.taskId)).toHaveLength(2);
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ok: false,
+        error: { code: 'capacity', message: 'progress rate limit exceeded' },
+      }),
+    );
+
+    const inputPayload = {
+      taskId: inputHandle,
+      question: 'Continue?',
+      inputSchema: { type: 'object', additionalProperties: false },
+    };
+    await service.handle(
+      { requestId: 'request-input-rate-first', action: 'task.request_input', payload: inputPayload },
+      targetSession(inputTask.taskId),
+    );
+    await service.handle(
+      { requestId: 'request-input-rate-second', action: 'task.request_input', payload: inputPayload },
+      targetSession(inputTask.taskId),
+    );
+    expect(store.getTask(inputTask.taskId)).toMatchObject({ state: 'input_required', revision: 2 });
+    expect(store.listEvents(inputTask.taskId)).toHaveLength(2);
+    expect(localRuntime.respond).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ok: false,
+        error: { code: 'capacity', message: 'input rate limit exceeded' },
+      }),
+    );
+  });
+
+  it('rate-limits every documented gateway work class in bounded fixed windows', () => {
+    let now = new Date('2026-07-30T10:00:00.000Z');
+    const service = new XmppAgentGatewayService({
+      repository: new XmppAgentGatewayStore(),
+      runtime,
+      clock: { now: () => now },
+      limits: {
+        rateLimitWindowMs: 1_000,
+        rateLimits: {
+          registration: 1,
+          discovery: 1,
+          search: 1,
+          schema: 1,
+          invocation: 1,
+          progress: 1,
+          input: 1,
+          'cold-start': 1,
+        },
+      },
+    });
+    const operations = [
+      'registration',
+      'discovery',
+      'search',
+      'schema',
+      'invocation',
+      'progress',
+      'input',
+      'cold-start',
+    ] as const;
+    for (const operation of operations) {
+      expect(() => service.enforceRateLimit(operation, 'principal@agents.test')).not.toThrow();
+      expect(() => service.enforceRateLimit(operation, 'principal@agents.test')).toThrow(`${operation} rate limit`);
+    }
+    now = new Date('2026-07-30T10:00:01.000Z');
+    for (const operation of operations) {
+      expect(() => service.enforceRateLimit(operation, 'principal@agents.test')).not.toThrow();
+    }
+  });
 });

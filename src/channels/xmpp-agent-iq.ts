@@ -77,11 +77,41 @@ export function createXmppAgentIqHandler(options: XmppAgentIqOptions): (stanza: 
   const { store, service } = options;
   return async (stanza) => {
     try {
+      enforceIqRateLimit(stanza, options, service, namespaces);
       return await routeIq(stanza, options, store, service, namespaces);
     } catch (error) {
       return protocolErrorIq(stanza, mapError(error));
     }
   };
+}
+
+function enforceIqRateLimit(
+  stanza: Element,
+  options: XmppAgentIqOptions,
+  service: XmppAgentGatewayService,
+  namespaces: AgentXmppNamespaces,
+): void {
+  if (stanza.name !== 'iq' || !['get', 'set'].includes(String(stanza.attrs.type))) return;
+  const principal = options.policy.principal(String(stanza.attrs.from ?? ''));
+  if (stanza.getChild('register', namespaces.api)) {
+    service.enforceRateLimit('registration', principal.bareJid);
+    return;
+  }
+  if (stanza.getChild('schema-request', namespaces.api)) {
+    service.enforceRateLimit('schema', principal.bareJid);
+    return;
+  }
+  if (stanza.getChild('query', SEARCH_NS)) {
+    service.enforceRateLimit('search', principal.bareJid);
+    return;
+  }
+  if (
+    stanza.getChild('query', DISCO_INFO_NS) ||
+    stanza.getChild('query', DISCO_ITEMS_NS) ||
+    stanza.getChild('manifest-request', namespaces.api)
+  ) {
+    service.enforceRateLimit('discovery', principal.bareJid);
+  }
 }
 
 async function routeIq(

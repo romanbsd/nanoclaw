@@ -34,6 +34,8 @@ export interface GatewayConfig {
   pingTimeoutMs: number;
   /** Consecutive ping failures before forcing a reconnect. */
   pingFailureThreshold: number;
+  /** Maximum concurrent inbound or outbound IQ requests held by the component. */
+  maxPendingIqRequests?: number;
   protocolNamespaces?: AgentXmppNamespaces;
 }
 
@@ -82,6 +84,7 @@ export function loadConfig(): GatewayConfig {
     pingIntervalMs: envPosInt('XMPP_PING_INTERVAL_MS', 60_000),
     pingTimeoutMs: envPosInt('XMPP_PING_TIMEOUT_MS', 10_000),
     pingFailureThreshold: envPosInt('XMPP_PING_FAILURE_THRESHOLD', 2),
+    maxPendingIqRequests: envPosInt('XMPP_MAX_PENDING_IQ_REQUESTS', 256),
     protocolNamespaces: DEFAULT_PROTOCOL_NAMESPACES,
   };
 }
