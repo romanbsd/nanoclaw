@@ -1179,11 +1179,7 @@ async function main(): Promise<void> {
               version: agents[1].manifest.agent.version,
               direction,
             },
-            xml(
-              'manifest-hash',
-              {},
-              xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, agents[1].manifestHash),
-            ),
+            xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, agents[1].manifestHash),
           ),
         ),
       );
@@ -1340,7 +1336,7 @@ async function main(): Promise<void> {
             version: manifestA.agent.version,
             direction: 'input',
           },
-          xml('manifest-hash', {}, xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, String(hashA))),
+          xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, String(hashA)),
         ),
       ),
     );

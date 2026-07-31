@@ -247,7 +247,7 @@ async function main(): Promise<void> {
             tool: 'echo',
             direction,
           },
-          xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+          buildHash(registered.manifestHash),
         ),
       );
     for (const direction of ['input', 'output'] as const) {

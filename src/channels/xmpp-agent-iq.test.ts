@@ -405,7 +405,7 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
               version: manifest.agent.version,
               direction: 'input',
             },
-            xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+            buildHash(registered.manifestHash),
           ),
         ),
       (sequence = 0) =>
@@ -489,7 +489,7 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
             version: manifest.agent.version,
             direction: 'input',
           },
-          xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+          buildHash(registered.manifestHash),
         ),
       ),
     );
@@ -660,7 +660,7 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
               version: manifest.agent.version,
               direction: 'input',
             },
-            xml('manifest-hash', {}, buildHash(registered.manifestHash)),
+            buildHash(registered.manifestHash),
           ),
         ),
       );

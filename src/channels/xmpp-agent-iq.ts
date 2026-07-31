@@ -223,10 +223,7 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
 
   const schemaRequest = stanza.getChild('schema-request', namespaces.api);
   if (schemaRequest) {
-    if (
-      parseWire('Malformed schema request', () => parseHash(schemaRequest, 'manifest-hash')).value !==
-      agent.manifestHash
-    )
+    if (parseWire('Malformed schema request', () => parseHash(schemaRequest)).value !== agent.manifestHash)
       throw new ProtocolError('conflict', 'Manifest hash conflict');
     const tool = agent.tools.find((candidate) => candidate.name === schemaRequest.attrs.tool);
     const direction = String(schemaRequest.attrs.direction);
