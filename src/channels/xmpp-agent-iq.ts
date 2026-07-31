@@ -30,11 +30,15 @@ import {
   buildToolCollectionInfo,
   hiddenObjectError,
   isPingRequest,
-  isOpaqueId,
   toolFromNode,
   parseHash,
+  parseManifestRequest,
   parseManifestRegistration,
+  parseSchemaRequest,
+  parseTaskCancellation,
+  parseTaskInput,
   parseTaskInvocation,
+  parseTaskRecoveryRequest,
   protocolErrorIq,
   toolsNode,
   toolsVersionFromNode,
@@ -43,12 +47,10 @@ import {
 } from '@agent-xmpp/gateway';
 import {
   DEFAULT_PROTOCOL_NAMESPACES,
-  JSON_MEDIA_TYPE,
   JsonResourceLimitError,
   bareJid,
   isApiVersion,
   isNormalizedEndpointJid,
-  parseStrictJson,
   terminalTaskStates,
   type AgentXmppNamespaces,
 } from '@agent-xmpp/protocol';
@@ -187,12 +189,11 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
 
   const info = stanza.getChild('query', DISCO_INFO_NS);
   const items = stanza.getChild('query', DISCO_ITEMS_NS);
+  const manifestRequest = parseWire('Malformed manifest request', () => parseManifestRequest(stanza, namespaces));
+  const schemaRequest = parseWire('Malformed schema request', () => parseSchemaRequest(stanza, namespaces));
   const collectionVersion =
     toolsVersionFromNode(String(info?.attrs.node ?? items?.attrs.node ?? ''), namespaces) ?? undefined;
-  const requestedVersion =
-    stanza.getChild('manifest-request', namespaces.api)?.attrs.version ??
-    stanza.getChild('schema-request', namespaces.api)?.attrs.version ??
-    collectionVersion;
+  const requestedVersion = manifestRequest?.version ?? schemaRequest?.version ?? collectionVersion;
   const agent = store.getAgent(
     to,
     requestedVersion ? String(requestedVersion) : undefined,
@@ -218,17 +219,14 @@ async function routeEndpointIq(context: IqRouteContext): Promise<Element | null>
     }
   }
 
-  const manifestRequest = stanza.getChild('manifest-request', namespaces.api);
   if (manifestRequest) return buildManifestResult(stanza, agent, namespaces);
 
-  const schemaRequest = stanza.getChild('schema-request', namespaces.api);
   if (schemaRequest) {
-    if (parseWire('Malformed schema request', () => parseHash(schemaRequest)).value !== agent.manifestHash)
+    if (schemaRequest.manifestHash !== agent.manifestHash)
       throw new ProtocolError('conflict', 'Manifest hash conflict');
-    const tool = agent.tools.find((candidate) => candidate.name === schemaRequest.attrs.tool);
-    const direction = String(schemaRequest.attrs.direction);
-    if (!tool || (direction !== 'input' && direction !== 'output')) throw hiddenObjectError();
-    return buildSchemaResult(stanza, agent, tool, direction, namespaces);
+    const tool = agent.tools.find((candidate) => candidate.name === schemaRequest.tool);
+    if (!tool) throw hiddenObjectError();
+    return buildSchemaResult(stanza, agent, tool, schemaRequest.direction, namespaces);
   }
 
   return null;
@@ -253,28 +251,24 @@ async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
     );
   }
 
-  const stateRequest = stanza.getChild('task-state-request', namespaces.task);
-  const resultRequest = stanza.getChild('task-result-request', namespaces.task);
-  if (stateRequest || resultRequest) {
-    const taskId = String((stateRequest ?? resultRequest)!.attrs['task-id'] ?? '');
-    if (!isOpaqueId(taskId)) throw new ProtocolError('bad-request', 'Invalid task ID');
-    const task = service.authorizedTask(taskId, principal, to);
+  const recovery = parseWire('Malformed task recovery request', () => parseTaskRecoveryRequest(stanza, namespaces));
+  if (recovery) {
+    const task = service.authorizedTask(recovery.taskId, principal, to);
     if (!task) throw hiddenObjectError();
-    if (resultRequest && !terminalTaskStates.has(task.state)) {
+    if (recovery.kind === 'result' && !terminalTaskStates.has(task.state)) {
       throw new ProtocolError('unexpected-request', 'Task is not terminal');
     }
-    return resultRequest
+    return recovery.kind === 'result'
       ? buildTaskResultResponse(stanza, task, namespaces)
       : buildTaskStateResponse(stanza, task, namespaces);
   }
 
-  const cancel = stanza.getChild('cancel', namespaces.task);
-  if (cancel) {
-    const reason = cancel.getChild('reason');
+  const cancellation = parseWire('Malformed task cancellation', () => parseTaskCancellation(stanza, namespaces));
+  if (cancellation) {
     const accepted = await service.cancelFromWire(
-      String(cancel.attrs['task-id'] ?? ''),
-      Number(cancel.attrs['expected-revision']),
-      reason ? reason.getText() : undefined,
+      cancellation.taskId,
+      cancellation.expectedRevision,
+      cancellation.reason,
       principal,
       to,
     );
@@ -284,17 +278,13 @@ async function routeTaskIq(context: IqRouteContext): Promise<Element | null> {
     });
   }
 
-  const provide = stanza.getChild('provide-input', namespaces.task);
-  if (provide) {
-    const input = provide.getChild('input');
-    if (!input || input.attrs['media-type'] !== JSON_MEDIA_TYPE) {
-      throw new ProtocolError('bad-request', 'JSON input is required');
-    }
+  const providedInput = parseWire('Malformed task input', () => parseTaskInput(stanza, namespaces));
+  if (providedInput) {
     const task = await service.provideInputFromWire(
-      String(provide.attrs['task-id'] ?? ''),
-      String(provide.attrs['request-id'] ?? ''),
-      Number(provide.attrs['expected-revision']),
-      parseWire('Malformed task input', () => parseStrictJson(input.getText())),
+      providedInput.taskId,
+      providedInput.requestId,
+      providedInput.expectedRevision,
+      providedInput.input,
       principal,
       to,
     );

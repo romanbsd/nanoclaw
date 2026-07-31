@@ -34,6 +34,24 @@ export interface ParsedTaskInvocation {
   deadline?: string;
 }
 
+export interface ParsedTaskRecoveryRequest {
+  kind: 'state' | 'result';
+  taskId: string;
+}
+
+export interface ParsedTaskCancellation {
+  taskId: string;
+  expectedRevision: number;
+  reason?: string;
+}
+
+export interface ParsedTaskInput {
+  taskId: string;
+  requestId: string;
+  expectedRevision: number;
+  input: unknown;
+}
+
 export interface TaskWireEvent {
   taskId: string;
   eventId: string;
@@ -136,6 +154,77 @@ export function parseTaskInvocation(
     arguments: parseStrictJson(argumentsElement!.getText()),
     deadline,
   };
+}
+
+export function parseTaskRecoveryRequest(
+  stanza: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): ParsedTaskRecoveryRequest | null {
+  const state = stanza.getChild('task-state-request', namespaces.task);
+  const result = stanza.getChild('task-result-request', namespaces.task);
+  const payload = state ?? result;
+  if (!payload) return null;
+  assertIqRequest(stanza, payload, 'get');
+  assertOnlyAttributes(payload, ['xmlns', 'task-id']);
+  assertEmptyElement(payload);
+  const taskId = String(payload.attrs['task-id'] ?? '');
+  if (!isOpaqueId(taskId)) throw new Error('invalid task recovery identifier');
+  return { kind: state ? 'state' : 'result', taskId };
+}
+
+export function parseTaskCancellation(
+  stanza: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): ParsedTaskCancellation | null {
+  const cancel = stanza.getChild('cancel', namespaces.task);
+  if (!cancel) return null;
+  assertIqRequest(stanza, cancel, 'set');
+  assertOnlyAttributes(cancel, ['xmlns', 'task-id', 'expected-revision']);
+  const children = cancel.getChildElements();
+  if (children.length > 1 || children.some((child) => child.name !== 'reason' || child.getNS() !== namespaces.task)) {
+    throw new Error('cancel may contain only one reason');
+  }
+  if (cancel.children.some((child) => typeof child === 'string' && child.trim() !== '')) {
+    throw new Error('cancel may not contain direct character data');
+  }
+  const reason = children[0];
+  if (reason) {
+    assertOnlyAttributes(reason, ['xmlns']);
+    if (reason.getChildElements().length > 0) throw new Error('reason must contain character data only');
+  }
+  const taskId = String(cancel.attrs['task-id'] ?? '');
+  const expectedRevision = parseNonNegativeInteger(cancel.attrs['expected-revision']);
+  if (!isOpaqueId(taskId)) throw new Error('invalid cancellation identifier');
+  return { taskId, expectedRevision, ...(reason ? { reason: reason.getText() } : {}) };
+}
+
+export function parseTaskInput(
+  stanza: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): ParsedTaskInput | null {
+  const provide = stanza.getChild('provide-input', namespaces.task);
+  if (!provide) return null;
+  assertIqRequest(stanza, provide, 'set');
+  assertOnlyAttributes(provide, ['xmlns', 'task-id', 'request-id', 'expected-revision']);
+  const children = provide.getChildElements();
+  if (
+    children.length !== 1 ||
+    children[0]!.name !== 'input' ||
+    children[0]!.getNS() !== namespaces.task ||
+    provide.children.some((child) => typeof child === 'string' && child.trim() !== '')
+  ) {
+    throw new Error('provide-input must contain exactly one input');
+  }
+  const input = children[0]!;
+  assertOnlyAttributes(input, ['xmlns', 'media-type']);
+  if (input.attrs['media-type'] !== JSON_MEDIA_TYPE || input.getChildElements().length > 0) {
+    throw new Error('input must contain JSON character data');
+  }
+  const taskId = String(provide.attrs['task-id'] ?? '');
+  const requestId = String(provide.attrs['request-id'] ?? '');
+  const expectedRevision = parseNonNegativeInteger(provide.attrs['expected-revision']);
+  if (!isOpaqueId(taskId) || !isOpaqueId(requestId)) throw new Error('invalid task input identifier');
+  return { taskId, requestId, expectedRevision, input: parseStrictJson(input.getText()) };
 }
 
 export function buildTaskInvocation(
@@ -498,6 +587,33 @@ export function buildTaskEvent(
 
 export function isOpaqueId(value: string): boolean {
   return isOpaqueIdentifier(value);
+}
+
+function assertIqRequest(stanza: Element, payload: Element, type: 'get' | 'set'): void {
+  if (
+    stanza.name !== 'iq' ||
+    stanza.attrs.type !== type ||
+    stanza.getChildElements().length !== 1 ||
+    stanza.getChildElements()[0] !== payload
+  ) {
+    throw new Error(`${payload.name} must be the only payload of an IQ ${type}`);
+  }
+}
+
+function assertEmptyElement(element: Element): void {
+  if (
+    element.getChildElements().length > 0 ||
+    element.children.some((child) => typeof child === 'string' && child.trim() !== '')
+  ) {
+    throw new Error(`${element.name} must be empty`);
+  }
+}
+
+function parseNonNegativeInteger(value: unknown): number {
+  if (typeof value !== 'string' || !/^\+?\d+$/.test(value)) throw new Error('missing non-negative integer');
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('invalid non-negative integer');
+  return parsed;
 }
 
 function assertOnlyAttributes(element: Element, allowed: readonly string[]): void {

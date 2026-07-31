@@ -518,6 +518,91 @@ describe('ProtoXEP XMPP agent IQ handler', () => {
     expect(store.dueDispatches()).toHaveLength(1);
   });
 
+  it.each([
+    ['missing required version', 'get', { tool: 'forecast/current', direction: 'input' }, 'one-hash'],
+    [
+      'wrong IQ type',
+      'set',
+      { tool: 'forecast/current', version: manifest.agent.version, direction: 'input' },
+      'one-hash',
+    ],
+    [
+      'undeclared attribute',
+      'get',
+      { tool: 'forecast/current', version: manifest.agent.version, direction: 'input', extra: 'true' },
+      'one-hash',
+    ],
+    [
+      'invalid direction',
+      'get',
+      { tool: 'forecast/current', version: manifest.agent.version, direction: 'sideways' },
+      'one-hash',
+    ],
+    [
+      'duplicate hash child',
+      'get',
+      { tool: 'forecast/current', version: manifest.agent.version, direction: 'input' },
+      'two-hashes',
+    ],
+    [
+      'unexpected child',
+      'get',
+      { tool: 'forecast/current', version: manifest.agent.version, direction: 'input' },
+      'extra-child',
+    ],
+    [
+      'unexpected text',
+      'get',
+      { tool: 'forecast/current', version: manifest.agent.version, direction: 'input' },
+      'extra-text',
+    ],
+  ])('rejects a schema request with %s', async (_label, type, attrs, children) => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+    const hash = () => buildHash(registered.manifestHash);
+    const payloadChildren =
+      children === 'two-hashes'
+        ? [hash(), hash()]
+        : children === 'extra-child'
+          ? [hash(), xml('extra')]
+          : children === 'extra-text'
+            ? [hash(), 'unexpected']
+            : [hash()];
+
+    const response = await iqHandler(store)(
+      xml(
+        'iq',
+        { type, id: `invalid-schema-${children}`, from: 'caller@agents.test/device', to: manifest.agent.jid },
+        xml('schema-request', { xmlns: AGENT_API_NS, ...attrs }, ...payloadChildren),
+      ),
+    );
+
+    expect(response?.attrs.type).toBe('error');
+    expect(response?.getChild('error')?.getChild('bad-request', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+  });
+
+  it.each([
+    ['wrong IQ type', 'set', {}],
+    ['undeclared attribute', 'get', { extra: 'true' }],
+    ['invalid version', 'get', { version: 'bad version' }],
+  ])('rejects a manifest request with %s', async (_label, type, attrs) => {
+    const store = new XmppAgentGatewayStore();
+    const registered = store.registerManifest(manifest, 'tenant-a');
+    store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
+
+    const response = await iqHandler(store)(
+      xml(
+        'iq',
+        { type, id: 'invalid-manifest-request', from: 'caller@agents.test/device', to: manifest.agent.jid },
+        xml('manifest-request', { xmlns: AGENT_API_NS, ...attrs }),
+      ),
+    );
+
+    expect(response?.attrs.type).toBe('error');
+    expect(response?.getChild('error')?.getChild('bad-request', 'urn:ietf:params:xml:ns:xmpp-stanzas')).toBeDefined();
+  });
+
   it('keeps version-pinned tool collections immutable after the active manifest changes', async () => {
     const store = new XmppAgentGatewayStore();
     const v1 = store.registerManifest(manifest, 'tenant-a');

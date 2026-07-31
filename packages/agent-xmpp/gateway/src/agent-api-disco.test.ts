@@ -14,11 +14,14 @@ import {
   buildToolInfo,
   buildToolItems,
   buildSchemaResult,
+  parseManifestRequest,
+  parseSchemaRequest,
   toolFromNode,
   toolNode,
   toolsNode,
   toolsVersionFromNode,
 } from './agent-api-disco.js';
+import { buildHash } from './hash-codec.js';
 
 const registered: RegisteredAgent = {
   manifest: {
@@ -60,6 +63,69 @@ function request(namespace: string, node?: string) {
 }
 
 describe('ProtoXEP discovery codecs', () => {
+  it('parses the exact manifest and schema retrieval request contracts', () => {
+    expect(
+      parseManifestRequest(
+        xml('iq', { type: 'get' }, xml('manifest-request', { xmlns: 'urn:xmpp:agent-api:0', version: '1.2.3' })),
+      ),
+    ).toEqual({ version: '1.2.3' });
+    expect(
+      parseManifestRequest(xml('iq', { type: 'get' }, xml('manifest-request', { xmlns: 'urn:xmpp:agent-api:0' }))),
+    ).toEqual({});
+    expect(
+      parseSchemaRequest(
+        xml(
+          'iq',
+          { type: 'get' },
+          xml(
+            'schema-request',
+            { xmlns: 'urn:xmpp:agent-api:0', tool: 'files/read', version: '1.2.3', direction: 'input' },
+            buildHash(registered.manifestHash),
+          ),
+        ),
+      ),
+    ).toEqual({
+      tool: 'files/read',
+      version: '1.2.3',
+      direction: 'input',
+      manifestHash: registered.manifestHash,
+    });
+  });
+
+  it.each([
+    ['missing version', 'get', { tool: 'files/read', direction: 'input' }, [buildHash(registered.manifestHash)]],
+    [
+      'wrong IQ type',
+      'set',
+      { tool: 'files/read', version: '1.2.3', direction: 'input' },
+      [buildHash(registered.manifestHash)],
+    ],
+    [
+      'extra attribute',
+      'get',
+      { tool: 'files/read', version: '1.2.3', direction: 'input', extra: 'true' },
+      [buildHash(registered.manifestHash)],
+    ],
+    [
+      'duplicate hash',
+      'get',
+      { tool: 'files/read', version: '1.2.3', direction: 'input' },
+      [buildHash(registered.manifestHash), buildHash(registered.manifestHash)],
+    ],
+    [
+      'unexpected text',
+      'get',
+      { tool: 'files/read', version: '1.2.3', direction: 'input' },
+      [buildHash(registered.manifestHash), 'unexpected'],
+    ],
+  ])('rejects a schema request with %s', (_label, type, attrs, children) => {
+    expect(() =>
+      parseSchemaRequest(
+        xml('iq', { type }, xml('schema-request', { xmlns: 'urn:xmpp:agent-api:0', ...attrs }, ...children)),
+      ),
+    ).toThrow();
+  });
+
   it('uses version-pinned nodes and unrestricted unpadded base64url tool names', () => {
     const node = toolNode(registered.manifest.agent.version, registered.tools[0]!.name);
     expect(node).toMatch(/^urn:xmpp:agent-tool:0#1\.2\.3#[A-Za-z0-9_-]+$/);

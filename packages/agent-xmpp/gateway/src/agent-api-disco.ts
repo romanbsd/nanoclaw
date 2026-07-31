@@ -17,7 +17,7 @@ import {
 } from '@agent-xmpp/protocol';
 import { xml, type Element } from '@xmpp/xml';
 
-import { buildHash } from './hash-codec.js';
+import { buildHash, parseHash } from './hash-codec.js';
 import { buildRsm, pageRsm, parseRsm } from './rsm-codec.js';
 import { VCARD_TEMP_NS } from './xep-plugins/vcard.js';
 
@@ -26,6 +26,97 @@ export const DISCO_ITEMS_NS = 'http://jabber.org/protocol/disco#items';
 export const DATA_FORMS_NS = 'jabber:x:data';
 export const SEARCH_NS = 'jabber:iq:search';
 export { AGENT_DIRECTORY_NS, AGENT_API_NS, AGENT_TOOL_NS, AGENT_ENDPOINT_NS, AGENT_TASK_NS };
+
+export interface ManifestRequest {
+  version?: string;
+}
+
+export interface SchemaRequest {
+  tool: string;
+  version: string;
+  direction: 'input' | 'output';
+  manifestHash: string;
+}
+
+interface PayloadShape {
+  requiredAttributes?: readonly string[];
+  optionalAttributes?: readonly string[];
+  children?: readonly { name: string; xmlns?: string }[];
+}
+
+function assertPayloadShape(payload: Element, shape: PayloadShape): void {
+  const required = shape.requiredAttributes ?? [];
+  const allowed = new Set(['xmlns', ...required, ...(shape.optionalAttributes ?? [])]);
+  if (
+    required.some((name) => payload.attrs[name] === undefined || payload.attrs[name] === '') ||
+    Object.keys(payload.attrs).some((name) => !allowed.has(name))
+  ) {
+    throw new Error(`${payload.name} has invalid attributes`);
+  }
+
+  const expectedChildren = shape.children ?? [];
+  const actualChildren = payload.getChildElements();
+  if (
+    payload.children.some((child) => typeof child === 'string' && child.trim() !== '') ||
+    actualChildren.length !== expectedChildren.length ||
+    actualChildren.some(
+      (child, index) =>
+        child.name !== expectedChildren[index]!.name ||
+        (expectedChildren[index]!.xmlns !== undefined && child.attrs.xmlns !== expectedChildren[index]!.xmlns),
+    )
+  ) {
+    throw new Error(`${payload.name} has invalid children`);
+  }
+}
+
+function requestPayload(
+  request: Element,
+  name: string,
+  namespace: string,
+  expectedIqType: 'get' | 'set',
+): Element | null {
+  if (request.name !== 'iq') return null;
+  const payload = request.getChild(name, namespace);
+  if (!payload) return null;
+  if (request.attrs.type !== expectedIqType) throw new Error(`${name} requires an IQ of type ${expectedIqType}`);
+  return payload;
+}
+
+export function parseManifestRequest(
+  request: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): ManifestRequest | null {
+  const payload = requestPayload(request, 'manifest-request', namespaces.api, 'get');
+  if (!payload) return null;
+  assertPayloadShape(payload, { optionalAttributes: ['version'] });
+  const version = payload.attrs.version === undefined ? undefined : String(payload.attrs.version);
+  if (version !== undefined && !isApiVersion(version)) throw new Error('manifest-request has an invalid version');
+  return version === undefined ? {} : { version };
+}
+
+export function parseSchemaRequest(
+  request: Element,
+  namespaces: AgentXmppNamespaces = DEFAULT_PROTOCOL_NAMESPACES,
+): SchemaRequest | null {
+  const payload = requestPayload(request, 'schema-request', namespaces.api, 'get');
+  if (!payload) return null;
+  assertPayloadShape(payload, {
+    requiredAttributes: ['tool', 'version', 'direction'],
+    children: [{ name: 'hash', xmlns: namespaces.hashes }],
+  });
+  const tool = String(payload.attrs.tool);
+  const version = String(payload.attrs.version);
+  const direction = String(payload.attrs.direction);
+  if (!isToolName(tool) || !isApiVersion(version) || (direction !== 'input' && direction !== 'output')) {
+    throw new Error('schema-request has invalid attributes');
+  }
+  return {
+    tool,
+    version,
+    direction,
+    manifestHash: parseHash(payload).value,
+  };
+}
 
 function resultIq(request: Element, from: string, child: Element): Element {
   return xml('iq', { type: 'result', id: request.attrs.id, from, to: request.attrs.from }, child);

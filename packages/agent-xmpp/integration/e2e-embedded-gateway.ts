@@ -665,6 +665,41 @@ async function main(): Promise<void> {
       earlyResultErrorStanza,
       'the component response must preserve unexpected-request alongside any Openfire fallback error',
     );
+
+    for (const stanza of [
+      xml(
+        'iq',
+        { type: 'set', id: `invalid-state-${Date.now()}`, to: agents[1].manifest.agent.jid },
+        xml('task-state-request', { xmlns: AGENT_TASK_NS, 'task-id': acceptedTaskId }),
+      ),
+      xml(
+        'iq',
+        { type: 'set', id: `invalid-cancel-${Date.now()}`, to: agents[1].manifest.agent.jid },
+        xml('cancel', {
+          xmlns: AGENT_TASK_NS,
+          'task-id': acceptedTaskId,
+          'expected-revision': '1',
+          extra: 'true',
+        }),
+      ),
+      xml(
+        'iq',
+        { type: 'set', id: `invalid-input-shape-${Date.now()}`, to: agents[1].manifest.agent.jid },
+        xml(
+          'provide-input',
+          {
+            xmlns: AGENT_TASK_NS,
+            'task-id': acceptedTaskId,
+            'request-id': 'input-shape-abcdefghijkl',
+            'expected-revision': '1',
+          },
+          xml('input', { 'media-type': 'application/json' }, '{}'),
+          xml('input', { 'media-type': 'application/json' }, '{}'),
+        ),
+      ),
+    ] as const) {
+      await exchangeIqError(peer, stanza, 'bad-request');
+    }
     reporter.pass();
 
     reporter.start(
@@ -1197,6 +1232,29 @@ async function main(): Promise<void> {
         direction === 'input' ? agents[1].tools[0].inputSchemaHash : agents[1].tools[0].outputSchemaHash,
       );
       assert.equal(JSON.parse(schema?.getChildText('json') ?? '{}').type, 'object');
+    }
+    for (const [label, type, attrs] of [
+      ['missing-version', 'get', { tool: 'echo', direction: 'input' }],
+      ['wrong-iq-type', 'set', { tool: 'echo', version: agents[1].manifest.agent.version, direction: 'input' }],
+      [
+        'extra-attribute',
+        'get',
+        { tool: 'echo', version: agents[1].manifest.agent.version, direction: 'input', extra: 'true' },
+      ],
+    ] as const) {
+      await exchangeIqError(
+        peer,
+        xml(
+          'iq',
+          { type, id: `schema-invalid-${label}-${Date.now()}`, to: agents[1].manifest.agent.jid },
+          xml(
+            'schema-request',
+            { xmlns: AGENT_API_NS, ...attrs },
+            xml('hash', { xmlns: 'urn:xmpp:hashes:2', algo: 'sha-256' }, agents[1].manifestHash),
+          ),
+        ),
+        'bad-request',
+      );
     }
     reporter.pass();
 

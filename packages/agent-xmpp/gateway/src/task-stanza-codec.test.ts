@@ -10,8 +10,11 @@ import {
   buildTaskStateRequest,
   parseAcceptedResult,
   parseTaskActionResult,
+  parseTaskCancellation,
   parseTaskEvent,
+  parseTaskInput,
   parseTaskInvocation,
+  parseTaskRecoveryRequest,
   parseTaskResult,
   parseTaskStateResult,
 } from './task-stanza-codec.js';
@@ -77,6 +80,131 @@ const task: AgentTaskRecord = {
 };
 
 describe('agent task stanza codec', () => {
+  const taskId = 'task-abcdefghijklmnopqrstuv';
+  const requestId = 'req-abcdefghijklmnopqrstuv';
+
+  it('strictly parses task recovery requests', () => {
+    expect(
+      parseTaskRecoveryRequest(
+        xml('iq', { type: 'get' }, xml('task-state-request', { xmlns: TASK_NS, 'task-id': taskId })),
+      ),
+    ).toEqual({ kind: 'state', taskId });
+    expect(
+      parseTaskRecoveryRequest(
+        xml('iq', { type: 'get' }, xml('task-result-request', { xmlns: TASK_NS, 'task-id': taskId })),
+      ),
+    ).toEqual({ kind: 'result', taskId });
+
+    for (const malformed of [
+      xml('iq', { type: 'set' }, xml('task-state-request', { xmlns: TASK_NS, 'task-id': taskId })),
+      xml('iq', { type: 'get' }, xml('task-state-request', { xmlns: TASK_NS, 'task-id': taskId, extra: 'x' })),
+      xml('iq', { type: 'get' }, xml('task-state-request', { xmlns: TASK_NS, 'task-id': taskId }, 'text')),
+      xml(
+        'iq',
+        { type: 'get' },
+        xml('task-state-request', { xmlns: TASK_NS, 'task-id': taskId }),
+        xml('extra', { xmlns: TASK_NS }),
+      ),
+    ]) {
+      expect(() => parseTaskRecoveryRequest(malformed)).toThrow();
+    }
+  });
+
+  it('strictly parses task cancellation requests', () => {
+    expect(
+      parseTaskCancellation(
+        xml(
+          'iq',
+          { type: 'set' },
+          xml('cancel', { xmlns: TASK_NS, 'task-id': taskId, 'expected-revision': '2' }, xml('reason', {}, 'stop')),
+        ),
+      ),
+    ).toEqual({ taskId, expectedRevision: 2, reason: 'stop' });
+
+    for (const malformed of [
+      xml('iq', { type: 'get' }, xml('cancel', { xmlns: TASK_NS, 'task-id': taskId, 'expected-revision': '2' })),
+      xml('iq', { type: 'set' }, xml('cancel', { xmlns: TASK_NS, 'task-id': taskId, 'expected-revision': '-1' })),
+      xml('iq', { type: 'set' }, xml('cancel', { xmlns: TASK_NS, 'task-id': taskId, 'expected-revision': '1.5' })),
+      xml('iq', { type: 'set' }, xml('cancel', { xmlns: TASK_NS, 'task-id': taskId, 'expected-revision': '1e2' })),
+      xml('iq', { type: 'set' }, xml('cancel', { xmlns: TASK_NS, 'task-id': taskId, 'expected-revision': ' 2' })),
+      xml(
+        'iq',
+        { type: 'set' },
+        xml('cancel', { xmlns: TASK_NS, 'task-id': taskId, 'expected-revision': '2', extra: 'x' }),
+      ),
+      xml(
+        'iq',
+        { type: 'set' },
+        xml(
+          'cancel',
+          { xmlns: TASK_NS, 'task-id': taskId, 'expected-revision': '2' },
+          xml('reason', {}, 'one'),
+          xml('reason', {}, 'two'),
+        ),
+      ),
+    ]) {
+      expect(() => parseTaskCancellation(malformed)).toThrow();
+    }
+  });
+
+  it('strictly parses task input requests', () => {
+    expect(
+      parseTaskInput(
+        xml(
+          'iq',
+          { type: 'set' },
+          xml(
+            'provide-input',
+            { xmlns: TASK_NS, 'task-id': taskId, 'request-id': requestId, 'expected-revision': '3' },
+            xml('input', { 'media-type': 'application/json' }, '{"answer":42}'),
+          ),
+        ),
+      ),
+    ).toEqual({ taskId, requestId, expectedRevision: 3, input: { answer: 42 } });
+
+    for (const malformed of [
+      xml(
+        'iq',
+        { type: 'get' },
+        xml(
+          'provide-input',
+          { xmlns: TASK_NS, 'task-id': taskId, 'request-id': requestId, 'expected-revision': '3' },
+          xml('input', { 'media-type': 'application/json' }, '{}'),
+        ),
+      ),
+      xml(
+        'iq',
+        { type: 'set' },
+        xml(
+          'provide-input',
+          { xmlns: TASK_NS, 'task-id': taskId, 'request-id': requestId, 'expected-revision': 'NaN' },
+          xml('input', { 'media-type': 'application/json' }, '{}'),
+        ),
+      ),
+      xml(
+        'iq',
+        { type: 'set' },
+        xml(
+          'provide-input',
+          { xmlns: TASK_NS, 'task-id': taskId, 'request-id': requestId, 'expected-revision': '3' },
+          xml('input', { 'media-type': 'text/json' }, '{}'),
+        ),
+      ),
+      xml(
+        'iq',
+        { type: 'set' },
+        xml(
+          'provide-input',
+          { xmlns: TASK_NS, 'task-id': taskId, 'request-id': requestId, 'expected-revision': '3' },
+          xml('input', { 'media-type': 'application/json' }, '{}'),
+          xml('input', { 'media-type': 'application/json' }, '{}'),
+        ),
+      ),
+    ]) {
+      expect(() => parseTaskInput(malformed)).toThrow();
+    }
+  });
+
   // Covers: SEC-007.
   it('does not resolve or expand XML entities in protocol payloads', () => {
     expect(() => parseStreamElements('<message><body>&xxe;</body></message>')).toThrow('Illegal XML entity');

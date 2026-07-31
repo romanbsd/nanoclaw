@@ -263,6 +263,27 @@ async function main(): Promise<void> {
       );
       assert.equal(JSON.parse(schema?.getChildText('json') ?? '{}').type, 'object');
     }
+    for (const [id, type, attrs] of [
+      ['federated-schema-missing-version', 'get', { tool: 'echo', direction: 'input' }],
+      [
+        'federated-schema-wrong-type',
+        'set',
+        { version: registered.manifest.agent.version, tool: 'echo', direction: 'input' },
+      ],
+    ] as const) {
+      const response = await expectResponse(
+        remote,
+        xml(
+          'iq',
+          { type, id, to: endpointJid },
+          xml('schema-request', { xmlns: AGENT_API_NS, ...attrs }, buildHash(registered.manifestHash)),
+        ),
+        (stanza) =>
+          stanza.attrs.type === 'error' &&
+          Boolean(stanza.getChild('error')?.getChild('bad-request', 'urn:ietf:params:xml:ns:xmpp-stanzas')),
+      );
+      assert.equal(response.attrs.type, 'error');
+    }
     console.log('  ✓ retrieved endpoint, immutable manifest, tool information, and pinned schemas over S2S');
 
     const invocationRequest = (id: string, requestId: string) =>

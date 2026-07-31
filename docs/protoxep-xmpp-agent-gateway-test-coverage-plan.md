@@ -1518,6 +1518,135 @@ Progress after this slice:
 - all four P1 packages: **complete**; and
 - all three P2 packages: **complete**.
 
+## Twenty-third implementation slice
+
+Completed on 2026-07-31: the **Agent API retrieval production-to-contract
+slice** closes the test seam that allowed hand-written XSD fixtures, unit
+fixtures, and real gateway behavior to disagree.
+
+TDD evidence:
+
+- nine new handler cases first failed against the previous implementation;
+- missing required schema versions, wrong IQ types, undeclared attributes,
+  duplicate hashes, and unexpected children were incorrectly accepted;
+- invalid schema directions and manifest versions were rejected through the
+  hidden-object path instead of as malformed requests; and
+- the same cases pass after moving strict retrieval parsing into the reusable
+  gateway codec layer.
+
+Coverage added:
+
+- `SCHEMA-001` now includes exact required attributes, IQ type, direction,
+  child cardinality, child namespace, and undeclared-content rejection;
+- manifest retrieval now covers its `get` IQ type, optional version grammar,
+  empty content model, and closed attribute set;
+- actual production-built manifest and input/output schema response payloads
+  are executed through the generated normative Agent API XSD;
+- embedded Openfire rejects missing-version, wrong-IQ-type, and
+  extra-attribute schema requests with `bad-request`; and
+- the federated Openfire path independently rejects missing-version and
+  wrong-IQ-type schema requests over S2S.
+
+Implementation fixes:
+
+- schema requests now use one strict codec that validates the complete wire
+  shape before endpoint lookup or schema selection;
+- manifest requests use the same shape validator and no longer accept a set IQ,
+  unknown attributes, unexpected children, or malformed version pins;
+- malformed retrieval requests consistently map to `bad-request` instead of
+  succeeding or leaking through hidden-object behavior; and
+- the handler consumes typed parsed tool, version, direction, and manifest-hash
+  values rather than re-reading permissive XML attributes.
+
+Authoritative-spec handling:
+
+- `docs/protoxep-xmpp-agent-gateway.xml` remained unchanged; and
+- no specification defect or ambiguity was found.
+
+Validation:
+
+- complete host and package suites: **1,588 passed**;
+- gateway package: **183 passed**, including production XSD execution;
+- TypeScript build passes under Node 26;
+- all **7** generated ProtoXEP artifacts match the authoritative XML;
+- embedded Openfire: **22 checks passed**; and
+- federated Openfire: **13 checkpoints passed**.
+
+Progress after this slice:
+
+- overall prioritized plan coverage remains **12/12 = 100.0%**;
+- production-to-XSD coverage now includes manifest and schema retrieval
+  responses; and
+- the next contract-hardening slice should apply the same strict request codec
+  and production-XSD pattern to task recovery, cancellation, input, and
+  administrative IQs.
+
+## Twenty-fourth implementation slice
+
+Completed on 2026-07-31: the **task-control strict wire-contract slice**
+closes the permissive parsing gap for task recovery, cancellation, and input
+submission.
+
+TDD evidence:
+
+- new codec tests first failed because no task-control request parsers existed;
+- the previous handler accepted wrong IQ types, extra attributes and payloads,
+  duplicate children, direct character data, and non-integer revisions before
+  invoking task business logic; and
+- all new cases pass after moving the complete request shapes into typed
+  gateway codecs.
+
+Coverage added:
+
+- state and result recovery now cover IQ type, single-payload cardinality,
+  closed attributes, empty content, and opaque task identifiers;
+- cancellation now covers exact attributes, non-negative integer revisions,
+  optional single reason content, and rejection of duplicate or foreign
+  children;
+- input submission now covers exact attributes, exactly one JSON input child,
+  opaque task/request identifiers, revision grammar, media type, and strict
+  JSON parsing;
+- actual production-built invocation, acceptance, recovery, cancellation,
+  input, state, and result payloads are executed through the generated
+  normative task XSD; and
+- embedded Openfire now rejects malformed state, cancellation, and input IQs
+  with `bad-request` over a real XMPP connection.
+
+Implementation fixes:
+
+- **task recovery no longer accepts set IQs, undeclared attributes, extra IQ
+  payloads, or non-empty request elements**;
+- **cancellation no longer coerces missing, fractional, negative, or invalid
+  revisions through `Number(...)` into the service layer**;
+- **input submission no longer silently selects the first of duplicate input
+  children or accepts undeclared wire content**;
+- **all three handler branches consume typed parsed values instead of
+  re-reading permissive XML nodes**; and
+- malformed task-control requests consistently become `bad-request` before
+  authorization or task-state lookup.
+
+Authoritative-spec handling:
+
+- `docs/protoxep-xmpp-agent-gateway.xml` remained unchanged; and
+- no specification defect or ambiguity was found in this slice.
+
+Validation:
+
+- complete host and package suites: **1,592 passed**;
+- gateway package: **187 passed**, including production task-XSD execution;
+- TypeScript XMPP build passes under Node **26.5.0**;
+- all **7** generated ProtoXEP artifacts match the authoritative XML; and
+- embedded Openfire: **22 checks passed**, including the new task-control
+  negative cases.
+
+Progress after this slice:
+
+- overall prioritized plan coverage remains **12/12 = 100.0%**;
+- production-to-XSD coverage now includes the complete task IQ payload family;
+  and
+- the next contract-hardening slice should apply strict request codecs and
+  production-XSD validation to administrative IQs.
+
 ## Definition of done
 
 The coverage improvement effort is complete when:
