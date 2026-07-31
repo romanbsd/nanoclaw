@@ -126,6 +126,29 @@ function hasChatText(row: MessageInRow): boolean {
  */
 export function extractRouting(messages: MessageInRow[]): RoutingContext {
   const routed = [...messages].reverse().find((m) => m.platform_id && hasChatText(m)) ?? messages[0];
+  return {
+    platformId: routed?.platform_id ?? null,
+    platformKey: routed?.platform_key ?? routed?.platform_id ?? null,
+    channelType: routed?.channel_type ?? null,
+    threadId: routed?.thread_id ?? null,
+    inReplyTo: routed?.id ?? null,
+    ...classifyResponsePolicy(messages),
+  };
+}
+
+/**
+ * Decide who owns the provider result for a batch.
+ *
+ * The agent-task / `conversation.respond` recognition is the XMPP agent
+ * gateway's concern; it lives here (not inlined in extractRouting) so the base
+ * routing extractor stays a plain field copy. Non-gateway installs only ever
+ * hit the `task-log` / `channel` arms.
+ *
+ * `action`-owned work must never fall back to a human channel if a malformed
+ * mixed batch reaches the runner. Task sessions normally prevent mixing; this
+ * precedence is the final protocol-truthfulness guard.
+ */
+function classifyResponsePolicy(messages: MessageInRow[]): Pick<RoutingContext, 'responsePolicy' | 'conversationTaskId'> {
   const agentTasks = messages
     .filter((m) => m.kind === 'agent-task')
     .map((m) => parseContent(m.content))
@@ -133,26 +156,13 @@ export function extractRouting(messages: MessageInRow[]): RoutingContext {
       taskId: typeof content.task?.taskId === 'string' ? content.task.taskId : undefined,
       tool: typeof content.task?.tool === 'string' ? content.task.tool : undefined,
     }));
-  const conversation = agentTasks.length > 0 && agentTasks.every((task) => task.tool === 'conversation.respond');
-  return {
-    platformId: routed?.platform_id ?? null,
-    platformKey: routed?.platform_key ?? routed?.platform_id ?? null,
-    channelType: routed?.channel_type ?? null,
-    threadId: routed?.thread_id ?? null,
-    inReplyTo: routed?.id ?? null,
-    // Action-owned work must never fall back to a human channel if a malformed
-    // mixed batch reaches the runner. Task sessions normally prevent mixing;
-    // this precedence is the final protocol-truthfulness guard.
-    responsePolicy:
-      agentTasks.length > 0
-        ? conversation
-          ? 'conversation'
-          : 'action'
-        : messages.some((m) => m.kind === 'task')
-          ? 'task-log'
-          : 'channel',
-    ...(conversation ? { conversationTaskId: agentTasks[0]?.taskId } : {}),
-  };
+  if (agentTasks.length === 0) {
+    return { responsePolicy: messages.some((m) => m.kind === 'task') ? 'task-log' : 'channel' };
+  }
+  if (agentTasks.every((task) => task.tool === 'conversation.respond')) {
+    return { responsePolicy: 'conversation', conversationTaskId: agentTasks[0]?.taskId };
+  }
+  return { responsePolicy: 'action' };
 }
 
 /**
