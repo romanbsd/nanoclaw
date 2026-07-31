@@ -10,6 +10,10 @@ vi.mock('@xmpp/component', () => ({ component: vi.fn() }));
 type StanzaHandler = (stanza: Element) => void;
 type ErrorHandler = (error: Error) => void;
 type OfflineHandler = () => void;
+type MiddlewareHandler = (
+  context: { stanza: Element },
+  next: () => Promise<unknown>,
+) => Promise<Element | true | unknown>;
 
 interface MockComponentClient {
   handlers: {
@@ -26,6 +30,8 @@ interface MockComponentClient {
   start: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
   reconnect: { stop: ReturnType<typeof vi.fn> };
+  middleware: { use: ReturnType<typeof vi.fn> };
+  middlewareHandler?: MiddlewareHandler;
 }
 
 const config: GatewayConfig = {
@@ -56,6 +62,7 @@ function createMockClient(): MockComponentClient {
     start: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
     reconnect: { stop: vi.fn() },
+    middleware: { use: vi.fn() },
   };
   client.on.mockImplementation((event: keyof MockComponentClient['handlers'], handler: never) => {
     client.handlers[event] = handler;
@@ -64,7 +71,25 @@ function createMockClient(): MockComponentClient {
   client.open.mockImplementation(async () => {
     client.handlers.online?.();
   });
+  client.middleware.use.mockImplementation((handler: MiddlewareHandler) => {
+    client.middlewareHandler = handler;
+    return handler;
+  });
   return client;
+}
+
+async function dispatchInboundIq(client: MockComponentClient, stanza: Element): Promise<void> {
+  const reply = await client.middlewareHandler?.({ stanza }, async () => undefined);
+  const payload = reply instanceof xml.Element ? [reply] : [];
+  const type = reply instanceof xml.Element && reply.name === 'error' ? 'error' : 'result';
+  await client.send(
+    xml(
+      'iq',
+      { type, id: stanza.attrs.id, from: stanza.attrs.to, to: stanza.attrs.from },
+      ...(type === 'error' ? stanza.getChildElements() : []),
+      ...payload,
+    ),
+  );
 }
 
 async function createStartedSession(
@@ -268,14 +293,13 @@ describe('XmppComponentSession outbound IQ requests', () => {
     );
     const session = await createStartedSession(onIqGet, { ...config, maxPendingIqRequests: 2 });
     for (let index = 0; index <= 2; index++) {
-      client.handlers.stanza?.(
-        xml('iq', {
-          type: 'get',
-          id: `inbound-${index}`,
-          from: 'caller@agents.test/device',
-          to: config.componentJid,
-        }),
-      );
+      const request = xml('iq', {
+        type: 'get',
+        id: `inbound-${index}`,
+        from: 'caller@agents.test/device',
+        to: config.componentJid,
+      });
+      void dispatchInboundIq(client, request);
     }
 
     expect(onIqGet).toHaveBeenCalledTimes(2);
@@ -291,6 +315,45 @@ describe('XmppComponentSession outbound IQ requests', () => {
 
     for (const release of releases) release(null);
     await vi.waitFor(() => expect(client.send).toHaveBeenCalledTimes(3));
+    await session.stop();
+  });
+
+  it('uses the component IQ middleware as the single response owner', async () => {
+    const responsePayload = xml('query', { xmlns: 'http://jabber.org/protocol/disco#info' });
+    const onIqGet = vi.fn(async (request: Element) =>
+      xml(
+        'iq',
+        { type: 'result', id: request.attrs.id, from: request.attrs.to, to: request.attrs.from },
+        responsePayload,
+      ),
+    );
+    const session = await createStartedSession(onIqGet);
+    const request = xml(
+      'iq',
+      {
+        type: 'get',
+        id: 'single-response',
+        from: 'caller@agents.test/device',
+        to: config.componentJid,
+      },
+      xml('query', { xmlns: 'http://jabber.org/protocol/disco#info' }),
+    );
+
+    // @xmpp/component emits both its middleware event and the raw stanza event.
+    // The raw listener must not race the built-in IQ callee with another send.
+    client.handlers.stanza?.(request);
+    await dispatchInboundIq(client, request);
+
+    expect(onIqGet).toHaveBeenCalledOnce();
+    expect(client.send).toHaveBeenCalledOnce();
+    const reply = client.send.mock.calls[0][0] as Element;
+    expect(reply.attrs).toMatchObject({
+      type: 'result',
+      id: 'single-response',
+      from: config.componentJid,
+      to: 'caller@agents.test/device',
+    });
+    expect(reply.getChild('query', 'http://jabber.org/protocol/disco#info')).toBeDefined();
     await session.stop();
   });
 

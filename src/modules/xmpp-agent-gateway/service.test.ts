@@ -1043,7 +1043,8 @@ describe('remote ProtoXEP task service', () => {
   });
 
   it('settles expired input before replacement and rejects a second live request cleanly · Covers: INPUT-002, INPUT-008, INPUT-011, LIFE-015', async () => {
-    let now = new Date('2026-07-29T10:00:00.000Z');
+    let now = new Date();
+    const inputExpiresAt = new Date(now.getTime() + 60_000).toISOString();
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');
     store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
@@ -1088,7 +1089,7 @@ describe('remote ProtoXEP task service', () => {
             taskId: modelTask,
             question: 'Continue?',
             inputSchema: { type: 'boolean' },
-            expiresAt: '2026-07-29T10:01:00Z',
+            expiresAt: inputExpiresAt,
           },
         },
         { ownerId: manifest.agent.jid, contextId: task.taskId },
@@ -1105,7 +1106,7 @@ describe('remote ProtoXEP task service', () => {
     );
     expect(store.getTask(task.taskId)).toMatchObject({ state: 'input_required', revision: 2 });
 
-    now = new Date('2026-07-29T10:02:00.000Z');
+    now = new Date(now.getTime() + 120_000);
     await requestInput('request-expired-replace-0');
     expect(store.getTask(task.taskId)).toMatchObject({
       state: 'failed',

@@ -76,6 +76,16 @@ export function buildIqError(request: Element): Element {
   );
 }
 
+function iqMiddlewareReply(response: Element): Element | true {
+  if (response.attrs.type === 'error') {
+    return (
+      response.getChild('error') ??
+      xml('error', { type: 'cancel' }, xml('service-unavailable', { xmlns: STANZA_ERROR_NS }))
+    );
+  }
+  return response.getChildElements()[0] ?? true;
+}
+
 export type IqDisposition = { kind: 'respond'; stanza: Element } | { kind: 'error' } | { kind: 'dispatch' };
 
 /**
@@ -202,6 +212,36 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
     // capped, jittered supervisor and creates a clean client for every attempt.
     client.reconnect.stop();
 
+    // @xmpp/component installs its IQ callee as middleware. Handling IQs only
+    // from the raw `stanza` event races that callee: it immediately emits
+    // service-unavailable while our listener later emits the valid result.
+    // Participate in the middleware chain so every request gets exactly one
+    // response.
+    const middlewareClient = client as typeof client & {
+      middleware: {
+        use(handler: (context: { stanza: Element }, next: () => Promise<unknown>) => Promise<unknown>): unknown;
+      };
+    };
+    middlewareClient.middleware.use(async (context, next) => {
+      const stanza = context.stanza as Element;
+      const type = String(stanza.attrs.type ?? '');
+      if (stanza.name !== 'iq' || (type !== 'get' && type !== 'set')) return next();
+      if (activeInboundIq >= maxPendingIqRequests) {
+        return xml('error', { type: 'wait' }, xml('resource-constraint', { xmlns: STANZA_ERROR_NS }));
+      }
+      activeInboundIq++;
+      try {
+        const disposition = await dispositionForStanza(stanza, onIqGet);
+        const response = disposition.kind === 'respond' ? disposition.stanza : buildIqError(stanza);
+        return iqMiddlewareReply(response);
+      } catch (err) {
+        console.error('[xmpp-gateway] inbound IQ handling failed:', err);
+        return iqMiddlewareReply(buildIqError(stanza));
+      } finally {
+        activeInboundIq--;
+      }
+    });
+
     client.on('stanza', (stanza: Element) => {
       if (activeClient !== client) return;
       lastActivityAt = Date.now();
@@ -213,31 +253,7 @@ export function createComponentSession(config: GatewayConfig, onIqGet?: IqGetHan
       }
 
       if (stanza.name === 'iq' && (type === 'get' || type === 'set')) {
-        if (activeInboundIq >= maxPendingIqRequests) {
-          const constrained = xml(
-            'iq',
-            { type: 'error', id, from: stanza.attrs.to, to: stanza.attrs.from },
-            xml('error', { type: 'wait' }, xml('resource-constraint', { xmlns: STANZA_ERROR_NS })),
-          );
-          void client.send(constrained);
-          return;
-        }
-        activeInboundIq++;
-        void dispositionForStanza(stanza, onIqGet)
-          .then((disposition) => {
-            const reply = disposition.kind === 'respond' ? disposition.stanza : buildIqError(stanza);
-            return client.send(reply);
-          })
-          .then(() => {
-            lastActivityAt = Date.now();
-          })
-          .catch((err) => {
-            console.error('[xmpp-gateway] inbound IQ handling failed:', err);
-            return client.send(buildIqError(stanza)).catch(() => undefined);
-          })
-          .finally(() => {
-            activeInboundIq--;
-          });
+        // The @xmpp/component IQ middleware above owns the response.
         return;
       }
       for (const handler of stanzaHandlers) handler(stanza);

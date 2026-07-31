@@ -995,14 +995,23 @@ async function main(): Promise<void> {
 
     const directoryId = `directory-${Date.now()}`;
     const gatewayInfoId = `gateway-info-${Date.now()}`;
-    const gatewayInfo = peer.waitForStanza(
-      (stanza) => stanza.is('iq') && stanza.attrs.id === gatewayInfoId && stanza.attrs.type === 'result',
+    const gatewayInfoReplies = peer.collectStanzas(
+      (stanza) => stanza.is('iq') && stanza.attrs.id === gatewayInfoId,
+      250,
     );
     await peer.send(
       xml('iq', { type: 'get', id: gatewayInfoId, to: componentJid }, xml('query', { xmlns: DISCO_INFO_NS })),
     );
+    const gatewayInfoMatches = await gatewayInfoReplies;
+    assert.equal(
+      gatewayInfoMatches.length,
+      1,
+      `gateway disco#info produced competing replies: ${gatewayInfoMatches.map(String)}`,
+    );
+    const gatewayInfo = gatewayInfoMatches[0];
+    assert.equal(gatewayInfo.attrs.type, 'result');
     const gatewayFeatures =
-      child(await gatewayInfo, 'query', DISCO_INFO_NS)
+      child(gatewayInfo, 'query', DISCO_INFO_NS)
         ?.getChildren('feature')
         .map((feature) => feature.attrs.var) ?? [];
     assert.equal(AGENT_API_NS, 'urn:xmpp:agent-api:0');
