@@ -938,7 +938,12 @@ describe('remote ProtoXEP task service', () => {
   });
 
   it('settles an observed deadline before initial dispatch or late completion · Covers: LIFE-015, DEADLINE-003', async () => {
-    let now = new Date('2026-07-29T10:00:00.000Z');
+    // Anchor the timeline to real now: task handle expiry (retainUntil) is checked
+    // against the wall clock, so a fixed past date would spuriously expire handles.
+    const base = Date.now();
+    const at = (min: number) => new Date(base + min * 60_000);
+    const deadlineAt = (min: number) => at(min).toISOString();
+    let now = at(0);
     const store = new XmppAgentGatewayStore();
     const registered = store.registerManifest(manifest, 'tenant-a');
     store.activateManifest(manifest.agent.jid, manifest.agent.version, registered.manifestHash);
@@ -975,8 +980,8 @@ describe('remote ProtoXEP task service', () => {
         principal,
       );
 
-    const undispatched = await invoke('request-expire-before-send', '2026-07-29T10:01:00Z');
-    now = new Date('2026-07-29T10:02:00.000Z');
+    const undispatched = await invoke('request-expire-before-send', deadlineAt(1));
+    now = at(2);
     await service.dispatchOutbox();
     expect(store.getTask(undispatched.taskId)).toMatchObject({
       state: 'failed',
@@ -986,11 +991,11 @@ describe('remote ProtoXEP task service', () => {
     expect(localRuntime.dispatch).not.toHaveBeenCalled();
     expect(store.dueDispatches()).toHaveLength(0);
 
-    now = new Date('2026-07-29T11:00:00.000Z');
-    const lateCompletion = await invoke('request-expire-before-done', '2026-07-29T11:01:00Z');
+    now = at(60);
+    const lateCompletion = await invoke('request-expire-before-done', deadlineAt(61));
     await service.dispatchOutbox();
     const modelTask = (vi.mocked(localRuntime.dispatch).mock.calls[0]?.[2].task as AgentTaskRecord).taskId;
-    now = new Date('2026-07-29T11:02:00.000Z');
+    now = at(62);
     await service.handle(
       {
         requestId: 'request-late-completion-0',
@@ -1017,11 +1022,11 @@ describe('remote ProtoXEP task service', () => {
       }),
     );
 
-    now = new Date('2026-07-29T12:00:00.000Z');
-    const timelyCompletion = await invoke('request-complete-before-end', '2026-07-29T12:02:00Z');
+    now = at(120);
+    const timelyCompletion = await invoke('request-complete-before-end', deadlineAt(122));
     await service.dispatchOutbox();
     const timelyModelTask = (vi.mocked(localRuntime.dispatch).mock.calls[1]?.[2].task as AgentTaskRecord).taskId;
-    now = new Date('2026-07-29T12:01:00.000Z');
+    now = at(121);
     await service.handle(
       {
         requestId: 'request-timely-completion',
@@ -1033,7 +1038,7 @@ describe('remote ProtoXEP task service', () => {
       },
       { ownerId: manifest.agent.jid, contextId: timelyCompletion.taskId },
     );
-    now = new Date('2026-07-29T12:03:00.000Z');
+    now = at(123);
     await service.sweep();
     expect(store.getTask(timelyCompletion.taskId)).toMatchObject({
       state: 'completed',
