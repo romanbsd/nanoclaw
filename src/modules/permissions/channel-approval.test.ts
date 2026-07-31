@@ -50,6 +50,16 @@ vi.mock('../../delivery.js', () => ({
   getDeliveryAdapter: () => ({ deliver: deliverMock }),
 }));
 
+// deliver() is positional: (channelType, platformId, threadId, kind, content, files?, instance?).
+const asRequest = (call: unknown[]) => ({
+  channelType: call[0] as string,
+  platformId: call[1] as string,
+  threadId: call[2] as string | null,
+  kind: call[3] as string,
+  content: call[4] as string,
+  instance: call[6] as string | undefined,
+});
+
 // Mock ensureUserDm — look up the owner's preconfigured DM row instead of
 // hitting a real openDM RPC.
 vi.mock('./user-dm.js', () => ({
@@ -165,7 +175,7 @@ describe('unknown-channel registration flow', () => {
     await new Promise((r) => setTimeout(r, 10));
 
     expect(deliverMock).toHaveBeenCalledTimes(1);
-    const request = deliverMock.mock.calls[0][0];
+    const request = asRequest(deliverMock.mock.calls[0]);
     expect(request.channelType).toBe('telegram');
     expect(request.platformId).toBe('dm-owner'); // delivered to owner's DM
     expect(request.threadId).toBeNull();
@@ -192,7 +202,7 @@ describe('unknown-channel registration flow', () => {
     await new Promise((r) => setTimeout(r, 10));
 
     expect(deliverMock).toHaveBeenCalledTimes(1);
-    const payload = JSON.parse(deliverMock.mock.calls[0][0].content as string) as { question: string };
+    const payload = JSON.parse(asRequest(deliverMock.mock.calls[0]).content) as { question: string };
     expect(payload.question).toContain('will respond to all messages');
     const { getDb } = await import('../../db/connection.js');
     const count = (getDb().prepare('SELECT COUNT(*) AS c FROM pending_channel_approvals').get() as { c: number }).c;
@@ -548,7 +558,7 @@ describe('unknown-channel registration flow', () => {
     };
     expect(pending).toBeDefined();
     expect(deliverMock).toHaveBeenCalledTimes(1);
-    expect(deliverMock.mock.calls[0][0].platformId).toBe('dm-scoped-admin');
+    expect(asRequest(deliverMock.mock.calls[0]).platformId).toBe('dm-scoped-admin');
 
     for (const handler of getResponseHandlers()) {
       const claimed = await handler({
@@ -562,7 +572,7 @@ describe('unknown-channel registration flow', () => {
       if (claimed) break;
     }
 
-    const followupPayload = JSON.parse(deliverMock.mock.calls[1][0].content as string) as {
+    const followupPayload = JSON.parse(asRequest(deliverMock.mock.calls[1]).content) as {
       options: Array<{ label: string; value: string }>;
     };
     expect(followupPayload.options.map((option) => option.value)).toContain('connect:ag-1');

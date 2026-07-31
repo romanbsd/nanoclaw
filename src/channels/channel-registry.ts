@@ -12,7 +12,7 @@ import {
   type OutboundFile,
 } from './adapter.js';
 import { ChannelUnavailableError } from './errors.js';
-import type { ChannelDeliveryAdapter } from '../delivery.js';
+import type { ChannelDeliveryAdapter, DeliverOptions } from '../delivery.js';
 import { log } from '../log.js';
 
 const SETUP_RETRY_DELAYS_MS = [2000, 5000, 10000];
@@ -81,35 +81,32 @@ export function getChannelAdapter(key: string): ChannelAdapter | undefined {
  */
 export function createChannelDeliveryAdapter(): ChannelDeliveryAdapter {
   return {
-    async deliver(request): Promise<string | undefined> {
-      const {
-        channelType,
-        platformId,
-        threadId,
-        kind,
-        content,
-        files,
-        instance,
-        senderIdentity,
-        messageId,
-        inReplyTo,
-        agentGroupId,
-      } = request;
+    async deliver(
+      channelType: string,
+      platformId: string,
+      threadId: string | null,
+      kind: string,
+      content: string,
+      files?: OutboundFile[],
+      instance?: string,
+      options?: DeliverOptions,
+    ): Promise<string | undefined> {
       const adapterKey = instance ?? channelType;
       const adapter = getChannelAdapterExact(adapterKey);
       if (!adapter || !adapter.isConnected()) {
         throw new ChannelUnavailableError(channelType, adapterKey);
       }
       const resolvedIdentity =
-        senderIdentity ?? (agentGroupId ? adapter.resolveSenderIdentity?.(agentGroupId) : undefined);
+        options?.senderIdentity ??
+        (options?.agentGroupId ? adapter.resolveSenderIdentity?.(options.agentGroupId) : undefined);
       return adapter.deliver(
         platformId,
         threadId,
         { kind, content: JSON.parse(content), files },
         {
           senderIdentity: resolvedIdentity,
-          ...(messageId ? { messageId } : {}),
-          ...(inReplyTo ? { inReplyTo } : {}),
+          ...(options?.messageId ? { messageId: options.messageId } : {}),
+          ...(options?.inReplyTo ? { inReplyTo: options.inReplyTo } : {}),
         },
       );
     },

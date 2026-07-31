@@ -93,7 +93,7 @@ describe('deliverSessionMessages — concurrent invocations', () => {
 
     const calls: string[] = [];
     setDeliveryAdapter({
-      async deliver({ content }) {
+      async deliver(_channelType, _platformId, _threadId, _kind, content) {
         calls.push(content);
         // Hold long enough that the second concurrent caller can race the
         // read-undelivered → markDelivered window.
@@ -116,7 +116,7 @@ describe('deliverSessionMessages — concurrent invocations', () => {
 
     const calls: string[] = [];
     setDeliveryAdapter({
-      async deliver({ content }) {
+      async deliver(_channelType, _platformId, _threadId, _kind, content) {
         calls.push(content);
         return 'plat-msg-id';
       },
@@ -335,7 +335,7 @@ describe('deliverSessionMessages — instance resolution', () => {
 
     const instances: Array<string | undefined> = [];
     setDeliveryAdapter({
-      async deliver({ instance }) {
+      async deliver(_channelType, _platformId, _threadId, _kind, _content, _files, instance) {
         instances.push(instance);
         return 'plat-1';
       },
@@ -352,7 +352,7 @@ describe('deliverSessionMessages — instance resolution', () => {
 
     const instances: Array<string | undefined> = [];
     setDeliveryAdapter({
-      async deliver({ instance }) {
+      async deliver(_channelType, _platformId, _threadId, _kind, _content, _files, instance) {
         instances.push(instance);
         return 'plat-2';
       },
@@ -393,7 +393,7 @@ describe('deliverSessionMessages — permission check', () => {
 
     const calls: string[] = [];
     setDeliveryAdapter({
-      async deliver({ content }) {
+      async deliver(_channelType, _platformId, _threadId, _kind, content) {
         calls.push(content);
         return 'plat-msg';
       },
@@ -429,7 +429,7 @@ describe('deliverSessionMessages — task_log rows (one-door task delivery)', ()
 
     const calls: string[] = [];
     setDeliveryAdapter({
-      async deliver({ content }) {
+      async deliver(_channelType, _platformId, _threadId, _kind, content) {
         calls.push(content);
         return 'pm';
       },
@@ -477,7 +477,7 @@ describe('deliverSessionMessages — XMPP resource replies', () => {
 
     const recipients: string[] = [];
     setDeliveryAdapter({
-      async deliver({ platformId }) {
+      async deliver(_channelType, platformId) {
         recipients.push(platformId);
         return 'xmpp-message-1';
       },

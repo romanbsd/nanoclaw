@@ -139,13 +139,7 @@ export class NanoclawAgentRuntime implements AgentRuntime {
   ): Promise<void> {
     const adapter = getDeliveryAdapter();
     if (!adapter) throw new Error('XMPP delivery adapter is unavailable');
-    await adapter.deliver({
-      channelType: 'xmpp',
-      platformId: to,
-      threadId: taskId,
-      kind,
-      content: JSON.stringify(body),
-      instance: 'xmpp',
+    await adapter.deliver('xmpp', to, taskId, kind, JSON.stringify(body), undefined, 'xmpp', {
       senderIdentity: from,
     });
   }
@@ -181,16 +175,19 @@ export class NanoclawRequesterDelivery implements RequesterDeliveryExtension {
     }
     const adapter = getDeliveryAdapter();
     if (!adapter) throw new Error('delivery adapter is unavailable');
-    await adapter.deliver({
-      channelType: route.channelType,
-      platformId: route.platformId,
-      threadId: route.threadId,
-      kind: 'chat',
-      content: JSON.stringify({ text }),
-      instance: route.instance,
-      senderIdentity: task.targetJid,
-      messageId: route.deliveryId,
-      inReplyTo: route.sourceMessageId,
-    });
+    await adapter.deliver(
+      route.channelType,
+      route.platformId,
+      route.threadId,
+      'chat',
+      JSON.stringify({ text }),
+      undefined,
+      route.instance,
+      {
+        senderIdentity: task.targetJid,
+        messageId: route.deliveryId,
+        inReplyTo: route.sourceMessageId,
+      },
+    );
   }
 }

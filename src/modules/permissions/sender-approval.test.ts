@@ -36,6 +36,16 @@ vi.mock('../../delivery.js', () => ({
   }),
 }));
 
+// deliver() is positional: (channelType, platformId, threadId, kind, content, files?, instance?).
+const asRequest = (call: unknown[]) => ({
+  channelType: call[0] as string,
+  platformId: call[1] as string,
+  threadId: call[2] as string | null,
+  kind: call[3] as string,
+  content: call[4] as string,
+  instance: call[6] as string | undefined,
+});
+
 // Mock ensureUserDm to return the approver's existing messaging group
 // instead of hitting a real openDM RPC.
 vi.mock('./user-dm.js', () => ({
@@ -161,7 +171,7 @@ describe('unknown-sender request_approval flow', () => {
     await new Promise((r) => setTimeout(r, 10));
 
     expect(deliverMock).toHaveBeenCalledTimes(1);
-    const request = deliverMock.mock.calls[0][0];
+    const request = asRequest(deliverMock.mock.calls[0]);
     expect(request.channelType).toBe('telegram');
     expect(request.platformId).toBe('dm-owner'); // delivered to owner's DM
     expect(request.threadId).toBeNull();

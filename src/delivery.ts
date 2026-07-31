@@ -60,27 +60,33 @@ const deliveryAttempts = new Map<string, number>();
  */
 const inflightDeliveries = new Set<string>();
 
-export interface ChannelDeliveryRequest {
-  channelType: string;
-  platformId: string;
-  threadId: string | null;
-  kind: string;
-  content: string;
-  files?: OutboundFile[];
-  /** Delivering adapter instance (defaults to channelType downstream).
-   * Host-internal only — containers never see instance. */
-  instance?: string;
-  /** Optional channel-native identity for the sending agent. */
+/** Optional per-message delivery hints. All consumed host-side; containers
+ *  never see them. Only multi-identity transports (e.g. XMPP) populate these —
+ *  base delivery callers pass nothing. */
+export interface DeliverOptions {
+  /** Channel-native identity for the sending agent. */
   senderIdentity?: string;
   /** Stable channel message ID used to recognize a retry after an uncertain send. */
   messageId?: string;
   /** Source message ID for channel-native reply provenance. */
   inReplyTo?: string;
+  /** Resolves a sender identity via the adapter when senderIdentity is absent. */
   agentGroupId?: string;
 }
 
 export interface ChannelDeliveryAdapter {
-  deliver(request: ChannelDeliveryRequest): Promise<string | undefined>;
+  deliver(
+    channelType: string,
+    platformId: string,
+    threadId: string | null,
+    kind: string,
+    content: string,
+    files?: OutboundFile[],
+    /** Delivering adapter instance (defaults to channelType downstream).
+     *  Host-internal only — containers never see instance. */
+    instance?: string,
+    options?: DeliverOptions,
+  ): Promise<string | undefined>;
   setTyping?(
     channelType: string,
     platformId: string,
@@ -423,16 +429,16 @@ async function deliverMessage(
       ? readOutboxFiles(session.agent_group_id, session.id, msg.id, content.files as string[])
       : undefined;
 
-  const platformMsgId = await deliveryAdapter.deliver({
-    channelType: msg.channel_type,
-    platformId: msg.platform_id,
-    threadId: msg.thread_id,
-    kind: msg.kind,
-    content: msg.content,
+  const platformMsgId = await deliveryAdapter.deliver(
+    msg.channel_type,
+    msg.platform_id,
+    msg.thread_id,
+    msg.kind,
+    msg.content,
     files,
-    instance: deliverInstance,
-    agentGroupId: session.agent_group_id,
-  });
+    deliverInstance,
+    { agentGroupId: session.agent_group_id },
+  );
   log.info('Message delivered', {
     id: msg.id,
     channelType: msg.channel_type,

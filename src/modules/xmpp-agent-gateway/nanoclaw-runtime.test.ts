@@ -130,13 +130,16 @@ describe('ProtoXEP task mailbox transport', () => {
     };
     await runtime.emit(record, event);
     expect(deliver).toHaveBeenCalledWith(
-      expect.objectContaining({
-        platformId: record.notificationJid,
-        kind: 'agent-task-event',
-        senderIdentity: record.targetJid,
-      }),
+      'xmpp',
+      record.notificationJid,
+      expect.anything(),
+      'agent-task-event',
+      expect.any(String),
+      undefined,
+      'xmpp',
+      expect.objectContaining({ senderIdentity: record.targetJid }),
     );
-    expect(JSON.parse(deliver.mock.calls[0]![0].content)).toMatchObject({
+    expect(JSON.parse(deliver.mock.calls[0]![4])).toMatchObject({
       agentTaskEvent: { eventId: event.eventId, revision: 1, type: 'completed' },
     });
   });
@@ -160,17 +163,20 @@ describe('ProtoXEP task mailbox transport', () => {
       },
       'A note written by Mike.',
     );
-    expect(deliver).toHaveBeenCalledWith({
-      channelType: 'xmpp',
-      platformId: 'john@agents.test/client',
-      threadId: null,
-      kind: 'chat',
-      content: JSON.stringify({ text: 'A note written by Mike.' }),
-      instance: 'xmpp',
-      senderIdentity: record.targetJid,
-      messageId: 'requester-delivery-1',
-      inReplyTo: 'human-message-1',
-    });
+    expect(deliver).toHaveBeenCalledWith(
+      'xmpp',
+      'john@agents.test/client',
+      null,
+      'chat',
+      JSON.stringify({ text: 'A note written by Mike.' }),
+      undefined,
+      'xmpp',
+      {
+        senderIdentity: record.targetJid,
+        messageId: 'requester-delivery-1',
+        inReplyTo: 'human-message-1',
+      },
+    );
   });
 
   // Covers: MSG-013.
