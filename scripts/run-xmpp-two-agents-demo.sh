@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Run the isolated Openfire + two NanoClaw agents + OpenAI-compatible model API demo.
 set -euo pipefail
 

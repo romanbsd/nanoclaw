@@ -11,4 +11,5 @@ The files in this directory are original design documents and developer referenc
 
 ## Developer references
 
+- [Developing and provisioning XMPP agents](developing-xmpp-agents.md)
 - [ProtoXEP XMPP Agent Gateway: Architecture and NanoClaw Integration](xmpp-agent-gateway-architecture.md)
